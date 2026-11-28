@@ -8,8 +8,11 @@ namespace Maatify\RateLimiter\Repository;
  * Additive capability for preserving credential-spray correlation across key rotation.
  *
  * Implementations must perform each operation atomically. The current generation
- * is writable; a distinct previous generation is read-only and must never have its TTL
+ * is writable; the previous generation is read-only and must never have its TTL
  * refreshed or its members changed.
+ *
+ * For WATCH only, byte-identical logical keys denote one generation as specified below.
+ * DISTINCT rotation keeps its read-only Previous and bridge contract, including active aliased Previous sets.
  */
 interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
 {
