@@ -304,9 +304,11 @@ with the command and plan position only, never a key/value: no data, metadata or
 fallback is caused by this refusal. Other explicit errors retain their own contracts (DEC-015/018).
 
 This direct preflight is absent inside the request overlay; DEC-042 still checks the final actual request save. Relative
-expiry commands, retained TTLs, membership/cap/WATCH semantics and clock authority do not change. A genuine expiry range
-failure still uses the existing DEC-043 judge and created-key cleanup described above; this is not rollback for other Redis
-errors, and does not claim that every direct script has a whole-plan ACL preflight.
+expiry commands, retained TTLs, membership/cap/WATCH semantics and clock authority do not change. Only bounded snapshot
+EXPIRE operations carrying created-key cleanup metadata keep the DEC-043 pcall judge and cleanup described above.
+WATCH SET EX / EXPIRE retain their previous redis.call execution and direct limits, without a pcall judge or created-key
+cleanup added to them. This is not rollback for other Redis errors, and does not claim that every direct script has a
+whole-plan ACL preflight.
 
 ---
 

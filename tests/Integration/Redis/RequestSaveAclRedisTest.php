@@ -967,6 +967,82 @@ final class RequestSaveAclRedisTest extends TestCase
         return strlen($left) <=> strlen($right) ?: strcmp($left, $right);
     }
 
+    /**
+     * Fixture-owned contract, independent of the production builder and observed reply.
+     * Single fresh: SADD/EXPIRE/HSET/EXPIRE; reset prepends DEL. Pair: two five-operation reset scopes.
+     * Group fresh: retained SADD then WATCH SET EX/DEL/HSET/EXPIRE; retained: SADD/SET KEEPTTL;
+     * group reset: five bounded operations then four WATCH operations. The request save rebuilds 9/12 operations.
+     *
+     * @return array{class: class-string<\Throwable>, prefix: string, command: string, step: int|null, total: int, message: string|null}
+     */
+    private static function f11ExpectedRefusal(string $shape, string $mode, string $branch, string $denied, bool $overlay): array
+    {
+        $class = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
+        if ($overlay) {
+            $total = match ($mode) {
+                'group' => 9, 'pair' => 12, default => throw new \LogicException('Missing F11 overlay refusal fixture.'),
+            };
+            return ['class' => $class, 'prefix' => 'request commit', 'command' => 'HSET', 'step' => null, 'total' => $total, 'message' => null];
+        }
+        $contracts = [
+            'bounded/fresh/sadd' => ['SADD', 1, 4], 'bounded/fresh/expire' => ['EXPIRE', 2, 4], 'bounded/fresh/hset' => ['HSET', 3, 4],
+            'bounded/reset/del' => ['DEL', 1, 5], 'bounded/reset/sadd' => ['SADD', 2, 5],
+            'bounded/reset/expire' => ['EXPIRE', 3, 5], 'bounded/reset/hset' => ['HSET', 4, 5],
+            'bounded/retained/sadd' => ['SADD', 1, 1],
+            'pair/fresh/del' => ['DEL', 1, 10], 'pair/fresh/hset' => ['HSET', 4, 10], 'pair/fresh/late-key' => ['DEL', 6, 10],
+            'pair/reset/hset' => ['HSET', 4, 10],
+            'group/fresh/set' => ['SET', 2, 5], 'group/fresh/del' => ['DEL', 3, 5],
+            'group/fresh/hset' => ['HSET', 4, 5], 'group/fresh/expire' => ['EXPIRE', 5, 5],
+            'group/retained/set' => ['SET', 2, 2], 'group/reset/hset' => ['HSET', 4, 9],
+        ];
+        [$command, $step, $total] = $contracts["$mode/$branch/$denied"] ?? throw new \LogicException('Missing F11 direct refusal fixture.');
+        return ['class' => $class, 'prefix' => 'bounded observation', 'command' => $command, 'step' => $step, 'total' => $total,
+            'message' => "NOPERM bounded observation: the account may not run $command (plan step $step of $total)"];
+    }
+
+    /** @param array{class: class-string<\Throwable>, prefix: string, command: string, step: int|null, total: int, message: string|null} $expected */
+    private static function f11RefusalMatches(array $expected, string $class, string $message): bool
+    {
+        if ($class !== $expected['class']) {
+            return false;
+        }
+        if ($expected['message'] !== null) {
+            return $message === $expected['message'];
+        }
+        // COMMIT traverses unordered entries: enforce HSET and the fixture total, but accept any canonical step in 1..total.
+        $pattern = '/\ANOPERM request commit: the account may not run HSET \(plan step ([1-9][0-9]*) of ' . $expected['total'] . '\)\z/';
+        return preg_match($pattern, $message, $matches) === 1 && self::f11CompareDecimal($matches[1], (string) $expected['total']) <= 0;
+    }
+
+    /**
+     * Assertions of the oracle itself use fixture-generated references, never a production error or the observed message.
+     *
+     * @param array{class: class-string<\Throwable>, prefix: string, command: string, step: int|null, total: int, message: string|null} $expected
+     * @return array<string, bool>
+     */
+    private static function f11OracleControls(array $expected): array
+    {
+        $step = $expected['step'] ?? 1;
+        $total = $expected['total'];
+        $reference = $expected['message'] ?? "NOPERM request commit: the account may not run HSET (plan step 1 of $total)";
+        $differentStep = $expected['step'] === null ? $total + 1 : ($total === 1 ? 0 : ($step % $total) + 1);
+        $wrongPrefix = $expected['prefix'] === 'request commit' ? 'bounded observation' : 'request commit';
+        $match = static fn(string $message): bool => self::f11RefusalMatches($expected, $expected['class'], $message);
+        return [
+            'valid-reference' => $match($reference),
+            'wrong-native-class-rejected' => ! self::f11RefusalMatches($expected, \LogicException::class, $reference),
+            'wrong-command-rejected' => ! $match(str_replace('run ' . $expected['command'] . ' ', 'run UNLINK ', $reference)),
+            'wrong-prefix-rejected' => ! $match(str_replace($expected['prefix'], $wrongPrefix, $reference)),
+            'wrong-position-rejected' => ! $match(str_replace("plan step $step of", "plan step $differentStep of", $reference)),
+            'zero-position-rejected' => ! $match(str_replace("plan step $step of", 'plan step 0 of', $reference)),
+            'oversized-position-rejected' => ! $match(str_replace("plan step $step of", 'plan step ' . ($total + 1) . ' of', $reference)),
+            'noncanonical-position-rejected' => ! $match(str_replace("plan step $step of", "plan step 0$step of", $reference)),
+            'wrong-total-rejected' => ! $match(str_replace("of $total)", 'of ' . ($total + 1) . ')', $reference)),
+            'extra-key-value-rejected' => ! $match($reference . ' key=maatify:rate-limiter:v1:physical-key value=new-a'),
+            'trailing-newline-rejected' => ! $match($reference . "\n"),
+        ];
+    }
+
     /** @return iterable<string, array{string, string, string, string, bool, string}> */
     public static function f11Cases(): iterable
     {
@@ -1116,7 +1192,10 @@ final class RequestSaveAclRedisTest extends TestCase
             'requestCommits' => count(array_filter($trace->calls, static fn(array $call): bool => $call['kind'] === 'request-commit')),
             'observationCommits' => count(array_filter($trace->calls, static fn(array $call): bool => $call['kind'] === 'observation-commit')),
             'fallbackChanged' => self::fallbackSnapshot() !== $fallbackBefore];
+        $expectedRefusal = $expect === 'error' || $expect === 'clean-error' ? self::f11ExpectedRefusal($shape, $mode, $branch, $denied, $overlay) : null;
+        $oracleControls = $expectedRefusal === null ? [] : self::f11OracleControls($expectedRefusal);
         $record = ['actual' => $actual, 'result' => $result, 'errorClass' => $caught === null ? null : $caught::class,
+            'expectedRefusal' => $expectedRefusal, 'oracleControls' => $oracleControls,
             'message' => $caught?->getMessage(), 'wireBytes' => self::f11ReplyBytes($trace->calls), 'luaWrites' => $writes, 'aclLog' => $this->aclLog($subject),
             'expiryClockBounds' => [$firstPossibleExpiry, $lastPossibleExpiry],
             'before' => $before, 'referenceAfterRival' => $reference, 'after' => $after];
@@ -1133,9 +1212,13 @@ final class RequestSaveAclRedisTest extends TestCase
             foreach (['f11-a', 'f11-b', 'f11-watch', 'new-a', 'old-a', 'new-b', self::NAMESPACE] as $secret) {
                 self::assertStringNotContainsString($secret, $caught->getMessage());
             }
-            if ($expect === 'error') {
-                self::assertMatchesRegularExpression('/^NOPERM (bounded observation|request commit):.*(?:plan step) [0-9]+/', $caught->getMessage());
+            self::assertNotNull($expectedRefusal);
+            self::assertSame(array_fill_keys(array_keys($oracleControls), true), $oracleControls, 'Fixture reference passes and every corrupted oracle input is rejected.');
+            self::assertSame($expectedRefusal['class'], $caught::class, 'Every refusal keeps its native client exception class.');
+            if ($expectedRefusal['message'] !== null) {
+                self::assertSame($expectedRefusal['message'], $caught->getMessage(), 'Exact direct command, step, total and no extra bytes.');
             }
+            self::assertTrue(self::f11RefusalMatches($expectedRefusal, $caught::class, $caught->getMessage()), 'Full native refusal contract, including the bounded overlay step.');
         }
         if ($isError || $expect === 'conflict' || $branch === 'duplicate' || $branch === 'full') {
             self::assertSame([], $writes, 'A refusal/conflict/no-op executes no write command, including no temporary write followed by cleanup.');

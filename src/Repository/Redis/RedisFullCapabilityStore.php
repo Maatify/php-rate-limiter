@@ -1198,7 +1198,9 @@ LUA;
      * Redis 7+ checks every actual command/key/argument with acl_check_cmd before the first write; a refusal is native
      * NOPERM naming only the command and plan position. Duplicate/full bounded observations add no write operations.
      * The overlay hides acl_check_cmd and holds these same operations for DEC-042's final request preflight.
-     * Expiry operations retain DEC-043's existing pcall judge and created-key cleanup; other Redis errors are not rolled back.
+     * Only bounded snapshot EXPIRE operations carrying `created` metadata retain DEC-043's pcall judge and created-key cleanup.
+     * WATCH SET EX / EXPIRE keep their previous redis.call execution and direct limits; no pcall judge or created-key cleanup
+     * is added to them. Other Redis errors are not rolled back.
      */
     private const BOUNDED_SNAPSHOT_PLAN = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
 local function validBackendExpiry(value)
