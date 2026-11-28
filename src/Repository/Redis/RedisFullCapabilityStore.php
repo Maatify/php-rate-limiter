@@ -1112,7 +1112,54 @@ if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.er
 return {redis.call('HGET', KEYS[1], 'count'), now}
 LUA;
 
-    private const DISTINCT_ADD = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    /**
+     * Direct correlation DISTINCT/WATCH and their rotated variants build one actual ordered mutation plan.
+     * Redis 7+ preflights its exact commands/keys/arguments before the first mutation; native NOPERM names only command
+     * and plan position, with no retry/fallback or partial ACL mutation. The overlay hides acl_check_cmd and keeps DEC-042
+     * as its final-save authority. Only required branch operations are planned; replies use validated pre-state and the
+     * known mutation result, without a permission check for a read no longer needed. Each expiry carries an independent
+     * snapshot of the keys created before that point, retaining DEC-043's bounded cleanup, not rollback for other errors.
+     */
+    private const CORRELATION_MUTATION_PLAN = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+local correlationOps = {}
+local function planCorrelation(command, ...)
+  local op = {command, ...}
+  correlationOps[#correlationOps + 1] = op
+  return op
+end
+local function planCorrelationExpiry(created, command, ...)
+  local op = planCorrelation(command, ...)
+  op.created = {}
+  for _, key in ipairs(created) do op.created[#op.created + 1] = key end
+  return op
+end
+local function executeCorrelationPlan()
+  if redis.acl_check_cmd then
+    for index, op in ipairs(correlationOps) do
+      if not redis.acl_check_cmd(unpack(op)) then
+        return redis.error_reply('NOPERM correlation mutation: the account may not run ' .. op[1] .. ' (plan step ' .. index .. ' of ' .. #correlationOps .. ')')
+      end
+    end
+  end
+  for _, op in ipairs(correlationOps) do
+    if op[1] == 'PEXPIREAT' and op.apply then
+      if not op.apply(op) then return redis.error_reply(expiryError) end
+    elseif op.created then
+      if not expiryApplied(op.created, unpack(op)) then return redis.error_reply(expiryError) end
+    elseif op[1] == 'INCR' then
+      local ok, reply = pcall(redis.call, unpack(op))
+      if not ok then return redis.error_reply('watch count overflow') end
+      op.reply = reply
+    else
+      op.reply = redis.call(unpack(op))
+    end
+  end
+  return nil
+end
+LUA;
+
+    /** Fixed distinct mutation: required TTL validation precedes a stale-pair DEL; cardinality derives from pre-count and SADD. */
+    private const DISTINCT_ADD = self::CORRELATION_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validBackendExpiry(value)
   if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
@@ -1120,29 +1167,35 @@ local function validBackendExpiry(value)
   if #value == 16 and value > '9223372036854775' then return false end
   return true
 end
+local staleCurrent = false
 local exists = redis.call('EXISTS', KEYS[1])
 local metaExists = redis.call('EXISTS', KEYS[2])
 if exists == 1 and redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed distinct state') end
 if exists == 0 and metaExists == 1 then return redis.error_reply('malformed distinct metadata') end
-if exists == 1 and redis.call('SCARD', KEYS[1]) == 0 then return redis.error_reply('malformed distinct state') end
+local count = exists == 1 and redis.call('SCARD', KEYS[1]) or 0
+if exists == 1 and count == 0 then return redis.error_reply('malformed distinct state') end
 if exists == 1 then
   local rawExpires = redis.call('HGET', KEYS[2], 'expiresAt')
   if not validBackendExpiry(rawExpires) then return redis.error_reply('malformed distinct metadata') end
   if redis.call('TTL', KEYS[2]) < 0 then return redis.error_reply('malformed distinct metadata') end
   -- LT-P2-03: logically expired while physically present is expired, not malformed.
-  if compareDecimalStrings(rawExpires, nowStr) <= 0 then redis.call('DEL', KEYS[1], KEYS[2]); exists = 0 end
+  if compareDecimalStrings(rawExpires, nowStr) <= 0 then staleCurrent = true; exists = 0; count = 0 end
 end
+if exists == 0 and not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('correlation TTL exceeds Redis backend expiry representability') end
+if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[2]) end
+local addition = planCorrelation('SADD', KEYS[1], ARGV[2])
 if exists == 0 then
-  if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('correlation TTL exceeds Redis backend expiry representability') end
-  redis.call('SADD', KEYS[1], ARGV[2])
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
-  if not expiryApplied({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[1]) then return redis.error_reply(expiryError) end
-else redis.call('SADD', KEYS[1], ARGV[2]) end
-return redis.call('SCARD', KEYS[1])
+  planCorrelationExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+  planCorrelation('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
+  planCorrelationExpiry({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[1])
+end
+local refused = executeCorrelationPlan()
+if refused then return refused end
+return count + addition.reply
 LUA;
 
-    private const WATCH_INCREMENT = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    /** Fixed WATCH mutation: exact next count is validated before INCR; its pcall and non-ACL overflow semantics remain. */
+    private const WATCH_INCREMENT = self::CORRELATION_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validBackendExpiry(value)
   if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
@@ -1150,6 +1203,8 @@ local function validBackendExpiry(value)
   if #value == 16 and value > '9223372036854775' then return false end
   return true
 end
+local staleCurrent = false
+local stored = nil
 local exists = redis.call('EXISTS', KEYS[1])
 if exists == 1 and redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed watch state') end
 local metaExists = redis.call('EXISTS', KEYS[2])
@@ -1159,28 +1214,28 @@ if exists == 1 then
   if not validBackendExpiry(rawExpires) then return redis.error_reply('malformed watch metadata') end
   if redis.call('TTL', KEYS[2]) < 0 then return redis.error_reply('malformed watch metadata') end
   -- #185 F-185-19: the stored count is canonical ('0' or no leading zero) before INCR or the expiry judgement.
-  local stored = redis.call('GET', KEYS[1])
+  stored = redis.call('GET', KEYS[1])
   if not stored or (stored ~= '0' and string.match(stored, '^[1-9]%d*$') == nil) then return redis.error_reply('malformed watch value') end
   -- LT-P2-03: logically expired while physically present is expired, not malformed.
-  if compareDecimalStrings(rawExpires, nowStr) <= 0 then redis.call('DEL', KEYS[1], KEYS[2]); exists = 0 end
+  if compareDecimalStrings(rawExpires, nowStr) <= 0 then staleCurrent = true; exists = 0 end
 end
 local value
 if exists == 0 then
   if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('correlation TTL exceeds Redis backend expiry representability') end
   value = 1
-  redis.call('SET', KEYS[1], value)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
-  if not expiryApplied({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[1]) then return redis.error_reply(expiryError) end
+  if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[2]) end
+  planCorrelation('SET', KEYS[1], 1)
+  planCorrelationExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+  planCorrelation('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
+  planCorrelationExpiry({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[1])
 else
-  -- #185 F-185-25: an increment past the PHP integer range is a classified error and writes nothing.
-  -- #230: the range is the caller's native `int` (ARGV[2]); a stored count at it, or already past it, is rejected before INCR.
-  if compareDecimalStrings(redis.call('GET', KEYS[1]), ARGV[2]) >= 0 then return redis.error_reply('watch count overflow') end
-  local ok = pcall(redis.call, 'INCR', KEYS[1])
-  if not ok then return redis.error_reply('watch count overflow') end
-  -- #185 F-185-12: the stored decimal string, not INCR's Lua number (exact only up to 2^53).
-  value = redis.call('GET', KEYS[1])
+  -- #230: retain the caller-native bound and exact decimal increment; never use INCR's Lua double as the reply.
+  if compareDecimalStrings(stored, ARGV[2]) >= 0 then return redis.error_reply('watch count overflow') end
+  value = addDecimalStrings(stored, '1')
+  planCorrelation('INCR', KEYS[1])
 end
+local refused = executeCorrelationPlan()
+if refused then return refused end
 return value
 LUA;
 
@@ -1392,7 +1447,13 @@ if refused then return refused end
 return {1}
 LUA;
 
-    private const ROTATED_SNAPSHOT = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    /**
+     * Rotated distinct publication validates state, native reply expiry and the unchanged absolute bridge-expiry plan
+     * before executing any Current/Bridge mutation. Active aliased Previous remains read-only; known/full semantics and
+     * the successful operation order are retained. No-Previous replies derive from pre-members plus the admitted member,
+     * so required SMEMBERS happens before mutation and an empty pre-state needs no SMEMBERS permission.
+     */
+    private const ROTATED_SNAPSHOT = self::CORRELATION_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validBackendExpiry(value)
   if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
@@ -1445,22 +1506,25 @@ if prevExists == 0 then
   local isKnown = exists == 1 and redis.call('SISMEMBER', KEYS[1], ARGV[3]) == 1
   -- The expiry this call answers: the retained Current's, or the fresh epoch's when Current is absent.
   if not snapshotExpiryRepresentable(exists == 1 and currentExpiry or newExpiry) then return redis.error_reply('snapshot expiry exceeds the caller native integer range') end
+  local members = exists == 1 and redis.call('SMEMBERS', KEYS[1]) or {}
   if isKnown then
-    local members = redis.call('SMEMBERS', KEYS[1]); table.sort(members)
+    table.sort(members)
     return {#members, 1, 0, currentExpiry, unpack(members)}
   end
   if count >= tonumber(ARGV[5]) then
-    local members = redis.call('SMEMBERS', KEYS[1]); table.sort(members)
+    table.sort(members)
     return {count, 0, 0, currentExpiry, unpack(members)}
   end
   if exists == 0 then
-    if staleCurrent then redis.call('DEL', KEYS[1], KEYS[2]) end
-    redis.call('SADD', KEYS[1], ARGV[3])
-    if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2]) then return redis.error_reply(expiryError) end
-    redis.call('HSET', KEYS[2], 'expiresAt', newExpiry)
-    if not expiryApplied({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[2]) then return redis.error_reply(expiryError) end
-  else redis.call('SADD', KEYS[1], ARGV[3]) end
-  local members = redis.call('SMEMBERS', KEYS[1]); table.sort(members)
+    if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[2]) end
+    planCorrelation('SADD', KEYS[1], ARGV[3])
+    planCorrelationExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2])
+    planCorrelation('HSET', KEYS[2], 'expiresAt', newExpiry)
+    planCorrelationExpiry({KEYS[1], KEYS[2]}, 'EXPIRE', KEYS[2], ARGV[2])
+  else planCorrelation('SADD', KEYS[1], ARGV[3]) end
+  local refused = executeCorrelationPlan()
+  if refused then return refused end
+  members[#members + 1] = ARGV[3]; table.sort(members)
   return {#members, 1, 1, exists == 0 and newExpiry or currentExpiry, unpack(members)}
 end
 local previous = redis.call('SMEMBERS', KEYS[5]); table.sort(previous)
@@ -1495,7 +1559,7 @@ end
 if not snapshotExpiryRepresentable(prevExpiry) then return redis.error_reply('snapshot expiry exceeds the caller native integer range') end
 -- LT-P2-03: a logically expired current window or bridge is expired, not
 -- malformed. Both are writable state; the previous generation stays read-only. #236: it is only decided here. The stale pairs are
--- deleted by ensureCurrent / ensureBridge, after every rejection below has passed, so a rejected call deletes nothing.
+-- deleted by planCurrent / ensureBridge, after every rejection below has passed, so a rejected call deletes nothing.
 local staleCurrent, staleBridge = false, false
 if currentExists == 1 and compareDecimalStrings(currentExpiry, nowStr) <= 0 then staleCurrent = true; currentExists = 0; currentExpiry = nil end
 if bridgeExists == 1 and compareDecimalStrings(bridgeExpiry, nowStr) <= 0 then staleBridge = true; bridgeExists = 0; bridgeExpiry = nil end
@@ -1512,18 +1576,18 @@ for _, member in ipairs(previous) do if member == ARGV[4] or member == ARGV[3] t
 local known = bridgeKnown or previousKnown
 local added = false
 local created = {}
-local function ensureCurrent()
+local function planCurrent()
   -- Under the alias Current is the Previous set itself: read-only, never written (LT-185-23 (b)).
   if alias then return true end
   if currentExists == 0 then
-    if staleCurrent then redis.call('DEL', KEYS[1], KEYS[2]); staleCurrent = false end
-    redis.call('SADD', KEYS[1], ARGV[3]); created[#created + 1] = KEYS[1]
-    if not expiryApplied(created, 'EXPIRE', KEYS[1], ARGV[2]) then return false end
-    redis.call('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[2])); created[#created + 1] = KEYS[2]
-    if not expiryApplied(created, 'EXPIRE', KEYS[2], ARGV[2]) then return false end
+    if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[2]); staleCurrent = false end
+    planCorrelation('SADD', KEYS[1], ARGV[3]); created[#created + 1] = KEYS[1]
+    planCorrelationExpiry(created, 'EXPIRE', KEYS[1], ARGV[2])
+    planCorrelation('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[2])); created[#created + 1] = KEYS[2]
+    planCorrelationExpiry(created, 'EXPIRE', KEYS[2], ARGV[2])
     currentExists = 1
   else
-    redis.call('SADD', KEYS[1], ARGV[3])
+    planCorrelation('SADD', KEYS[1], ARGV[3])
   end
   return true
 end
@@ -1599,25 +1663,28 @@ local function planBridgeExpiry()
   if compareDecimalStrings(bridgeAt, earliest) <= 0 then return nil, 'malformed previous bounded state' end
   return {at = bridgeAt}
 end
+-- Keep the bridge's original absolute-expiry judge as the execution authority.
+-- Each executor reads keys/deadline/created snapshot from the actual checked operation.
 local function expireBridgeKey(created, key, plan)
   return expiryApplied(created, 'PEXPIREAT', key, plan.at)
 end
 local function ensureBridge(plan)
   if bridgeExists == 0 then
     bridgeExpiry = prevExpiry
-    if staleBridge then redis.call('DEL', KEYS[3], KEYS[4]); staleBridge = false end
-    redis.call('SADD', KEYS[3], ARGV[3]); created[#created + 1] = KEYS[3]
-    if not expireBridgeKey(created, KEYS[3], plan) then return false end
-    redis.call('HSET', KEYS[4], 'expiresAt', bridgeExpiry); created[#created + 1] = KEYS[4]
-    if not expireBridgeKey(created, KEYS[4], plan) then return false end
+    if staleBridge then planCorrelation('DEL', KEYS[3], KEYS[4]); staleBridge = false end
+    planCorrelation('SADD', KEYS[3], ARGV[3]); created[#created + 1] = KEYS[3]
+    local dataExpiry = planCorrelationExpiry(created, 'PEXPIREAT', KEYS[3], plan.at)
+    dataExpiry.apply = function(op) return expireBridgeKey(op.created, op[2], {at = op[3]}) end
+    planCorrelation('HSET', KEYS[4], 'expiresAt', bridgeExpiry); created[#created + 1] = KEYS[4]
+    local metaExpiry = planCorrelationExpiry(created, 'PEXPIREAT', KEYS[4], plan.at)
+    metaExpiry.apply = function(op) return expireBridgeKey(op.created, op[2], {at = op[3]}) end
     bridgeExists = 1
   else
-    redis.call('SADD', KEYS[3], ARGV[3])
+    planCorrelation('SADD', KEYS[3], ARGV[3])
   end
-  return true
 end
 if known then
-  if not ensureCurrent() then return redis.error_reply(expiryError) end
+  planCurrent()
 elseif #members < tonumber(ARGV[5]) then
   local bridgePlan = nil
   if bridgeExists == 0 then
@@ -1625,10 +1692,12 @@ elseif #members < tonumber(ARGV[5]) then
     bridgePlan, planError = planBridgeExpiry()
     if bridgePlan == nil then return redis.error_reply(planError) end
   end
-  if not ensureCurrent() or not ensureBridge(bridgePlan) then return redis.error_reply(expiryError) end
+  planCurrent(); ensureBridge(bridgePlan)
   added = true
   members[#members + 1] = ARGV[3]
 end
+local refused = executeCorrelationPlan()
+if refused then return refused end
 return {#members, known or added and 1 or 0, added and 1 or 0, prevExpiry, unpack(members)}
 LUA;
 
@@ -2723,10 +2792,15 @@ LUA;
         return $this->guarded('incrementWatchFlagAcrossRotation', fn() => $this->incrementWatchFlagAcrossRotationAt($currentKey, $previousKey, $ttlSeconds, $this->fallbackNow()));
     }
 
+    /**
+     * Increment Current WATCH with read-only Previous using the correlation actual-plan preflight. Required state and
+     * the exact native-bounded decimal total are read before mutation; fresh Current needs no GET permission for its reply.
+     * INCR and its non-ACL pcall overflow behavior remain, as do fixed TTL and DEC-043's limited created-key cleanup.
+     */
     public function incrementWatchFlagAcrossRotationAt(string $currentKey, string $previousKey, int $ttlSeconds, int $now): int
     {
         $this->positive($ttlSeconds, 'Correlation TTL');
-        $script = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+        $script = self::CORRELATION_MUTATION_PLAN . "\n" . <<<'LUA'
 local previousText = '0'
 -- #185 F-185-13: a watch count is a canonical non-negative integer ('0' or no leading zero); the store writes no other form.
 local function canonicalCount(text) return type(text) == 'string' and (text == '0' or string.match(text, '^[1-9]%d*$') ~= nil) end
@@ -2750,6 +2824,7 @@ if previousExists == 1 then
   end
 end
 local staleCurrent = false
+local currentText = nil
 local exists = redis.call('EXISTS', KEYS[1]); local currentMetaExists = redis.call('EXISTS', KEYS[4])
 if exists == 0 and currentMetaExists == 1 then return redis.error_reply('malformed current watch metadata') end
 if exists == 1 then
@@ -2757,6 +2832,7 @@ if exists == 1 then
   local rawExpiry = redis.call('HGET', KEYS[4], 'expiresAt')
   if not validBackendExpiry(rawExpiry) then return redis.error_reply('malformed current watch state') end
   local text = redis.call('GET', KEYS[1])
+  currentText = text
   if not text or not canonicalCount(text) then return redis.error_reply('malformed current watch value') end
   -- LT-P2-03 (F-P2-03): logically expired while physically present is expired, not counted. #230 (F-232-01): it is only
   -- decided here, never deleted here; the stale pair is removed below, after every rejection check, together with the fresh write.
@@ -2764,7 +2840,7 @@ if exists == 1 then
 end
 -- #185 F-185-25: the count this call answers (Current after the increment plus Previous) must stay within the PHP
 -- integer range; past it the call is a classified error before any write.
-local nextCurrent = exists == 1 and addDecimalStrings(redis.call('GET', KEYS[1]), '1') or '1'
+local nextCurrent = exists == 1 and addDecimalStrings(currentText, '1') or '1'
 local total = addDecimalStrings(nextCurrent, previousText)
 -- #230: the range is the caller's native `int` (ARGV[2], a canonical decimal), not the 64-bit range.
 if compareDecimalStrings(total, ARGV[2]) > 0 then return redis.error_reply('watch count overflow') end
@@ -2772,17 +2848,18 @@ local value
 if exists == 0 then
   if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('correlation TTL exceeds Redis backend expiry representability') end
   value = 1
-  if staleCurrent then redis.call('DEL', KEYS[1], KEYS[4]) end
-  redis.call('SET', KEYS[1], value)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[4], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
-  if not expiryApplied({KEYS[1], KEYS[4]}, 'EXPIRE', KEYS[4], ARGV[1]) then return redis.error_reply(expiryError) end
+  if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[4]) end
+  planCorrelation('SET', KEYS[1], value)
+  planCorrelationExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+  planCorrelation('HSET', KEYS[4], 'expiresAt', addDecimalStrings(nowStr, ARGV[1]))
+  planCorrelationExpiry({KEYS[1], KEYS[4]}, 'EXPIRE', KEYS[4], ARGV[1])
 else
-  local ok = pcall(redis.call, 'INCR', KEYS[1])
-  if not ok then return redis.error_reply('watch count overflow') end
+  planCorrelation('INCR', KEYS[1])
 end
--- #185 F-185-12: the count is summed as decimal strings, not as Lua numbers (exact only up to 2^53).
-return addDecimalStrings(redis.call('GET', KEYS[1]), previousText)
+local refused = executeCorrelationPlan()
+if refused then return refused end
+-- The exact prevalidated decimal total does not require a post-mutation GET of Current.
+return total
 LUA;
         return $this->integerResult($this->eval($script, [$this->key('watch', $currentKey), $this->key('watch', $previousKey), $this->key('watch-meta', $previousKey), $this->key('watch-meta', $currentKey)], [$ttlSeconds, (string) PHP_INT_MAX, $this->callerTime($now)]), 'rotated watch count');
     }

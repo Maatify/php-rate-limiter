@@ -325,6 +325,21 @@ The request overlay omits direct ACL checking and DEC-042 governs its final save
 cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors and does not cover every
 direct primitive.
 
+**Direct correlation mutation ACL refusal (F-G4-13).** DISTINCT/WATCH mutations and the rotated distinct/WATCH
+paths validate the required state, native bounds and required TTL/bridge plan before mutation, including stale-pair DEL.
+On Redis 7+, one actual ordered command/key/argument plan is ACL-checked and then executed. A refusal answers native
+`NOPERM correlation mutation: the account may not run COMMAND (plan step n of m)` without key/value material, before
+any write, without retry/fallback. INCR permission refusal is detected before execution and is not watch-count overflow;
+other INCR pcall failures keep their prior overflow semantics. Retained windows require no new expiry; successful write
+order, fixed relative Current TTL, absolute Bridge deadline, cap/member material and Previous read-only semantics remain.
+Required reads finish before mutation; DISTINCT uses its pre-count and SADD result, no-Previous rotated snapshots use
+pre-members plus the admitted member, and WATCH uses exact prevalidated decimal counts. Consequently fresh DISTINCT
+needs no final SCARD, empty no-Previous snapshots need no SMEMBERS, and fresh rotated WATCH needs no GET of Current;
+required reads of retained or Previous state are still enforced. No representative permission check substitutes for these
+unneeded reads. The overlay omits direct ACL judgment; DEC-042 remains the sole final-save ACL gate, including required
+PEXPIREAT there. Each expiry retains a separate snapshot of its already-created keys and the existing DEC-043 cleanup
+limits. No rollback guarantee is added for range/runtime errors after execution begins or for other direct primitives.
+
 ---
 
 ### 2.6 Overlapping calls (DEC-041)
