@@ -1657,7 +1657,8 @@ LUA;
      * Direct cycle and lifecycle publication validate and read their required state before planning the exact ordered writes.
      * Redis 7+ preflights that same list with acl_check_cmd before the first write; native NOPERM identifies only command and
      * plan position, without retry/fallback or partial publication. Current-only writes, Previous history, fixed pauses,
-     * stable lifecycle identity and relative expiry authority are unchanged. Planning accounts for pause deletion/recreation
+     * stable lifecycle identity and relative expiry authority are unchanged. The exact decimal exclusive cycle cutoff preserves
+     * every validated retained cycle through pruning. Planning accounts for pause deletion/recreation
      * before extending TTLs; an unneeded expiry is omitted. The request overlay leaves ACL judgment to DEC-042's final save.
      * Existing EXPIRE pcall/created-key cleanup remains bounded as in DEC-043; other Redis errors are not rolled back.
      */
@@ -1781,6 +1782,7 @@ if lifecycleGeneration ~= '' then
   if lifecycleId == '' or string.len(lifecycleId) ~= 32 then return redis.error_reply('malformed lifecycle id') end
 end
 -- Phase A: validate every existing structure and compute merged state without writes.
+local cycleCutoff = now - cycleWindow
 local cyclesByMember = {}; local cycleMembers = {}
 local currentCycleTtl = -1
 local function readCycles(key)
@@ -1795,7 +1797,7 @@ local function readCycles(key)
     if not validExactNonNegativeInteger(rawScore) then return false end
     local score = tonumber(rawScore); local timestamp = tonumber(member)
     if score ~= timestamp then return false end
-    if timestamp >= now - cycleWindow and cyclesByMember[member] == nil then
+    if timestamp >= cycleCutoff and cyclesByMember[member] == nil then
       cyclesByMember[member] = timestamp; cycleMembers[#cycleMembers + 1] = member
     end
   end
@@ -1889,10 +1891,12 @@ if not keepCurrentBlock then
     planExpiry({KEYS[3]}, KEYS[3], ARGV[2])
   end
 end
--- Cycle insertion precedes pruning. With retained members, an existing
--- Current cycle key therefore never becomes empty and keeps its old TTL.
+-- Cycle insertion precedes pruning. Serialize the same exact cutoff used by
+-- readCycles as a complete decimal: implicit %.14g conversion can otherwise
+-- prune a retained member, or even the newly inserted cycle. The exclusive
+-- bound keeps the cutoff member, so a nonempty retained Current keeps its TTL.
 for _, member in ipairs(cycleMembers) do plan('ZADD', KEYS[1], cyclesByMember[member], member) end
-plan('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. (now - cycleWindow))
+plan('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. string.format('%.0f', cycleCutoff))
 -- Pause pruning precedes insertion. Removing every Current member deletes
 -- the key; re-adding even the same logical history creates it without a TTL.
 local retainedCurrentPause = 0

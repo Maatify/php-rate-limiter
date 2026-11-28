@@ -18,8 +18,10 @@ use PHPUnit\Framework\TestCase;
  * #270 (DEC-015, DEC-018, LT-P2-12): provenance of a failed expiry in DIRECT store calls (not `transactRequest()`).
  * It started as the study of #276 (read-only, against the shipped code) and is now the before / after verification of the fix: the same
  * matrix runs under `EXPIRY_270_CONTRACT=before` (the swallowed denial answers `expiry not representable`, the study's finding) and under
- * the default current `after`: F-G4-11 preflights required expiry in fresh non-rotating bounded snapshots/device-cap pairs,
- * while other reached expiry denials retain DEC-043 NOPERM and genuine range refusal keeps `expiry not representable`.
+ * the default current `after`: F-G4-11 preflights required expiry in the selected fresh non-rotating bounded snapshots/device-cap pairs;
+ * F-G4-12 preflights required HARD_BLOCK publication expiry in the selected wide/limited fresh, prerequisite and existing states.
+ * Those preflight refusals execute no expiry. Other reached expiry denials retain DEC-043 NOPERM; genuine range refusal
+ * keeps `expiry not representable` with its existing cleanup limits.
  * Historical `before` is replayed only against its historical source SHA. Every case has its own temporary ACL account;
  * the data is synthetic; the keyspace is read from outside Lua with DUMP and PEXPIRETIME. With `EXPIRY_270_EVIDENCE` set to a file
  * path each case appends one JSON line of what it observed.
@@ -38,10 +40,11 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
     private const SENTINEL = 'exp270-sentinel';
 
     /**
-     * The branch each (call, denied command, state) is EXPECTED to take. A listed state means the call reaches the denied expiry command
-     * (historical/current expiry-judge expectations below). F-G4-11 may refuse a required expiry before execution in the six
-     * explicitly selected fresh cases; that is recorded separately from reached/unreached. Anything not listed must NOT require it:
-     * the call returns exactly what the unrestricted control returned and leaves the same keyspace change.
+     * Historical expiry-judge reachability for each (call, denied command, state). Current-after selects required whole-plan
+     * preflight separately: F-G4-11 covers the six selected fresh cases, and F-G4-12 covers the selected HARD_BLOCK wide/limited
+     * fresh, prerequisite and existing states. A preflight denial does not execute the historically reached expiry command.
+     * Reached denials outside those selections keep the expiry judge; an unrequired expiry remains unexecuted and the call
+     * returns the unrestricted control result with the same keyspace change.
      *
      * @var array<string, array<string, list<string>>>
      */

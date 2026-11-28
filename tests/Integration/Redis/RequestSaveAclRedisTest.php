@@ -1579,6 +1579,179 @@ final class RequestSaveAclRedisTest extends TestCase
         }
     }
 
+    /**
+     * F313-01: every width runs a native-domain boundary. PHP64 additionally runs valid large caller times whose
+     * cutoff rounds up/down under Lua's implicit %.14g conversion; those values cannot be PHP32 public inputs.
+     * No wide value is cast on PHP32 and no new case is skipped. Existing 350 F12 fixtures remain independent.
+     *
+     * @return iterable<string, array{string, bool, string, string, bool, bool}>
+     */
+    public static function f12BoundaryCases(): iterable
+    {
+        $times = ['native' => '2147000000'];
+        if (PHP_INT_SIZE === 8) {
+            $times += ['round-up' => '1000000000000080', 'round-down' => '1000000000000040'];
+        }
+        foreach ($times as $label => $time) {
+            foreach (['resp', 'phpredis'] as $shape) {
+                foreach ([false, true] as $lifecycle) {
+                    foreach (['fresh', 'current', 'previous'] as $history) {
+                        foreach ([false, true] as $overlay) {
+                            foreach ([false, true] as $denyCycleExpiry) {
+                                yield "$label/$shape/" . ($lifecycle ? 'lifecycle' : 'cycle') . "/$history/" . ($overlay ? 'overlay' : 'direct') . '/' . ($denyCycleExpiry ? 'deny-cycle-expire' : 'allowed')
+                                    => [$shape, $lifecycle, $time, $history, $overlay, $denyCycleExpiry];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Exact decimal pruning must preserve the planned cycle and its lifetime, including the inclusive retained boundary. */
+    #[DataProvider('f12BoundaryCases')]
+    public function testF12CyclePruneBoundaryMatchesTheActualPlan(string $shape, bool $lifecycle, string $time, string $history, bool $overlay, bool $denyCycleExpiry): void
+    {
+        // The provider admits a value only on a width whose public int domain contains it.
+        $now = (int) $time;
+        self::assertSame($time, (string) $now);
+        $cutoff = $now - 20;
+        $currentHistory = $history === 'current';
+        $expectedMembers = $history === 'fresh' ? [$time] : [(string) $cutoff, (string) ($cutoff + 1), $time];
+        $current = 'f12-boundary-current';
+        $previous = 'f12-boundary-previous';
+        $key = fn(string $family, string $logical = 'f12-boundary-current'): string => $this->keyOf($family, $logical);
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'boundary-outside']);
+        if ($history !== 'fresh') {
+            $historyKey = $key('cycle', $currentHistory ? $current : $previous);
+            foreach ([$cutoff - 1, $cutoff, $cutoff + 1] as $member) {
+                $this->admin->execute(['ZADD', $historyKey, (string) $member, (string) $member]);
+            }
+            $this->admin->execute(['PEXPIRE', $historyKey, 500000]);
+        }
+        $adminStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        if ($lifecycle) {
+            // The score mutation's millisecond API has a smaller time domain than HARD_BLOCK's seconds API.
+            // For the large-time fixture, keep its public seed's generation/value/physical TTL and supply valid
+            // canonical persisted semantic fields through the independent admin connection, without widening either API.
+            $large = strlen($time) > 13;
+            $adminStore->mutateGenerationBoundScoreAtMilliseconds($current, null, null, 12000, 5, $large ? '1000000000' : $time . '000');
+            if ($large) {
+                $this->admin->execute(['HSET', $key('score'), 'updatedAt', $time, 'expiresAt', (string) ($now + 12000)]);
+            }
+        }
+        $subject = 'f12-boundary-' . $shape;
+        $this->createUser($subject);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        if ($denyCycleExpiry) {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-expire', '(+expire ~' . $key('block') . ')']);
+        }
+        $store = new RedisFullCapabilityStore($this->host($shape, $subject), self::NAMESPACE);
+        $before = $this->keyspace();
+        $first = $this->f11ExpiryDeadline(0);
+        $fallback = self::fallbackSnapshot();
+        $evaluations = 0;
+        $invoke = function () use ($store, $current, $previous, $now, $lifecycle, &$evaluations): \Maatify\RateLimiter\DTO\HardBlockCycleResultDTO|\Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO {
+            $evaluations++;
+            return $lifecycle
+                ? $store->blockWithPunishmentLifecycleTrackingAt($current, $previous, 1, str_repeat('c', 32), 2, 600, 20, 99, 60, 7200, $now)
+                : $store->blockWithCycleTracking($current, $previous, 2, 600, $now, 20, 99, 60, 7200);
+        };
+        $this->markMonitor();
+        $result = null;
+        $caught = null;
+        try {
+            $result = $overlay ? $store->transactRequest($invoke) : $invoke();
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $last = $this->f11ExpiryDeadline(0);
+        $this->admin->execute(['ECHO', 'f12-boundary-end']);
+        $window = $this->drainMonitor('f12-boundary-end');
+        $writes = [];
+        $pruneArguments = [];
+        foreach ($window as $line) {
+            if (preg_match('/\[\d+ lua\] "([A-Za-z]+)" "([^"]+)"/', $line, $m) === 1 && in_array(strtoupper($m[1]), [...self::WRITES, 'ZREMRANGEBYSCORE'], true)) {
+                $writes[] = $line;
+                if (strtoupper($m[1]) === 'ZREMRANGEBYSCORE' && $m[2] === $key('cycle')) {
+                    if (preg_match('/"-inf" "([^"]+)"\z/', $line, $argument) !== 1) {
+                        self::fail('MONITOR must contain the complete exclusive prune argument.');
+                    }
+                    $pruneArguments[] = $argument[1];
+                }
+            }
+        }
+        $after = $this->keyspace();
+        $expectedScores = [];
+        foreach ($expectedMembers as $member) {
+            array_push($expectedScores, $member, $member);
+        }
+        $membersAndScores = $this->admin->execute(['ZRANGE', $key('cycle'), 0, -1, 'WITHSCORES']);
+        $actualCount = self::text($this->admin->execute(['ZCARD', $key('cycle')]));
+        $mustRefuse = $denyCycleExpiry && ! $overlay && ! $currentHistory;
+        $step = 4 + count($expectedMembers);
+        $total = $step + ($lifecycle ? 1 : 0);
+        $expectedMessage = "NOPERM hard-block publication: the account may not run EXPIRE (plan step $step of $total)";
+        $record = ['int' => PHP_INT_SIZE, 'time' => $time, 'cutoff' => (string) $cutoff, 'expectedPruneArgument' => '(' . $cutoff,
+            'pruneArguments' => $pruneArguments, 'expectedMembersAndScores' => $expectedScores, 'membersAndScores' => $membersAndScores,
+            'actualCount' => $actualCount, 'before' => $before, 'after' => $after, 'result' => $result,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(), 'expectedMessage' => $mustRefuse ? $expectedMessage : null,
+            'writes' => $writes, 'aclLog' => $this->aclLog($subject), 'clockBounds' => [$first, $last], 'evaluations' => $evaluations,
+            'fallbackChanged' => self::fallbackSnapshot() !== $fallback];
+        $label = "$time/$shape/" . ($lifecycle ? 'lifecycle' : 'cycle') . "/$history/" . ($overlay ? 'overlay' : 'direct') . '/' . ($denyCycleExpiry ? 'deny-cycle-expire' : 'allowed');
+        fwrite(STDERR, "\nF313-01 $label diagnostic: " . json_encode($record, JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(1, $evaluations);
+        self::assertSame($fallback, self::fallbackSnapshot());
+        self::assertSame($mustRefuse, $caught !== null);
+        if ($mustRefuse) {
+            self::assertNotNull($caught);
+            self::assertSame($shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class, $caught::class);
+            self::assertSame($expectedMessage, $caught->getMessage());
+            self::assertSame($before, $after);
+            self::assertSame([], $writes);
+            self::assertSame([], $pruneArguments);
+            self::assertSame([], $record['aclLog']);
+        } else {
+            $cycle = $result instanceof \Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO ? $result->cycle : $result;
+            self::assertInstanceOf(\Maatify\RateLimiter\DTO\HardBlockCycleResultDTO::class, $cycle);
+            self::assertSame(['newCycle' => true, 'cycleCount' => count($expectedMembers), 'pauseActivated' => false, 'pauseUntil' => 0], get_object_vars($cycle));
+            self::assertSame($expectedScores, $membersAndScores, 'Exact retained boundary members and scores; cutoff-1 must be pruned, cutoff retained.');
+            self::assertSame((string) count($expectedMembers), $actualCount);
+            if (! $overlay) {
+                self::assertSame(['(' . $cutoff], $pruneArguments, 'Canonical complete decimal, exclusive boundary, no implicit %.14g conversion.');
+            }
+            self::assertSame('2', self::text($this->admin->execute(['HGET', $key('block'), 'level'])));
+            self::assertSame((string) ($now + 600), self::text($this->admin->execute(['HGET', $key('block'), 'expiresAt'])));
+            foreach (['block' => 600, 'cycle' => 20] as $family => $seconds) {
+                if ($family === 'cycle' && $currentHistory) {
+                    self::assertSame($before[$key($family)]['expires'], $after[$key($family)]['expires'], 'A surviving Current member preserves the exact TTL; no cycle EXPIRE permission needed.');
+                } else {
+                    self::assertGreaterThanOrEqual((float) $first + $seconds * 1000, (float) $after[$key($family)]['expires']);
+                    self::assertLessThanOrEqual((float) $last + $seconds * 1000, (float) $after[$key($family)]['expires']);
+                }
+            }
+            if ($lifecycle) {
+                self::assertInstanceOf(\Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO::class, $result);
+                self::assertTrue($result->applied);
+                self::assertNotNull($result->postPunishmentReentry);
+                self::assertSame(str_repeat('c', 32), $result->postPunishmentReentry->id);
+                self::assertSame($now + 12000, $result->postPunishmentReentry->validUntil);
+                self::assertSame((string) ($now + 12000), self::text($this->admin->execute(['HGET', $key('score'), 'reentryValidUntil'])));
+                self::assertSame($before[$key('score')]['expires'], $after[$key('score')]['expires']);
+            }
+            $inventory = array_keys($before);
+            array_push($inventory, $key('cycle'), $key('block'));
+            $inventory = array_values(array_unique($inventory));
+            sort($inventory);
+            self::assertSame($inventory, array_keys($after));
+        }
+        foreach ($before as $physical => $state) {
+            if (! in_array($physical, [$key('cycle'), $key('block'), $key('score')], true)) {
+                self::assertSame($state, $after[$physical] ?? null, 'Previous/outside state is byte-identical.');
+            }
+        }
+    }
+
     /** @param array<string, mixed> $case */
     #[DataProvider('cases')]
     public function testCase(string $name, array $case): void
