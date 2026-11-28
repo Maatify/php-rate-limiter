@@ -310,6 +310,19 @@ WATCH SET EX / EXPIRE retain their previous redis.call execution and direct limi
 cleanup added to them. This is not rollback for other Redis errors, and does not claim that every direct script has a
 whole-plan ACL preflight.
 
+**Direct hard-block publication ACL refusal (F-G4-12).** On Redis 7+, `blockWithCycleTracking()` and
+`blockWithPunishmentLifecycleTrackingAt()` read and validate their required state, preserve optimistic-conflict and
+native-result-bound precedence, and derive one actual ordered write plan inside HARD_BLOCK. That same list of commands,
+keys and arguments is ACL-checked before its first write and then executed. A denial is native
+`NOPERM hard-block publication: the account may not run COMMAND (plan step n of m)` without key/value material; it leaves
+all state and physical deadlines unchanged and causes no retry or fallback. Only required branch operations are checked.
+Current-only publication, Previous read-only history, fixed pauses, stable lifecycle identity, relative TTL authority and
+operation order are preserved. TTL planning includes the loss of a pause key's old TTL when pruning deletes its last
+member before reinsertion. Required reads finish before the first write; an unnecessary extension adds no EXPIRE.
+The request overlay omits direct ACL checking and DEC-042 governs its final save. Existing expiry pcall/created-key
+cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors and does not cover every
+direct primitive.
+
 ---
 
 ### 2.6 Overlapping calls (DEC-041)

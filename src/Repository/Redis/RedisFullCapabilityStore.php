@@ -1653,6 +1653,14 @@ end
 return 1
 LUA;
 
+    /**
+     * Direct cycle and lifecycle publication validate and read their required state before planning the exact ordered writes.
+     * Redis 7+ preflights that same list with acl_check_cmd before the first write; native NOPERM identifies only command and
+     * plan position, without retry/fallback or partial publication. Current-only writes, Previous history, fixed pauses,
+     * stable lifecycle identity and relative expiry authority are unchanged. Planning accounts for pause deletion/recreation
+     * before extending TTLs; an unneeded expiry is omitted. The request overlay leaves ACL judgment to DEC-042's final save.
+     * Existing EXPIRE pcall/created-key cleanup remains bounded as in DEC-043; other Redis errors are not rolled back.
+     */
     private const HARD_BLOCK = self::LUA_EXPIRY_JUDGE . "\n" . <<<'LUA'
 local lifecycleGeneration = ARGV[10] or ''
 local lifecycleId = ARGV[11] or ''
@@ -1772,24 +1780,14 @@ if lifecycleGeneration ~= '' then
   if compareDecimalStrings(scoreExpiry, ARGV[5]) <= 0 then return {0} end
   if lifecycleId == '' or string.len(lifecycleId) ~= 32 then return redis.error_reply('malformed lifecycle id') end
 end
--- `needed` is at most the cycle window or the pause plus its retention, so
--- Redis cannot reject it once `now` passed the exact-range checks above; the
--- pcall keeps Redis the judge all the same (LT-P2-12).
-local function extendUntil(key, target)
-  if key == '' or redis.call('EXISTS', key) == 0 then return true end
-  local ttl = redis.call('TTL', key)
-  local needed = math.max(1, target - now)
-  if ttl < needed then
-    if not expiryApplied({}, 'EXPIRE', key, needed) then return false end
-  end
-  return true
-end
-
 -- Phase A: validate every existing structure and compute merged state without writes.
 local cyclesByMember = {}; local cycleMembers = {}
+local currentCycleTtl = -1
 local function readCycles(key)
   if key == '' or redis.call('EXISTS', key) == 0 then return true end
-  if redis.call('TTL', key) < 0 then return false end
+  local ttl = redis.call('TTL', key)
+  if ttl < 0 then return false end
+  if key == KEYS[1] then currentCycleTtl = ttl end
   if redis.call('ZCARD', key) == 0 then return false end
   for _, member in ipairs(redis.call('ZRANGE', key, 0, -1)) do
     if not validExactNonNegativeInteger(member) then return false end
@@ -1831,10 +1829,14 @@ for _, member in ipairs(cycleMembers) do latestCycle = math.max(latestCycle, cyc
 if cycleCount > 0 and latestCycle > exactIntegerMax - cycleWindow then return redis.error_reply('cycle boundary is not representable') end
 
 local pausesByMember = {}; local pauseMembers = {}
+local currentPauseTtl = -1; local currentPauseMembers = {}
 local function readPauses(key)
   if key == '' or redis.call('EXISTS', key) == 0 then return true end
-  if redis.call('TTL', key) < 0 then return false end
+  local ttl = redis.call('TTL', key)
+  if ttl < 0 then return false end
+  if key == KEYS[5] then currentPauseTtl = ttl end
   for _, member in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    if key == KEYS[5] then currentPauseMembers[#currentPauseMembers + 1] = member end
     local sep = string.find(member, ':')
     if not sep then return false end
     local startStr = string.sub(member, 1, sep - 1); local finishStr = string.sub(member, sep + 1)
@@ -1865,44 +1867,79 @@ if lifecycleGeneration ~= '' then
   if not fitsNative(string.format('%.0f', now + durationSeconds)) or not fitsNative(redis.call('HGET', KEYS[7], 'expiresAt')) then return redis.error_reply('hard-block result exceeds the caller native integer range') end
 end
 
--- Phase B is complete. Phase C contains writes only and uses prevalidated values.
--- The block is written first, so Redis judges its expiry (LT-P2-12) before any
--- other state changes: an existing block takes the expiry before its fields
--- change; a new block is deleted again when Redis rejects it.
+-- Phase B: derive the actual ordered operations from the validated pre-state.
+-- No Redis read is replayed after execution begins. Script time is frozen, and
+-- the distinct Current/Previous families cannot alias after public normalization.
+local ops = {}
+local function plan(command, ...) ops[#ops + 1] = {command, ...} end
+local function planExpiry(created, key, seconds)
+  plan('EXPIRE', key, seconds)
+  ops[#ops].created = created
+end
 local expires = now + durationSeconds
--- #185 F-185-16 (LT-185-16): no downgrade of a live Current block (L2 over L3, or a shorter block of the same level).
--- The block fields and TTL are then left as they are; cycle, pause and lifecycle writes below are unchanged (with a live
--- L2+ block `newCycle` is already false, DEC-003).
+-- #185 F-185-16: keep a stronger/longer live Current block, including its TTL.
 local keepCurrentBlock = currentLiveLevel ~= nil and (currentLiveLevel > tonumber(ARGV[1])
   or (currentLiveLevel == tonumber(ARGV[1]) and compareDecimalStrings(currentLiveExpires, string.format('%.0f', expires)) >= 0))
-if keepCurrentBlock then
-  -- the stronger live block stays
-elseif redis.call('EXISTS', KEYS[3]) == 1 then
-  if not expiryApplied({}, 'EXPIRE', KEYS[3], ARGV[2]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
-else
-  redis.call('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
-  if not expiryApplied({KEYS[3]}, 'EXPIRE', KEYS[3], ARGV[2]) then return redis.error_reply(expiryError) end
-end
-for _, member in ipairs(cycleMembers) do redis.call('ZADD', KEYS[1], cyclesByMember[member], member) end
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. (now - cycleWindow))
-if redis.call('EXISTS', KEYS[5]) == 1 then
-  for _, member in ipairs(redis.call('ZRANGE', KEYS[5], 0, -1)) do
-    if pausesByMember[member] == nil then redis.call('ZREM', KEYS[5], member) end
+if not keepCurrentBlock then
+  if redis.call('EXISTS', KEYS[3]) == 1 then
+    planExpiry({}, KEYS[3], ARGV[2])
+    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
+  else
+    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
+    planExpiry({KEYS[3]}, KEYS[3], ARGV[2])
   end
 end
-for _, member in ipairs(pauseMembers) do redis.call('ZADD', KEYS[5], pausesByMember[member][1], member) end
-if #pauseMembers > 0 and not extendUntil(KEYS[5], latestPauseUntil + retention) then return redis.error_reply(expiryError) end
-if cycleCount > 0 and not extendUntil(KEYS[1], latestCycle + cycleWindow) then return redis.error_reply(expiryError) end
+-- Cycle insertion precedes pruning. With retained members, an existing
+-- Current cycle key therefore never becomes empty and keeps its old TTL.
+for _, member in ipairs(cycleMembers) do plan('ZADD', KEYS[1], cyclesByMember[member], member) end
+plan('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. (now - cycleWindow))
+-- Pause pruning precedes insertion. Removing every Current member deletes
+-- the key; re-adding even the same logical history creates it without a TTL.
+local retainedCurrentPause = 0
+for _, member in ipairs(currentPauseMembers) do
+  if pausesByMember[member] == nil then plan('ZREM', KEYS[5], member)
+  else retainedCurrentPause = retainedCurrentPause + 1 end
+end
+for _, member in ipairs(pauseMembers) do plan('ZADD', KEYS[5], pausesByMember[member][1], member) end
+if #pauseMembers > 0 then
+  local ttl = retainedCurrentPause > 0 and currentPauseTtl or -1
+  local needed = math.max(1, latestPauseUntil + retention - now)
+  if ttl < needed then planExpiry({}, KEYS[5], needed) end
+end
+if cycleCount > 0 then
+  local needed = math.max(1, latestCycle + cycleWindow - now)
+  if currentCycleTtl < needed then planExpiry({}, KEYS[1], needed) end
+end
+local actualId = nil; local scoreExpiry = nil
 if lifecycleGeneration ~= '' then
   local scoreKey = KEYS[7]
   local storedId = redis.call('HGET', scoreKey, 'reentryId')
   local storedUntil = redis.call('HGET', scoreKey, 'reentryValidUntil')
   local storedGeneration = redis.call('HGET', scoreKey, 'reentryGeneration')
-  local scoreExpiry = redis.call('HGET', scoreKey, 'expiresAt')
-  local actualId = storedGeneration == lifecycleGeneration and storedId and storedUntil == scoreExpiry and storedId or lifecycleId
-  redis.call('HSET', scoreKey, 'reentryId', actualId, 'reentryValidUntil', redis.call('HGET', scoreKey, 'expiresAt'), 'reentryGeneration', lifecycleGeneration)
-  return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil, expires, 1, actualId, redis.call('HGET', scoreKey, 'expiresAt'), lifecycleGeneration}
+  scoreExpiry = redis.call('HGET', scoreKey, 'expiresAt')
+  actualId = storedGeneration == lifecycleGeneration and storedId and storedUntil == scoreExpiry and storedId or lifecycleId
+  plan('HSET', scoreKey, 'reentryId', actualId, 'reentryValidUntil', scoreExpiry, 'reentryGeneration', lifecycleGeneration)
+end
+-- Redis 7+: check exactly the commands, keys, arguments and order executed
+-- below. The request overlay hides this check; DEC-042 owns its final save.
+if redis.acl_check_cmd then
+  for index, op in ipairs(ops) do
+    if not redis.acl_check_cmd(unpack(op)) then
+      return redis.error_reply('NOPERM hard-block publication: the account may not run ' .. op[1] .. ' (plan step ' .. index .. ' of ' .. #ops .. ')')
+    end
+  end
+end
+-- Phase C: writes only, using the same list. Existing expiry judge/created-key
+-- cleanup is retained; this is no rollback for other Redis errors.
+for _, op in ipairs(ops) do
+  if op.created then
+    if not expiryApplied(op.created, unpack(op)) then return redis.error_reply(expiryError) end
+  else
+    redis.call(unpack(op))
+  end
+end
+if lifecycleGeneration ~= '' then
+  return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil, expires, 1, actualId, scoreExpiry, lifecycleGeneration}
 end
 return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil}
 LUA;
