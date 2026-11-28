@@ -59,8 +59,13 @@ final class RecordingCorrelationStore extends StatefulInMemoryCorrelationStore
         return parent::incrementWatchFlag($key, $ttlSeconds);
     }
 
+    /** Record an equal-key ordinary WATCH once; preserve the distinct-key rotation record. */
     public function incrementWatchFlagAcrossRotation(string $currentKey, string $previousKey, int $ttlSeconds): int
     {
+        if ($currentKey === $previousKey) {
+            return $this->incrementWatchFlag($currentKey, $ttlSeconds);
+        }
+
         $this->watchIncrements[] = $currentKey;
 
         return parent::incrementWatchFlagAcrossRotation($currentKey, $previousKey, $ttlSeconds);

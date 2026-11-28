@@ -342,11 +342,16 @@ class StatefulInMemoryCorrelationStore implements \Maatify\RateLimiter\Repositor
         );
     }
 
+    /** Equal logical keys are one ordinary WATCH mutation; distinct Previous stays read-only (DEC-052). */
     public function incrementWatchFlagAcrossRotation(
         string $currentKey,
         string $previousKey,
         int $ttlSeconds,
     ): int {
+        if ($currentKey === $previousKey) {
+            return $this->incrementWatchFlag($currentKey, $ttlSeconds);
+        }
+
         $this->assertTtl($ttlSeconds);
         $now = $this->currentTime();
         $previous = $this->activeFlag($previousKey, $now);

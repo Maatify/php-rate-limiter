@@ -8,7 +8,7 @@ namespace Maatify\RateLimiter\Repository;
  * Additive capability for preserving credential-spray correlation across key rotation.
  *
  * Implementations must perform each operation atomically. The current generation
- * is writable; the previous generation is read-only and must never have its TTL
+ * is writable; a distinct previous generation is read-only and must never have its TTL
  * refreshed or its members changed.
  */
 interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
@@ -33,7 +33,9 @@ interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
     /**
      * Increment only the current watch flag and include active previous state.
      *
-     * The returned value is the current count plus the read-only previous count.
+     * With different logical key bytes, return the current count plus the read-only previous count.
+     * Byte-identical keys denote one generation: perform exactly one ordinary incrementWatchFlag(),
+     * keeping its validation, fixed TTL, native result and failure semantics (DEC-052). No trimming or numeric coercion.
      *
      * @throws \Throwable When previous state is corrupt or atomicity cannot be provided.
      */

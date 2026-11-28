@@ -325,6 +325,12 @@ The request overlay omits direct ACL checking and DEC-042 governs its final save
 cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors and does not cover every
 direct primitive.
 
+**WATCH identity (DEC-052 / F-G4-14).** Strictly identical logical Current/Previous WATCH keys
+use one ordinary WATCH increment at the same caller time, with its native result, validation,
+ACL provenance and fixed TTL. There is no distinct Previous to add or preserve in that case;
+different keys retain read-only Previous and the existing rotation contract. Overlay commit
+remains DEC-042/051, and direct expiry cleanup retains its existing bounded scope.
+
 **Direct correlation mutation ACL refusal (F-G4-13).** DISTINCT/WATCH mutations and the rotated distinct/WATCH
 paths validate the required state, native bounds and required TTL/bridge plan before mutation, including stale-pair DEL.
 On Redis 7+, one actual ordered command/key/argument plan is ACL-checked and then executed. A refusal answers native

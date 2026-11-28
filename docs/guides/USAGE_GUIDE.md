@@ -348,7 +348,9 @@ The base correlation contract keeps its existing signatures and remains sufficie
 without a previous key secret. Its concrete implementation must establish the first
 window TTL atomically and must not refresh that TTL on later writes. During key-secret
 rotation, the selected store must implement <code>BoundedCorrelationRotationStoreInterface</code>
-and the WATCH rotation capability: the current generation is writable, the previous
+and the WATCH rotation capability (DEC-052): byte-identical WATCH keys perform one ordinary
+increment at the same caller time, without double counting or refreshing an active TTL.
+For different logical key bytes, the current generation is writable, the previous
 generation is read-only, and a current-secret bridge deduplicates subjects while its TTL is
 capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps
 of 10 account members and 50 IP-scope members; spray, churn, and dilution are capped at 5,

@@ -2787,6 +2787,7 @@ LUA;
         return $this->snapshot($result, $currentMember, 'rotated bounded snapshot');
     }
 
+    /** Increment one WATCH generation when keys are byte-identical; otherwise include read-only Previous. Reads the Host clock once. */
     public function incrementWatchFlagAcrossRotation(string $currentKey, string $previousKey, int $ttlSeconds): int
     {
         return $this->guarded('incrementWatchFlagAcrossRotation', fn() => $this->incrementWatchFlagAcrossRotationAt($currentKey, $previousKey, $ttlSeconds, $this->fallbackNow()));
@@ -2795,10 +2796,15 @@ LUA;
     /**
      * Increment Current WATCH with read-only Previous using the correlation actual-plan preflight. Required state and
      * the exact native-bounded decimal total are read before mutation; fresh Current needs no GET permission for its reply.
+     * Byte-identical logical keys delegate once to ordinary WATCH at the same supplied time (DEC-052); there is no separate Previous.
      * INCR and its non-ACL pcall overflow behavior remain, as do fixed TTL and DEC-043's limited created-key cleanup.
      */
     public function incrementWatchFlagAcrossRotationAt(string $currentKey, string $previousKey, int $ttlSeconds, int $now): int
     {
+        if ($currentKey === $previousKey) {
+            return $this->incrementWatchFlagAt($currentKey, $ttlSeconds, $now);
+        }
+
         $this->positive($ttlSeconds, 'Correlation TTL');
         $script = self::CORRELATION_MUTATION_PLAN . "\n" . <<<'LUA'
 local previousText = '0'
