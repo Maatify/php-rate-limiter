@@ -19,7 +19,8 @@ use PHPUnit\Framework\TestCase;
  * It started as the study of #276 (read-only, against the shipped code) and is now the before / after verification of the fix: the same
  * matrix runs under `EXPIRY_270_CONTRACT=before` (the swallowed denial answers `expiry not representable`, the study's finding) and under
  * the default current `after`: F-G4-11 preflights required expiry in the selected fresh non-rotating bounded snapshots/device-cap pairs;
- * F-G4-12 preflights required HARD_BLOCK publication expiry in the selected wide/limited fresh, prerequisite and existing states.
+ * F-G4-12 preflights required HARD_BLOCK publication expiry in the selected wide/limited fresh, prerequisite and existing states;
+ * F-G4-13 preflights required direct/rotated correlation expiry in its selected fresh and Previous-present prerequisite states.
  * Those preflight refusals execute no expiry. Other reached expiry denials retain DEC-043 NOPERM; genuine range refusal
  * keeps `expiry not representable` with its existing cleanup limits.
  * Historical `before` is replayed only against its historical source SHA. Every case has its own temporary ACL account;
@@ -42,7 +43,8 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
     /**
      * Historical expiry-judge reachability for each (call, denied command, state). Current-after selects required whole-plan
      * preflight separately: F-G4-11 covers the six selected fresh cases, and F-G4-12 covers the selected HARD_BLOCK wide/limited
-     * fresh, prerequisite and existing states. A preflight denial does not execute the historically reached expiry command.
+     * fresh, prerequisite and existing states; F-G4-13 covers its selected fresh correlation pairs and Previous-present
+     * prerequisite Current/Bridge plans. A preflight denial does not execute the historically reached expiry command.
      * Reached denials outside those selections keep the expiry judge; an unrequired expiry remains unexecuted and the call
      * returns the unrestricted control result with the same keyspace change.
      *
@@ -84,8 +86,9 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
     /**
      * The SECOND expiry of a pair (a data key, then its metadata key). A command-level denial stops at the first one, so these are
      * reached with Redis ACL selectors: the account may run the command on every key the call creates EXCEPT its hash (metadata) keys, so the
-     * historical application succeeds and only the second is refused. Current F-G4-11 preflights the explicitly selected
-     * fresh bounded/pair cases before either expiry executes. Same shape as REACHED: label => denied command => states.
+     * historical application succeeds and only the second is refused. Current F-G4-11 preflights the selected fresh
+     * bounded/pair cases; F-G4-13 preflights its selected fresh direct/rotated correlation pairs and Previous-present
+     * Current/Bridge prerequisite plan before either expiry executes. Same shape as REACHED: label => command => states.
      *
      * @var array<string, array<string, list<string>>>
      */
@@ -475,6 +478,35 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
             $expectedMessage = "NOPERM hard-block publication: the account may not run EXPIRE (plan step $position of $total)";
             $expectPreflight = true;
         }
+        // F-G4-13 current-after only, from the immutable fixture layout, never the reply or source capability.
+        $correlationPreflight = false;
+        if (self::contract() === 'after') {
+            $simpleCorrelation = in_array($label, ['addDistinctAt', 'incrementWatchFlagAt', 'addDistinctAcrossRotationAt', 'incrementWatchFlagAcrossRotationAt'], true)
+                && $state === 'fresh' && $denied === 'expire'
+                && ($kind === 'wide' || $kind === 'second' || ($kind === 'limited' && $label === 'addDistinctAt'));
+            $rotatedCorrelation = $label === 'addDistinctBoundedAcrossRotationAtMilliseconds (previous generation present)'
+                && $state === 'prerequisite-only' && in_array($denied, ['expire', 'pexpireat'], true)
+                && in_array($kind, ['wide', 'limited', 'second'], true);
+            if ($simpleCorrelation || $rotatedCorrelation) {
+                // A simple fresh pair has four operations; this Previous-present fixture admits m/n, so both
+                // Current and Bridge are new: four relative Current operations followed by four absolute Bridge operations.
+                $position = $denied === 'pexpireat' ? ($kind === 'second' ? 8 : 6) : ($kind === 'second' ? 4 : 2);
+                $total = $rotatedCorrelation ? 8 : 4;
+                $command = strtoupper($denied);
+                $expectedMessage = "NOPERM correlation mutation: the account may not run $command (plan step $position of $total)";
+                $correlationPreflight = true;
+                $expectPreflight = true;
+            }
+        }
+        $correlationWriteStats = [];
+        if ($correlationPreflight) {
+            $stats = self::text($this->admin->execute(['INFO', 'commandstats']));
+            foreach (['del', 'sadd', 'set', 'hset', 'expire', 'pexpireat', 'incr'] as $command) {
+                if (preg_match('/^cmdstat_' . $command . ':([^\r\n]+)/m', $stats, $m) === 1) {
+                    $correlationWriteStats[$command] = $m[1];
+                }
+            }
+        }
         $hardBlockWriteStats = [];
         if ($hardBlockPreflight) {
             $stats = self::text($this->admin->execute(['INFO', 'commandstats']));
@@ -491,7 +523,10 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
         if ($expectPreflight) {
             $evidence['preflight'] = ['expectedMessage' => $expectedMessage, 'fullSnapshotEqual' => $row['before'] === $row['after'],
                 'before' => $row['before'], 'after' => $row['after']];
-            if ($hardBlockPreflight) {
+            if ($correlationPreflight) {
+                $evidence['writeStats'] = $correlationWriteStats;
+                fwrite(STDERR, "\nF-G4-13-270 $label/$denied/$state/$kind/$shape diagnostic: " . json_encode($evidence, JSON_THROW_ON_ERROR) . "\n");
+            } elseif ($hardBlockPreflight) {
                 $evidence['writeStats'] = $hardBlockWriteStats;
                 fwrite(STDERR, "\nF-G4-12-270 $label/$state/$kind/$shape diagnostic: " . json_encode($evidence, JSON_THROW_ON_ERROR) . "\n");
             } else {
@@ -511,6 +546,11 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
                 self::assertSame('calls=0,rejected_calls=0,failed_calls=0', $row['stats']['expire'], $id . ': all expiry counters are zero.');
             }
             self::assertSame($row['before'], $row['after'], $id . ': full type/DUMP/PEXPIRETIME snapshot is unchanged.');
+            if ($correlationPreflight) {
+                foreach ($correlationWriteStats as $counters) {
+                    self::assertMatchesRegularExpression('/\Acalls=0,.*rejected_calls=0,failed_calls=0\z/', $counters, $id . ': every correlation write counter is zero or absent.');
+                }
+            }
             if ($hardBlockPreflight) {
                 foreach ($hardBlockWriteStats as $counters) {
                     self::assertMatchesRegularExpression('/\Acalls=0,.*rejected_calls=0,failed_calls=0\z/', $counters, $id . ': every publication write counter is zero or absent.');

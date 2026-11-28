@@ -1752,6 +1752,407 @@ final class RequestSaveAclRedisTest extends TestCase
         }
     }
 
+    // ------------------------------------------------------------------ F-G4-13: correlation mutations and rotation
+
+    /** @return array{current: string, bridge: string, previous: bool, alias: bool, known: bool, full: bool} Fixture topology, not observed state. */
+    private static function f13Layout(string $mode, string $branch): array
+    {
+        return [
+            'current' => in_array($branch, ['reset', 'range', 'no-prev-reset', 'both-reset'], true) ? 'stale'
+                : (in_array($branch, ['retained', 'duplicate', 'zero', 'max', 'overflow', 'malformed', 'current-retained', 'current-duplicate', 'both-retained', 'bridge-reset', 'known-prev-retained', 'no-prev-retained', 'no-prev-duplicate', 'no-prev-full'], true) ? 'active' : 'fresh'),
+            'bridge' => in_array($branch, ['both-reset', 'bridge-reset', 'alias-reset'], true) ? 'stale'
+                : (in_array($branch, ['bridge-retained', 'both-retained', 'known-bridge', 'known-bridge-old', 'alias-bridge-old'], true) ? 'active' : 'fresh'),
+            'previous' => str_contains($mode, 'rotated') && ! str_starts_with($branch, 'no-prev') && $branch !== 'prev-expired',
+            'alias' => str_starts_with($branch, 'alias'),
+            'known' => in_array($branch, ['known-prev', 'known-prev-retained', 'known-bridge', 'known-bridge-old', 'alias-known', 'alias-known-old', 'alias-bridge-old', 'no-prev-duplicate'], true),
+            'full' => in_array($branch, ['full', 'alias-full', 'no-prev-full'], true),
+        ];
+    }
+
+    /** @return list<string> Fixture-owned operation order and permission positions. */
+    private static function f13Operations(string $mode, string $branch): array
+    {
+        $layout = self::f13Layout($mode, $branch);
+        if ($branch === 'overflow' || $branch === 'malformed') {
+            return [];
+        }
+        $watch = str_starts_with($mode, 'watch');
+        $pair = static function (string $scope, bool $stale, bool $absolute, bool $string): array {
+            $expiry = $absolute ? 'PEXPIREAT' : 'EXPIRE';
+            return [...($stale ? ['DEL:' . $scope . '-data'] : []), ($string ? 'SET:' : 'SADD:') . $scope . '-data', "$expiry:$scope-data", 'HSET:' . $scope . '-meta', "$expiry:$scope-meta"];
+        };
+        $current = $layout['current'] === 'active' ? [($watch ? 'INCR:' : 'SADD:') . 'current-data']
+            : $pair('current', $layout['current'] === 'stale', false, $watch);
+        if ($mode !== 'rotated') {
+            return $current;
+        }
+        if ($layout['full'] || (! $layout['previous'] && $layout['known'])) {
+            return [];
+        }
+        if (! $layout['previous']) {
+            return $current;
+        }
+        $current = $layout['alias'] ? [] : $current;
+        if ($layout['known']) {
+            return $current;
+        }
+        $bridge = $layout['bridge'] === 'active' ? ['SADD:bridge-data'] : $pair('bridge', $layout['bridge'] === 'stale', true, false);
+        return [...$current, ...$bridge];
+    }
+
+    /** @return iterable<string, array{string, string, string, string, bool}> */
+    public static function f13Cases(): iterable
+    {
+        $families = [
+            'distinct' => ['fresh', 'reset', 'retained', 'duplicate', 'range'],
+            'watch' => ['fresh', 'reset', 'retained', 'range', 'zero', 'max', 'overflow', 'malformed'],
+            'watch-rotated' => ['fresh', 'reset', 'retained', 'no-prev-fresh', 'no-prev-reset', 'no-prev-retained', 'zero', 'max', 'overflow', 'malformed'],
+            'rotated' => ['fresh', 'reset', 'current-retained', 'current-duplicate', 'bridge-retained', 'both-retained', 'both-reset', 'bridge-reset', 'known-prev', 'known-prev-retained', 'known-bridge', 'known-bridge-old', 'full', 'alias-new', 'alias-reset', 'alias-known', 'alias-known-old', 'alias-bridge-old', 'alias-full', 'prev-short', 'prev-expired', 'no-prev-fresh', 'no-prev-reset', 'no-prev-retained', 'no-prev-duplicate', 'no-prev-full'],
+        ];
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach ($families as $mode => $branches) {
+                foreach ($branches as $branch) {
+                    $denials = array_values(array_unique(['allowed', ...self::f13Operations($mode, $branch)]));
+                    if (self::f13Operations($mode, $branch) === [] || in_array($branch, ['retained', 'duplicate', 'both-retained', 'zero', 'max'], true)) {
+                        $denials[] = 'unused-expiry';
+                    }
+                    if (self::f13Operations($mode, $branch) === []) {
+                        $denials[] = 'unused-all-writes';
+                    }
+                    foreach ($denials as $denied) {
+                        yield "$shape/$mode/$branch/$denied/direct" => [$shape, $mode, $branch, $denied, false];
+                    }
+                }
+            }
+            foreach ([['rotated', 'no-prev-retained', 'read-smembers'], ['rotated', 'no-prev-fresh', 'unused-smembers'],
+                ['watch-rotated', 'fresh', 'unused-current-get'], ['distinct', 'fresh', 'unused-scard'],
+                ['rotated', 'fresh', 'read-hget'], ['watch', 'retained', 'read-get'], ['watch', 'overflow', 'INCR:current-data'],
+                ['watch-rotated', 'overflow', 'INCR:current-data'], ['watch', 'malformed', 'HSET:current-meta']] as [$mode, $branch, $denied]) {
+                yield "$shape/$mode/$branch/$denied/read-control" => [$shape, $mode, $branch, $denied, false];
+            }
+            foreach (['distinct', 'watch', 'rotated', 'watch-rotated'] as $mode) {
+                foreach (['allowed', 'unused-direct-expiry', 'overlay-hset', 'overlay-pexpireat'] as $denied) {
+                    yield "$shape/$mode/fresh/$denied/overlay" => [$shape, $mode, 'fresh', $denied, true];
+                }
+            }
+        }
+    }
+
+    /** Native direct contract, or the full bounded final-COMMIT contract without depending on unordered key iteration. */
+    private static function f13RefusalMatches(string $expectedClass, string $class, string $message, string $command, int $step, int $total, bool $overlay): bool
+    {
+        if ($class !== $expectedClass) {
+            return false;
+        }
+        if (! $overlay) {
+            return $message === "NOPERM correlation mutation: the account may not run $command (plan step $step of $total)";
+        }
+        return preg_match('/\ANOPERM request commit: the account may not run ' . $command . ' \(plan step ([1-9][0-9]*) of ' . $total . '\)\z/', $message, $m) === 1
+            && self::f11CompareDecimal($m[1], (string) $total) <= 0;
+    }
+
+    /**
+     * Seed a valid pair through the public API before any ACL restriction.
+     *
+     * @param list<string> $members
+     */
+    private function f13Seed(RedisFullCapabilityStore $store, bool $watch, string $logical, int $time, int $duration, array $members): void
+    {
+        if ($watch) {
+            $store->incrementWatchFlagAt($logical, $duration, $time);
+        } else {
+            foreach ($members as $member) {
+                $store->addDistinctAt($logical, $member, $duration, $time);
+            }
+        }
+    }
+
+    #[DataProvider('f13Cases')]
+    public function testF13CorrelationMutationPreflightsItsWholeActualPlan(string $shape, string $mode, string $branch, string $denied, bool $overlay): void
+    {
+        $layout = self::f13Layout($mode, $branch);
+        $watch = str_starts_with($mode, 'watch');
+        $now = $branch === 'range' ? 1061 : 1000;
+        $ttl = $branch === 'range' && PHP_INT_SIZE === 8 ? PHP_INT_MAX : 60;
+        $current = 'f13-current';
+        $previous = $layout['alias'] ? $current : 'f13-previous';
+        $bridge = 'f13-bridge';
+        $dataFamily = $watch ? 'watch' : 'distinct';
+        $key = fn(string $scope, bool $meta = false): string => $this->keyOf($dataFamily . ($meta ? '-meta' : ''), match ($scope) {
+            'current' => $current, 'bridge' => $bridge, default => $previous,
+        });
+        $adminStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'f13-outside']);
+        $adminStore->addDistinctAt('f13-outside', 'outside-member', 900, 1000);
+        $currentMembers = in_array($branch, ['duplicate', 'current-duplicate', 'known-prev-retained', 'no-prev-duplicate'], true) ? ['new-current']
+            : ($branch === 'no-prev-full' ? ['old-current', 'other-current'] : ['old-current']);
+        $previousMembers = in_array($branch, ['known-prev', 'known-prev-retained', 'alias-known-old'], true) ? ['new-previous']
+            : ($branch === 'alias-known' ? ['new-current'] : ($layout['full'] ? ['old-previous', 'other-previous'] : ['old-previous']));
+        $bridgeMembers = in_array($branch, ['known-bridge-old', 'alias-bridge-old'], true) ? ['new-previous'] : ($branch === 'known-bridge' ? ['new-current'] : ['old-bridge']);
+        $previousTtl = $branch === 'prev-short' ? 30 : 300;
+        if ($layout['previous'] || $branch === 'prev-expired') {
+            $this->f13Seed($adminStore, $watch, $previous, $branch === 'prev-expired' ? 699 : 1000, $previousTtl, $previousMembers);
+        }
+        if (! $layout['alias'] && $layout['current'] !== 'fresh') {
+            $this->f13Seed($adminStore, $watch, $current, $layout['current'] === 'stale' ? ($branch === 'range' ? 1000 : 939) : 1000, 60, $currentMembers);
+        }
+        if ($mode === 'rotated' && $layout['bridge'] !== 'fresh') {
+            $this->f13Seed($adminStore, $watch, $bridge, $layout['bridge'] === 'stale' ? 939 : 1000, 60, $bridgeMembers);
+        }
+        $oldCount = 1;
+        if ($branch === 'zero') {
+            $oldCount = 0;
+            $this->admin->execute(['SET', $key('current'), '0', 'KEEPTTL']);
+        }
+        if ($branch === 'max' || $branch === 'overflow') {
+            $oldCount = PHP_INT_MAX - ($branch === 'max' ? 1 : 0) - ($mode === 'watch-rotated' ? 1 : 0);
+            $this->admin->execute(['SET', $key('current'), (string) $oldCount, 'KEEPTTL']);
+        }
+        if ($branch === 'malformed') {
+            $this->admin->execute(['HSET', $key('current', true), 'expiresAt', 'not-a-time']);
+        }
+        $operations = self::f13Operations($mode, $branch);
+        $subject = 'f13-' . $shape;
+        $this->createUser($subject);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        $isRead = str_starts_with($denied, 'read-');
+        if ($isRead) {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . substr($denied, 5)]);
+        } elseif ($denied === 'unused-smembers' || $denied === 'unused-scard') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . substr($denied, 7)]);
+        } elseif ($denied === 'unused-current-get') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-get', '(+get ~' . $key('previous') . ')']);
+        } elseif ($denied === 'unused-direct-expiry') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-expire']);
+        } elseif ($denied === 'unused-all-writes') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-@write']);
+        } elseif (str_starts_with($denied, 'unused-')) {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-expire', '-pexpireat']);
+        } elseif ($denied === 'overlay-pexpireat') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-pexpireat']);
+        } elseif ($denied === 'overlay-hset') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-hset']);
+        } elseif (str_contains($denied, ':')) {
+            [$command, $target] = explode(':', $denied);
+            $allowed = [];
+            foreach (['current', 'bridge', 'previous'] as $scope) {
+                foreach ([false, true] as $meta) {
+                    if ($scope . ($meta ? '-meta' : '-data') !== $target) {
+                        $allowed[] = '~' . $key($scope, $meta);
+                    }
+                }
+            }
+            // One selector must authorize every key of a DEL pair; exclude the denied key even under Current=Previous alias.
+            [$scope, $part] = explode('-', $target);
+            $forbidden = '~' . $key($scope, $part === 'meta');
+            $allowed = array_values(array_diff(array_unique($allowed), [$forbidden]));
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . strtolower($command), '(+' . strtolower($command) . ' ' . implode(' ', $allowed) . ')']);
+        }
+        $trace = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
+            public int $evals = 0;
+            public int $commits = 0;
+            public mixed $lastReply = null;
+            public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+            public function execute(array $command): mixed
+            {
+                if (strtoupper((string) $command[0]) === 'EVAL') {
+                    $this->evals++;
+                }
+                if (OverlayWire::isScript($command, \Maatify\RateLimiter\Repository\Redis\RedisRequestOverlay::commitScript())) {
+                    $this->commits++;
+                }
+                $this->lastReply = $this->inner->execute($command);
+                return $this->lastReply;
+            }
+        };
+        $store = new RedisFullCapabilityStore($trace, self::NAMESPACE);
+        $cap = $layout['full'] ? 2 : 5;
+        $evaluations = 0;
+        $invoke = function () use ($store, $mode, $current, $previous, $bridge, $ttl, $now, $cap, &$evaluations): int|\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO {
+            $evaluations++;
+            return match ($mode) {
+                'distinct' => $store->addDistinctAt($current, 'new-current', $ttl, $now),
+                'watch' => $store->incrementWatchFlagAt($current, $ttl, $now),
+                'watch-rotated' => $store->incrementWatchFlagAcrossRotationAt($current, $previous, $ttl, $now),
+                default => $store->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds($current, $bridge, $previous, 'new-current', 'new-previous', $ttl, $cap, $now . '000'),
+            };
+        };
+        $before = $this->keyspace();
+        $first = $this->f11ExpiryDeadline(0);
+        $fallback = self::fallbackSnapshot();
+        $this->markMonitor();
+        $result = null;
+        $caught = null;
+        try {
+            $result = $overlay ? $store->transactRequest($invoke) : $invoke();
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $last = $this->f11ExpiryDeadline(0);
+        $this->admin->execute(['ECHO', 'f13-end']);
+        $window = $this->drainMonitor('f13-end');
+        $writes = [];
+        $actualOperations = [];
+        foreach ($window as $line) {
+            if (preg_match('/\[\d+ lua\] "([A-Za-z]+)" "([^"]+)"/', $line, $m) === 1 && in_array(strtoupper($m[1]), [...self::WRITES, 'INCR'], true)) {
+                $writes[] = $line;
+                $tag = 'foreign';
+                foreach (['current', 'bridge'] as $scope) {
+                    foreach ([false, true] as $meta) {
+                        if ($m[2] === $key($scope, $meta)) {
+                            $tag = $scope . ($meta ? '-meta' : '-data');
+                        }
+                    }
+                }
+                $actualOperations[] = strtoupper($m[1]) . ':' . $tag;
+            }
+        }
+        $after = $this->keyspace();
+        $rangeError = $branch === 'range' && PHP_INT_SIZE === 8;
+        $explicitError = $rangeError || in_array($branch, ['malformed', 'overflow'], true);
+        $aclRefusal = ! $explicitError && (str_contains($denied, ':') || in_array($denied, ['overlay-hset', 'overlay-pexpireat'], true));
+        $expectError = $explicitError || $aclRefusal || $isRead;
+        $expectedClass = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
+        $command = $overlay ? ($denied === 'overlay-pexpireat' ? 'PEXPIREAT' : 'HSET') : explode(':', $denied)[0];
+        $step = (int) array_search($denied, $operations, true) + 1;
+        $total = $overlay ? ($mode === 'rotated' ? 12 : 6) : count($operations);
+        $reference = $overlay ? "NOPERM request commit: the account may not run $command (plan step 1 of $total)"
+            : "NOPERM correlation mutation: the account may not run $command (plan step $step of $total)";
+        $negativeControls = [];
+        if ($aclRefusal) {
+            $match = static fn(string $class, string $message): bool => self::f13RefusalMatches($expectedClass, $class, $message, $command, $step, $total, $overlay);
+            $negativeControls[] = $match($expectedClass, $reference);
+            $negativeControls[] = ! $match(\LogicException::class, $reference);
+            foreach ([str_replace('NOPERM ', 'ERR ', $reference), str_replace($command, 'UNLINK', $reference), str_replace($overlay ? 'request commit' : 'correlation mutation', 'wrong-scope', $reference),
+                str_replace('step ', 'step 0', $reference), str_replace('step ' . ($overlay ? 1 : $step), 'step 0', $reference),
+                str_replace("of $total)", 'of ' . ($total + 1) . ')', $reference), str_replace('step ' . ($overlay ? 1 : $step), 'step 99999999999999999999999999999999', $reference), $reference . ' key=value', $reference . "\n"] as $wrong) {
+                $negativeControls[] = ! $match($expectedClass, $wrong);
+            }
+        }
+        $record = ['int' => PHP_INT_SIZE, 'callerTime' => (string) $now, 'requestedTtl' => (string) $ttl, 'layout' => $layout, 'operations' => $operations, 'actualOperations' => $actualOperations, 'writes' => $writes,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(), 'expectedRefusal' => $aclRefusal ? $reference : null,
+            'negativeControls' => $negativeControls, 'result' => $result, 'before' => $before, 'after' => $after,
+            'clockBounds' => [$first, $last], 'aclLog' => $this->aclLog($subject), 'evaluations' => $evaluations, 'evals' => $trace->evals,
+            'commits' => $trace->commits, 'wireReplyType' => get_debug_type($trace->lastReply), 'fallbackChanged' => self::fallbackSnapshot() !== $fallback];
+        fwrite(STDERR, "\nF-G4-13 $shape/$mode/$branch/$denied/" . ($overlay ? 'overlay' : 'direct') . ' diagnostic: ' . json_encode($record, JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(1, $evaluations);
+        self::assertSame($fallback, self::fallbackSnapshot());
+        self::assertSame($expectError, $caught !== null);
+        if ($caught !== null) {
+            self::assertSame($expectedClass, $caught::class);
+            self::assertSame($before, $after, 'Full exact type/DUMP/PEXPIRETIME snapshot, including every Current/Bridge/Previous/outside key.');
+            self::assertSame([], $writes, 'No temporary mutation or cleanup write at refusal.');
+            if ($aclRefusal) {
+                self::assertTrue(self::f13RefusalMatches($expectedClass, $caught::class, $caught->getMessage(), $command, $step, $total, $overlay));
+                self::assertSame(array_fill(0, count($negativeControls), true), $negativeControls);
+                self::assertSame([], $record['aclLog']);
+            } elseif ($isRead) {
+                self::assertMatchesRegularExpression('/\AERR The user executing the script can\'t run this command or subcommand script: [a-f0-9]{40}, on @user_script:[1-9][0-9]*\.\z/', $caught->getMessage());
+            } else {
+                self::assertSame($rangeError ? 'correlation TTL exceeds Redis backend expiry representability' : ($branch === 'overflow' ? 'watch count overflow' : ($mode === 'watch' ? 'malformed watch metadata' : 'malformed current watch state')), $caught->getMessage());
+            }
+        } else {
+            if (! $overlay) {
+                self::assertSame($operations, $actualOperations, 'Actual ordered writes equal the independent fixture plan.');
+                $expectedWireType = $mode === 'rotated' ? 'array' : ($mode === 'distinct' || ($mode === 'watch' && $layout['current'] !== 'active') ? 'int' : 'string');
+                self::assertSame($expectedWireType, get_debug_type($trace->lastReply), 'Fresh integer replies and retained exact decimal bulk replies keep their wire representation.');
+            }
+            if ($watch) {
+                $next = $layout['current'] === 'active' ? $oldCount + 1 : 1;
+                $expected = $branch === 'max' ? PHP_INT_MAX : $next + ($layout['previous'] ? 1 : 0);
+                self::assertSame($expected, $result);
+                self::assertSame((string) $next, self::text($this->admin->execute(['GET', $key('current')])));
+            } else {
+                if ($mode === 'distinct') {
+                    $expectedMembers = $layout['current'] === 'active' ? array_values(array_unique([...$currentMembers, 'new-current'])) : ['new-current'];
+                    self::assertSame(count($expectedMembers), $result);
+                } else {
+                    $members = $layout['previous'] ? $previousMembers : ($layout['current'] === 'active' ? $currentMembers : []);
+                    sort($members);
+                    if ($layout['previous'] && $layout['bridge'] === 'active') {
+                        sort($bridgeMembers);
+                        array_push($members, ...$bridgeMembers);
+                    }
+                    $added = ! $layout['known'] && ! $layout['full'];
+                    if ($added) {
+                        $members[] = 'new-current';
+                    }
+                    if (! $layout['previous']) {
+                        sort($members);
+                    }
+                    self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $result);
+                    self::assertSame(['count' => count($members), 'accepted' => $layout['known'] || $added, 'added' => $added,
+                        'members' => $members, 'expiresAt' => $layout['previous'] ? 1000 + $previousTtl : $now + 60], get_object_vars($result));
+                }
+            }
+            $inventory = array_keys($before);
+            foreach (['current', 'bridge'] as $scope) {
+                $mutated = in_array(($watch ? 'SET:' : 'SADD:') . $scope . '-data', $operations, true) || in_array('INCR:' . $scope . '-data', $operations, true);
+                if (! $mutated) {
+                    continue;
+                }
+                foreach ([false, true] as $meta) {
+                    $physical = $key($scope, $meta);
+                    $inventory[] = $physical;
+                    self::assertArrayHasKey($physical, $after);
+                    $fresh = in_array('HSET:' . $scope . '-meta', $operations, true);
+                    if (! $fresh) {
+                        self::assertSame($before[$physical]['expires'], $after[$physical]['expires']);
+                    } else {
+                        $seconds = $scope === 'bridge' ? min(60, $previousTtl) : 60;
+                        $lower = (float) $first + $seconds * 1000;
+                        $upper = (float) $last + $seconds * 1000;
+                        if ($scope === 'bridge') {
+                            // Previous was seeded before the observation interval; its exact physical deadline can win.
+                            $lower = min($lower, (float) $before[$key('previous')]['expires'], (float) $before[$key('previous', true)]['expires']);
+                            $upper = min($upper, (float) $before[$key('previous')]['expires'], (float) $before[$key('previous', true)]['expires']);
+                        }
+                        self::assertGreaterThanOrEqual($lower, (float) $after[$physical]['expires']);
+                        self::assertLessThanOrEqual($upper, (float) $after[$physical]['expires']);
+                    }
+                }
+                $expectedExpiry = $scope === 'bridge' ? ($layout['bridge'] === 'active' ? 1060 : 1000 + $previousTtl) : $now + 60;
+                self::assertSame((string) $expectedExpiry, self::text($this->admin->execute(['HGET', $key($scope, true), 'expiresAt'])));
+                if (! $watch) {
+                    $oldMembers = $scope === 'bridge' ? ($layout['bridge'] === 'active' ? $bridgeMembers : []) : ($layout['current'] === 'active' ? $currentMembers : []);
+                    $expectedPhysical = array_values(array_unique([...$oldMembers, 'new-current']));
+                    sort($expectedPhysical);
+                    $physicalMembers = $this->admin->execute(['SMEMBERS', $key($scope)]);
+                    self::assertIsArray($physicalMembers);
+                    sort($physicalMembers);
+                    self::assertSame($expectedPhysical, $physicalMembers);
+                }
+                if ($scope === 'bridge' && in_array('PEXPIREAT:bridge-data', $operations, true)) {
+                    self::assertSame($after[$key('bridge')]['expires'], $after[$key('bridge', true)]['expires']);
+                    foreach ([false, true] as $meta) {
+                        self::assertLessThanOrEqual(0, self::f11CompareDecimal($after[$key('bridge')]['expires'], $before[$key('previous', $meta)]['expires']));
+                    }
+                }
+            }
+            $inventory = array_values(array_unique($inventory));
+            sort($inventory);
+            self::assertSame($inventory, array_keys($after), 'No unapproved physical key, with no exclusions.');
+        }
+        foreach ($before as $physical => $state) {
+            $touched = [];
+            foreach ($operations as $operation) {
+                [, $tag] = explode(':', $operation);
+                [$scope, $part] = explode('-', $tag);
+                $touched[] = $key($scope, $part === 'meta');
+                if (str_starts_with($operation, 'DEL:')) {
+                    $touched[] = $key($scope, true);
+                }
+            }
+            if (! in_array($physical, $touched, true)) {
+                self::assertSame($state, $after[$physical] ?? null, 'Previous/outside/unmutated pairs are byte-identical.');
+            }
+        }
+        self::assertSame($overlay ? 1 : 0, $trace->commits);
+        if (! $overlay) {
+            self::assertSame(1, $trace->evals);
+        }
+    }
+
     /** @param array<string, mixed> $case */
     #[DataProvider('cases')]
     public function testCase(string $name, array $case): void
