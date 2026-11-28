@@ -1506,11 +1506,13 @@ if prevExists == 0 then
   local isKnown = exists == 1 and redis.call('SISMEMBER', KEYS[1], ARGV[3]) == 1
   -- The expiry this call answers: the retained Current's, or the fresh epoch's when Current is absent.
   if not snapshotExpiryRepresentable(exists == 1 and currentExpiry or newExpiry) then return redis.error_reply('snapshot expiry exceeds the caller native integer range') end
-  local members = exists == 1 and redis.call('SMEMBERS', KEYS[1]) or {}; table.sort(members)
+  local members = exists == 1 and redis.call('SMEMBERS', KEYS[1]) or {}
   if isKnown then
+    table.sort(members)
     return {#members, 1, 0, currentExpiry, unpack(members)}
   end
   if count >= tonumber(ARGV[5]) then
+    table.sort(members)
     return {count, 0, 0, currentExpiry, unpack(members)}
   end
   if exists == 0 then

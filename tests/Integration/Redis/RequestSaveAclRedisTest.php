@@ -1819,6 +1819,11 @@ final class RequestSaveAclRedisTest extends TestCase
                     if (self::f13Operations($mode, $branch) === []) {
                         $denials[] = 'unused-all-writes';
                     }
+                    // A metadata denial targets the second key of the same DEL, not another plan operation.
+                    if ($branch === 'reset'
+                        || ($mode === 'rotated' && in_array($branch, ['bridge-reset', 'alias-reset'], true))) {
+                        $denials[] = $branch === 'reset' ? 'DEL:current-meta' : 'DEL:bridge-meta';
+                    }
                     foreach ($denials as $denied) {
                         yield "$shape/$mode/$branch/$denied/direct" => [$shape, $mode, $branch, $denied, false];
                     }
@@ -1916,6 +1921,8 @@ final class RequestSaveAclRedisTest extends TestCase
         $this->createUser($subject);
         $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
         $isRead = str_starts_with($denied, 'read-');
+        $delMetadata = str_starts_with($denied, 'DEL:') && str_ends_with($denied, '-meta');
+        $selectorChecks = [];
         if ($isRead) {
             $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . substr($denied, 5)]);
         } elseif ($denied === 'unused-smembers' || $denied === 'unused-scard') {
@@ -1947,6 +1954,20 @@ final class RequestSaveAclRedisTest extends TestCase
             $forbidden = '~' . $key($scope, $part === 'meta');
             $allowed = array_values(array_diff(array_unique($allowed), [$forbidden]));
             $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . strtolower($command), '(+' . strtolower($command) . ' ' . implode(' ', $allowed) . ')']);
+            if ($delMetadata) {
+                // The actual two-key DEL must be refused even though its first key is independently allowed.
+                foreach ([[$key($scope)], [$key($scope, true)], [$key($scope), $key($scope, true)]] as $keys) {
+                    try {
+                        $selectorChecks[] = $this->admin->execute(['ACL', 'DRYRUN', $subject, 'DEL', ...$keys]);
+                    } catch (\Maatify\RateLimiter\Exception\RateLimiterException $error) {
+                        $selectorChecks[] = $error->getMessage();
+                    }
+                }
+                self::assertSame('OK', $selectorChecks[0]);
+                foreach (array_slice($selectorChecks, 1) as $refused) {
+                    self::assertSame("This user has no permissions to access the '" . $key($scope, true) . "' key", $refused);
+                }
+            }
         }
         $trace = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
             public int $evals = 0;
@@ -2014,7 +2035,8 @@ final class RequestSaveAclRedisTest extends TestCase
         $expectError = $explicitError || $aclRefusal || $isRead;
         $expectedClass = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
         $command = $overlay ? ($denied === 'overlay-pexpireat' ? 'PEXPIREAT' : 'HSET') : explode(':', $denied)[0];
-        $step = (int) array_search($denied, $operations, true) + 1;
+        $deniedOperation = $delMetadata ? str_replace('-meta', '-data', $denied) : $denied;
+        $step = (int) array_search($deniedOperation, $operations, true) + 1;
         $total = $overlay ? ($mode === 'rotated' ? 12 : 6) : count($operations);
         $reference = $overlay ? "NOPERM request commit: the account may not run $command (plan step 1 of $total)"
             : "NOPERM correlation mutation: the account may not run $command (plan step $step of $total)";
@@ -2034,6 +2056,10 @@ final class RequestSaveAclRedisTest extends TestCase
             'negativeControls' => $negativeControls, 'result' => $result, 'before' => $before, 'after' => $after,
             'clockBounds' => [$first, $last], 'aclLog' => $this->aclLog($subject), 'evaluations' => $evaluations, 'evals' => $trace->evals,
             'commits' => $trace->commits, 'wireReplyType' => get_debug_type($trace->lastReply), 'fallbackChanged' => self::fallbackSnapshot() !== $fallback];
+        if ($delMetadata) {
+            $record['selectorChecks'] = $selectorChecks;
+            $record['deniedOperation'] = $deniedOperation;
+        }
         fwrite(STDERR, "\nF-G4-13 $shape/$mode/$branch/$denied/" . ($overlay ? 'overlay' : 'direct') . ' diagnostic: ' . json_encode($record, JSON_THROW_ON_ERROR) . "\n");
         self::assertSame(1, $evaluations);
         self::assertSame($fallback, self::fallbackSnapshot());
