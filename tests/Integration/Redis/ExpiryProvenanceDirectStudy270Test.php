@@ -18,8 +18,10 @@ use PHPUnit\Framework\TestCase;
  * #270 (DEC-015, DEC-018, LT-P2-12): provenance of a failed expiry in DIRECT store calls (not `transactRequest()`).
  * It started as the study of #276 (read-only, against the shipped code) and is now the before / after verification of the fix: the same
  * matrix runs under `EXPIRY_270_CONTRACT=before` (the swallowed denial answers `expiry not representable`, the study's finding) and under
- * the default current `after`: F-G4-11 preflights required expiry in fresh non-rotating bounded snapshots/device-cap pairs,
- * while other reached expiry denials retain DEC-043 NOPERM and genuine range refusal keeps `expiry not representable`.
+ * the default current `after`: F-G4-11 preflights required expiry in the selected fresh non-rotating bounded snapshots/device-cap pairs;
+ * F-G4-12 preflights required HARD_BLOCK publication expiry in the selected wide/limited fresh, prerequisite and existing states.
+ * Those preflight refusals execute no expiry. Other reached expiry denials retain DEC-043 NOPERM; genuine range refusal
+ * keeps `expiry not representable` with its existing cleanup limits.
  * Historical `before` is replayed only against its historical source SHA. Every case has its own temporary ACL account;
  * the data is synthetic; the keyspace is read from outside Lua with DUMP and PEXPIRETIME. With `EXPIRY_270_EVIDENCE` set to a file
  * path each case appends one JSON line of what it observed.
@@ -38,10 +40,11 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
     private const SENTINEL = 'exp270-sentinel';
 
     /**
-     * The branch each (call, denied command, state) is EXPECTED to take. A listed state means the call reaches the denied expiry command
-     * (historical/current expiry-judge expectations below). F-G4-11 may refuse a required expiry before execution in the six
-     * explicitly selected fresh cases; that is recorded separately from reached/unreached. Anything not listed must NOT require it:
-     * the call returns exactly what the unrestricted control returned and leaves the same keyspace change.
+     * Historical expiry-judge reachability for each (call, denied command, state). Current-after selects required whole-plan
+     * preflight separately: F-G4-11 covers the six selected fresh cases, and F-G4-12 covers the selected HARD_BLOCK wide/limited
+     * fresh, prerequisite and existing states. A preflight denial does not execute the historically reached expiry command.
+     * Reached denials outside those selections keep the expiry judge; an unrequired expiry remains unexecuted and the call
+     * returns the unrestricted control result with the same keyspace change.
      *
      * @var array<string, array<string, list<string>>>
      */
@@ -460,6 +463,27 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
             $total = $label === 'addDeviceCapPairAt' ? 10 : 4;
             $expectedMessage = "NOPERM bounded observation: the account may not run EXPIRE (plan step $position of $total)";
         }
+        // F-G4-12 current-after only: HARD_BLOCK refuses the whole publication before executing any expiry.
+        $hardBlockPreflight = self::contract() === 'after' && $denied === 'expire' && ($kind === 'wide' || $kind === 'limited')
+            && in_array($label, ['blockWithCycleTracking', 'blockWithPunishmentLifecycleTrackingAt', 'blockWithPunishmentLifecycleTrackingAt (longer than the stored block)'], true);
+        if ($hardBlockPreflight) {
+            $cycleOnly = $label === 'blockWithCycleTracking';
+            $longer = $label === 'blockWithPunishmentLifecycleTrackingAt (longer than the stored block)';
+            // Existing fixtures normalize TTL to 3000 s: only the cycle extension (3600 s) is required.
+            [$position, $total] = $state === 'existing' ? [3, $cycleOnly ? 3 : 4]
+                : ($longer ? [1, 5] : [2, $cycleOnly ? 5 : 6]);
+            $expectedMessage = "NOPERM hard-block publication: the account may not run EXPIRE (plan step $position of $total)";
+            $expectPreflight = true;
+        }
+        $hardBlockWriteStats = [];
+        if ($hardBlockPreflight) {
+            $stats = self::text($this->admin->execute(['INFO', 'commandstats']));
+            foreach (['hset', 'zadd', 'zrem', 'zremrangebyscore', 'expire', 'del'] as $command) {
+                if (preg_match('/^cmdstat_' . $command . ':([^\r\n]+)/m', $stats, $m) === 1) {
+                    $hardBlockWriteStats[$command] = $m[1];
+                }
+            }
+        }
         $evidence = [
             'kind' => $kind, 'label' => $label, 'denied' => $denied, 'shape' => $shape, 'state' => $state, 'expected' => $expectPreflight ? 'preflight' : ($expectReached ? 'denied' : 'unreached'),
             'outcome' => $row['outcome'], 'class' => $row['class'], 'message' => $row['message'], 'diff' => $row['diff'], 'acl' => $row['acl'], 'stats' => $row['stats'], 'sentinel_dump' => md5($row['after'][self::SENTINEL]['dump']), 'int' => PHP_INT_SIZE,
@@ -467,7 +491,12 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
         if ($expectPreflight) {
             $evidence['preflight'] = ['expectedMessage' => $expectedMessage, 'fullSnapshotEqual' => $row['before'] === $row['after'],
                 'before' => $row['before'], 'after' => $row['after']];
-            fwrite(STDERR, "\nF-G4-11-270 $label/$kind/$shape diagnostic: " . json_encode($evidence, JSON_THROW_ON_ERROR) . "\n");
+            if ($hardBlockPreflight) {
+                $evidence['writeStats'] = $hardBlockWriteStats;
+                fwrite(STDERR, "\nF-G4-12-270 $label/$state/$kind/$shape diagnostic: " . json_encode($evidence, JSON_THROW_ON_ERROR) . "\n");
+            } else {
+                fwrite(STDERR, "\nF-G4-11-270 $label/$kind/$shape diagnostic: " . json_encode($evidence, JSON_THROW_ON_ERROR) . "\n");
+            }
         }
         $this->record($evidence);
         $id = "$label / -$denied / $shape / $state / $kind";
@@ -482,6 +511,11 @@ final class ExpiryProvenanceDirectStudy270Test extends TestCase
                 self::assertSame('calls=0,rejected_calls=0,failed_calls=0', $row['stats']['expire'], $id . ': all expiry counters are zero.');
             }
             self::assertSame($row['before'], $row['after'], $id . ': full type/DUMP/PEXPIRETIME snapshot is unchanged.');
+            if ($hardBlockPreflight) {
+                foreach ($hardBlockWriteStats as $counters) {
+                    self::assertMatchesRegularExpression('/\Acalls=0,.*rejected_calls=0,failed_calls=0\z/', $counters, $id . ': every publication write counter is zero or absent.');
+                }
+            }
             return;
         }
         if ($expectReached) {
