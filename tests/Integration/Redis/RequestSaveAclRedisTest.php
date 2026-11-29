@@ -2202,6 +2202,18 @@ final class RequestSaveAclRedisTest extends TestCase
         }
     }
 
+    /** @return list<string> One fixture-owned logical WATCH write sequence, after required validation/reads. */
+    private static function f14ExpectedLogicalOperations(string $state): array
+    {
+        return match ($state) {
+            'active', 'zero', 'max-minus-one', 'distinct-numeric' => ['INCR:data'],
+            'fresh', 'physical-expired' => ['SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'],
+            'stale' => ['DEL:data', 'SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'],
+            'overflow', 'corrupt', 'invalid-ttl', 'invalid-time' => [],
+            default => throw new \LogicException('Unknown F14 fixture state.'),
+        };
+    }
+
     /**
      * Compare one public alias mutation with ordinary WATCH on the exact restored pre-state.
      * The expected count/operation order is fixture-owned; the ordinary probe additionally checks
@@ -2341,13 +2353,21 @@ final class RequestSaveAclRedisTest extends TestCase
         }
         self::assertSame($before, $this->keyspace());
         $actual = $run(true);
-        $planRefusal = (str_contains($denied, ':') && ! str_starts_with($denied, 'GET:') && ! str_starts_with($denied, 'HGET:')) || str_starts_with($denied, 'overlay-');
+        $directPlanRefusal = ! $overlay && str_contains($denied, ':') && ! str_starts_with($denied, 'GET:') && ! str_starts_with($denied, 'HGET:');
+        $overlayPlanRefusal = $overlay && str_starts_with($denied, 'overlay-');
+        $planRefusal = $directPlanRefusal || $overlayPlanRefusal;
         $nativeClass = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
-        $ops = $state === 'active' ? ['INCR:data'] : [...($state === 'stale' ? ['DEL:data'] : []), 'SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'];
-        $op = $denied === 'DEL:meta' ? 'DEL:data' : $denied;
-        $step = $overlay ? 1 : (int) array_search($op, $ops, true) + 1;
-        $total = $overlay ? 6 : count($ops);
+        $ops = self::f14ExpectedLogicalOperations($state);
+        $step = 1;
+        $total = $overlay ? ($state === 'active' ? 3 : 6) : count($ops);
         $command = $overlay ? ($denied === 'overlay-hset' ? 'HSET' : 'PEXPIREAT') : explode(':', $denied)[0];
+        if ($directPlanRefusal) {
+            $op = $denied === 'DEL:meta' ? 'DEL:data' : $denied;
+            self::assertContains($op, $ops, 'A denied direct operation must exist in the independent fixture plan.');
+            $position = array_search($op, $ops, true);
+            self::assertNotFalse($position);
+            $step = $position + 1;
+        }
         $reference = 'NOPERM ' . ($overlay ? 'request commit' : 'correlation mutation') . ': the account may not run ' . $command . " (plan step $step of $total)";
         $negative = [];
         if ($planRefusal) {
@@ -2360,7 +2380,20 @@ final class RequestSaveAclRedisTest extends TestCase
                 $negative[] = ! $match($nativeClass, $wrong);
             }
         }
-        $record = ['plan' => $ops, 'expectedRefusal' => $planRefusal ? $reference : null, 'negativeControls' => $negative, 'int' => PHP_INT_SIZE, 'entry' => $entry, 'state' => $state, 'denied' => $denied, 'overlay' => $overlay,
+        $overlayPositionControls = [];
+        if ($overlayPlanRefusal) {
+            // Synthetic predicate controls: two legal positions need not equal across independent saves.
+            foreach ([1, $total] as $position) {
+                $valid = "NOPERM request commit: the account may not run $command (plan step $position of $total)";
+                $overlayPositionControls[] = self::f13RefusalMatches($nativeClass, $nativeClass, $valid, $command, 1, $total, true);
+            }
+        }
+        $expectationPhase = $ops === [] ? 'validation-rejection-no-mutation-plan'
+            : ($overlay ? 'held-logical-writes-not-commit-plan'
+                : (in_array($denied, ['GET:data', 'HGET:meta', 'read-exists'], true) ? 'hypothetical-after-required-reads' : 'direct-plan-after-required-validation-and-reads'));
+        $record = ['logicalOperationExpectation' => ['scope' => $overlay ? 'held-WATCH' : 'direct-WATCH', 'phase' => $expectationPhase, 'operations' => $ops],
+            'commitExpectation' => $overlay ? ['total' => $total, 'deniedCommand' => $overlayPlanRefusal ? $command : null, 'positionContract' => 'independent-bounded-position-not-key-order'] : null,
+            'overlayPositionControls' => $overlayPositionControls, 'expectedRefusal' => $planRefusal ? $reference : null, 'negativeControls' => $negative, 'int' => PHP_INT_SIZE, 'entry' => $entry, 'state' => $state, 'denied' => $denied, 'overlay' => $overlay,
             'before' => $before, 'ordinary' => $ordinary, 'alias' => $actual, 'selectorChecks' => $selectorChecks];
         fwrite(STDERR, "\nF-G4-14 $shape/$entry/$state/$denied/" . ($overlay ? 'overlay' : 'direct') . ' diagnostic: ' . json_encode($record, JSON_THROW_ON_ERROR) . "\n");
         foreach ([$ordinary, $actual] as $r) {
@@ -2371,8 +2404,24 @@ final class RequestSaveAclRedisTest extends TestCase
             if ($overlay) {
                 self::assertSame($before, $r['heldSnapshot'], 'The operation changes only held state before COMMIT.');
             }
+            if ($overlay && ! $overlayPlanRefusal) {
+                self::assertCount($total, $r['writes'], 'Successful COMMIT write count equals its separate fixture expectation.');
+            }
             if (! $overlay) {
                 self::assertSame(in_array($state, ['invalid-ttl', 'invalid-time'], true) ? 0 : 1, $r['evals']);
+            }
+        }
+        if (! $overlay && $actual['class'] === null) {
+            $expectedCommands = array_map(static fn(string $operation): string => explode(':', $operation)[0], $ops);
+            foreach ([$ordinary, $actual] as $r) {
+                $commands = [];
+                foreach ($r['writes'] as $line) {
+                    if (preg_match('/\\[\\d+ lua\\] "([A-Za-z]+)"/', $line, $m) !== 1) {
+                        self::fail('A recorded Lua write must identify its command.');
+                    }
+                    $commands[] = strtoupper($m[1]);
+                }
+                self::assertSame($expectedCommands, $commands, 'Actual commands equal the single fixture-owned logical operation sequence.');
             }
         }
         if ($state === 'distinct-numeric') {
@@ -2382,16 +2431,33 @@ final class RequestSaveAclRedisTest extends TestCase
             foreach ([$this->keyOf('watch', $previous), $this->keyOf('watch-meta', $previous)] as $key) {
                 self::assertSame($before[$key], $actual['after'][$key]);
             }
+            self::assertSame(array_keys($before), array_keys($actual['after']), 'No extra key in the distinct-key control.');
+            self::assertSame($before[$data]['expires'], $actual['after'][$data]['expires']);
+            foreach ($before as $key => $snapshot) {
+                if ($key !== $data) {
+                    self::assertSame($snapshot, $actual['after'][$key], 'Previous, metadata and outside snapshots stay exact.');
+                }
+            }
             return;
         }
         self::assertCount(count($ordinary['writes']), $actual['writes'], 'One alias mutation issues the same number of actual Lua writes as ordinary WATCH.');
-        foreach (['result', 'class', 'message', 'wireType', 'commands', 'evals', 'commits'] as $field) {
+        foreach (['result', 'class', 'wireType', 'commands', 'evals', 'commits'] as $field) {
             self::assertSame($ordinary[$field], $actual[$field], $field . ' must equal one ordinary WATCH operation.');
         }
+        if (! $overlayPlanRefusal) {
+            self::assertSame($ordinary['message'], $actual['message'], 'Direct denials and read errors retain exact ordinary provenance.');
+        }
         if ($planRefusal) {
-            self::assertTrue(self::f13RefusalMatches($nativeClass, (string) $actual['class'], (string) $actual['message'], $command, $step, $total, $overlay));
+            foreach ([$ordinary, $actual] as $r) {
+                self::assertTrue(self::f13RefusalMatches($nativeClass, (string) $r['class'], (string) $r['message'], $command, $step, $total, $overlay));
+                self::assertSame([], $r['acl']);
+                self::assertSame($before, $r['after']);
+                self::assertSame([], $r['writes']);
+            }
             self::assertSame(array_fill(0, 11, true), $negative);
-            self::assertSame([], $actual['acl']);
+            if ($overlayPlanRefusal) {
+                self::assertSame([true, true], $overlayPositionControls);
+            }
         }
         $error = in_array($state, ['overflow', 'corrupt', 'invalid-ttl', 'invalid-time'], true)
             || ! in_array($denied, ['allowed', 'unused-get', 'unused-expiry'], true);
@@ -2405,26 +2471,12 @@ final class RequestSaveAclRedisTest extends TestCase
             } elseif ($state === 'corrupt') {
                 self::assertSame('malformed watch metadata', $actual['message']);
             }
-            if (str_contains($denied, ':') && ! str_starts_with($denied, 'GET:') && ! str_starts_with($denied, 'HGET:')) {
-                $ops = $state === 'active' ? ['INCR:data'] : [...($state === 'stale' ? ['DEL:data'] : []), 'SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'];
-                $op = $denied === 'DEL:meta' ? 'DEL:data' : $denied;
-                self::assertSame('NOPERM correlation mutation: the account may not run ' . explode(':', $denied)[0] . ' (plan step ' . ((int) array_search($op, $ops, true) + 1) . ' of ' . count($ops) . ')', $actual['message']);
-            } elseif ($overlay && $denied !== 'allowed') {
-                self::assertTrue(self::f13RefusalMatches($nativeClass, (string) $actual['class'], (string) $actual['message'], $denied === 'overlay-hset' ? 'HSET' : 'PEXPIREAT', 1, 6, true));
+            if ($directPlanRefusal) {
+                self::assertSame($reference, $actual['message']);
             }
             return;
         }
-        $retained = in_array($state, ['active', 'zero', 'max-minus-one'], true);
-        if (! $overlay) {
-            $commands = [];
-            foreach ($actual['writes'] as $line) {
-                if (preg_match('/\[\d+ lua\] \"([A-Za-z]+)\"/', $line, $m) !== 1) {
-                    self::fail('A recorded Lua write must identify its command.');
-                }
-                $commands[] = strtoupper($m[1]);
-            }
-            self::assertSame($retained ? ['INCR'] : [...($state === 'stale' ? ['DEL'] : []), 'SET', 'EXPIRE', 'HSET', 'EXPIRE'], $commands);
-        }
+        $retained = $ops === ['INCR:data'];
         $expected = $retained ? $old + 1 : 1;
         self::assertSame($expected, $actual['result']);
         self::assertSame((string) $expected, self::text($this->admin->execute(['GET', $data])));
