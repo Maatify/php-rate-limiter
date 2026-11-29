@@ -341,9 +341,11 @@ return {redis.call('HGET', KEYS[1], 'value'), now}
 LUA;
 
     /**
-     * #185 F-185-17 (DEC-031): write a score and return the one it replaced, atomically. ARGV: TTL, value, caller time.
+     * #185 F-185-17 (DEC-031): write a score and return the one it replaced, atomically. ARGV: TTL, value, native maximum/minimum, caller time.
      * The existing score is validated as SCORE_GET validates it (malformed state is an error and is not overwritten);
-     * the TTL is set on every write, as SCORE_SET sets it. Returns {previous value, previous updatedAt} or {}.
+     * the TTL is set on every write, as SCORE_SET sets it. Previous fields must fit this caller's native integers
+     * before mutation. Tagged read-only refusals preserve the legacy PHP exception messages without classifying
+     * valid wider Redis64 state as structural corruption. Returns {previous value, previous updatedAt} or {}.
      */
     private const SCORE_REPLACE = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
 local function validPhpInteger(value)
@@ -364,6 +366,12 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
   if redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed score state') end
   local value = redis.call('HGET', KEYS[1], 'value'); local updated = redis.call('HGET', KEYS[1], 'updatedAt')
   if not value or not updated or not validPhpInteger(value) or not validNonNegativeInteger(updated) then return redis.error_reply('malformed score state') end
+  -- F-G4-16: only the fields returned to this caller must fit its native DTO.
+  local negative = string.sub(value, 1, 1) == '-'
+  local magnitude = negative and string.sub(value, 2) or value
+  local limit = negative and string.sub(ARGV[4], 2) or ARGV[3]
+  if compareDecimalStrings(magnitude, limit) > 0 then return {'native-score-value-out-of-range'} end
+  if compareDecimalStrings(updated, ARGV[3]) > 0 then return {'native-score-updated-at-out-of-range'} end
   previous = {value, updated}
   if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
   redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
@@ -978,6 +986,7 @@ if exists == 1 and compareDecimalStrings(nowStr, storedEnd) < 0 then
   if compareDecimalStrings(count, ARGV[3]) > 0 or compareDecimalStrings(addDecimalStrings(count, ARGV[2]), ARGV[3]) > 0 then return redis.error_reply('budget count overflow') end
   -- DEC-014: the Simple result uses the selected epoch start and the policy duration.
   if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(start, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
+  if compareDecimalStrings(start, ARGV[3]) > 0 then return {'native-budget-epoch-start-out-of-range'} end
   local ok = pcall(redis.call, 'HINCRBY', KEYS[1], 'count', ARGV[2])
   if not ok then return redis.error_reply('budget count overflow') end
   return {redis.call('HGET', KEYS[1], 'count'), start}
@@ -1078,6 +1087,7 @@ if exists == 1 and compareDecimalStrings(nowStr, storedEnd) < 0 then
   if compareDecimalStrings(count, ARGV[7]) > 0 or compareDecimalStrings(addDecimalStrings(count, ARGV[4]), ARGV[7]) > 0 then return redis.error_reply('budget count overflow') end
   -- Current wins even if the caller observed a viable Previous before this script.
   if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(start, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
+  if compareDecimalStrings(start, ARGV[7]) > 0 then return {'native-budget-epoch-start-out-of-range'} end
   local ok = pcall(redis.call, 'HINCRBY', KEYS[1], 'count', ARGV[4])
   if not ok then return redis.error_reply('budget count overflow') end
   return {redis.call('HGET', KEYS[1], 'count'), start}
@@ -2228,7 +2238,13 @@ LUA;
     public function replaceScoreAt(string $key, int $value, int $ttlSeconds, int $now): ?RateLimitStateDTO
     {
         $this->positive($ttlSeconds, 'Score TTL');
-        $result = $this->eval(self::SCORE_REPLACE, [$this->key('score', $key)], [$ttlSeconds, $value, $this->callerTime($now)]);
+        $result = $this->eval(self::SCORE_REPLACE, [$this->key('score', $key)], [$ttlSeconds, $value, (string) PHP_INT_MAX, (string) PHP_INT_MIN, $this->callerTime($now)]);
+        if ($result === ['native-score-value-out-of-range']) {
+            throw new RateLimiterException('Malformed score value.');
+        }
+        if ($result === ['native-score-updated-at-out-of-range']) {
+            throw new RateLimiterException('Malformed score updatedAt.');
+        }
         if ($result === []) {
             return null;
         }
@@ -2393,6 +2409,10 @@ LUA;
         // A classified package refusal, independent of the Host's Redis error-reply mapping.
         if ($result === ['reset-boundary-out-of-range']) {
             throw new RateLimiterException('Simple fixed-window reset boundary must be representable as a PHP integer.');
+        }
+
+        if ($result === ['native-budget-epoch-start-out-of-range']) {
+            throw new RateLimiterException('Malformed budget epochStart.');
         }
 
         $tuple = $this->tuple($result, 2, $label);

@@ -2499,6 +2499,162 @@ final class RequestSaveAclRedisTest extends TestCase
         }
     }
 
+    /**
+     * F16 fixtures use exact Redis64 boundary text, including states unrepresentable by PHP32. The independent
+     * cross-width probe supplies actual public PHP64 seeds for each of the four reproduced result-field paths. No out-of-range PHP32 cast is used here.
+     *
+     * @return iterable<string, array{string, string, string, string, string, bool}>
+     */
+    public static function f16Cases(): iterable
+    {
+        $fixtures = [
+            ['score', '2147483648', '1000', true],
+            ['score', '-2147483649', '1000', true],
+            ['score', '2147483647', '1000', false],
+            ['score', '-2147483648', '1000', false],
+            ['score', '9223372036854775807', '1000', true],
+            ['score', '-9223372036854775808', '1000', true],
+            ['score', '2', '2147483648', true],
+            ['score', '2', '2147483647', false],
+            ['score', '2', '9223372036854775807', true],
+            ['budget', '1', '2147483648', true],
+            ['seeded', '1', '2147483648', true],
+            ['budget', '1', '2147483647', false],
+            ['seeded', '1', '2147483647', false],
+            ['stale-budget', '2147483648', '1000', false],
+            ['stale-seeded', '2147483648', '1000', false],
+            ['absent', '0', '1000', false],
+        ];
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach ($fixtures as [$kind, $value, $updated, $wide]) {
+                foreach (['direct', 'wrapper', 'held', 'caught'] as $path) {
+                    yield "$shape/$kind/$value/$updated/$path" => [$shape, $kind, $value, $updated, $path, $wide];
+                }
+            }
+        }
+    }
+
+    #[DataProvider('f16Cases')]
+    public function testF16ReturnedNativeFieldsAreRefusedBeforeMutation(string $shape, string $kind, string $value, string $updated, string $path, bool $wide): void
+    {
+        $subject = 'f16-' . bin2hex(random_bytes(5));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        $store = new RedisFullCapabilityStore($this->host($shape, $subject), self::NAMESPACE);
+        $score = $kind === 'score' || $kind === 'absent';
+        $key = $this->keyOf($score ? 'score' : 'budget', 'f16');
+        if ($kind !== 'absent') {
+            $fields = $score ? ['value', $value, 'updatedAt', $updated]
+                : ['count', $value, 'epochStart', $updated, 'epochDuration', '60'];
+            $this->admin->execute(['HSET', $key, ...$fields]);
+            $this->admin->execute(['EXPIRE', $key, 600]);
+        }
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'outside']);
+        $before = $this->keyspace();
+        $fallback = self::fallbackSnapshot();
+        $refused = $wide && PHP_INT_SIZE === 4;
+        $now = $score ? 1001 : 2147483647;
+        $invoke = static function () use ($store, $score, $kind, $path, $now): mixed {
+            if ($score) {
+                return $path === 'wrapper' ? $store->replaceScore('f16', 5, 60) : $store->replaceScoreAt('f16', 5, 60, $now);
+            }
+            if (str_contains($kind, 'seeded')) {
+                $seed = new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, $now);
+                return $path === 'wrapper' ? $store->incrementBudgetWithSeed('f16', 60, $seed, 1)
+                    : $store->incrementBudgetWithSeedAt('f16', 60, $seed, 1, $now);
+            }
+            return $path === 'wrapper' ? $store->incrementBudget('f16', 60, 1) : $store->incrementBudgetAt('f16', 60, 1, $now);
+        };
+        // Wrappers use the store clock; choose the same selected epoch rather than allowing wall time to reset it.
+        if ($path === 'wrapper') {
+            $store = new RedisFullCapabilityStore(
+                $this->host($shape, $subject),
+                self::NAMESPACE,
+                new FixedClock('@' . $now),
+            );
+            $invoke = $score ? static fn() => $store->replaceScore('f16', 5, 60)
+                : (str_contains($kind, 'seeded') ? static fn() => $store->incrementBudgetWithSeed('f16', 60, new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, $now), 1)
+                    : static fn() => $store->incrementBudget('f16', 60, 1));
+        }
+        $caught = null;
+        $result = null;
+        $evaluations = 0;
+        $this->markMonitor();
+        try {
+            if ($path === 'held' || $path === 'caught') {
+                $result = $store->transactRequest(function () use ($invoke, $path, $refused, $store, &$caught, &$evaluations): mixed {
+                    $evaluations++;
+                    try {
+                        return $invoke();
+                    } catch (\Throwable $error) {
+                        if ($path !== 'caught') {
+                            throw $error;
+                        }
+                        $caught = $error;
+                        if ($refused) {
+                            $store->setAt('unrelated', 9, 600, 1001);
+                        }
+                        return null;
+                    }
+                });
+            } else {
+                $evaluations++;
+                $result = $invoke();
+            }
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $this->admin->execute(['ECHO', 'f16-end']);
+        $lines = $this->drainMonitor('f16-end');
+        $writes = [];
+        foreach ($lines as $line) {
+            if (preg_match('/\[\d+ lua\] "(HINCRBY|HSET|SET|DEL|EXPIRE|PEXPIRE|PEXPIREAT)" "([^"]+)"/', $line, $m) === 1) {
+                $writes[] = [$m[1], $m[2]];
+            }
+        }
+        $after = $this->keyspace();
+        fwrite(STDERR, "\nF-G4-16 $shape/$kind/$value/$updated/$path diagnostic: " . json_encode([
+            'int' => PHP_INT_SIZE, 'before' => $before, 'after' => $after, 'writes' => $writes,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(),
+            'result' => $result, 'evaluations' => $evaluations, 'acl' => $this->aclLog($subject),
+        ], JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(1, $evaluations);
+        self::assertSame($fallback, self::fallbackSnapshot());
+        self::assertSame([], $this->aclLog($subject));
+        if ($refused) {
+            self::assertNotNull($caught);
+            self::assertSame(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caught::class);
+            $field = $score ? ($value === '2' ? 'score updatedAt' : 'score value') : 'budget epochStart';
+            self::assertSame('Malformed ' . $field . '.', $caught->getMessage());
+            if ($path === 'caught') {
+                $other = $this->keyOf('score', 'unrelated');
+                self::assertArrayHasKey($other, $after, 'A complete semantic refusal does not poison unrelated valid held work.');
+                unset($after[$other]);
+                self::assertSame([], array_values(array_filter($writes, static fn(array $write): bool => $write[1] !== $other)));
+            } else {
+                self::assertSame([], $writes, 'Refusal must execute no writes, including temporary writes.');
+            }
+            self::assertSame($before, $after, 'Full key inventory, TYPE, DUMP and PEXPIRETIME remain exact.');
+            return;
+        }
+        self::assertNull($caught);
+        if ($kind === 'absent') {
+            self::assertNull($result);
+        } elseif ($score) {
+            self::assertInstanceOf(\Maatify\RateLimiter\DTO\RateLimitStateDTO::class, $result);
+            self::assertSame((int) $value, $result->value);
+            self::assertSame((int) $updated, $result->updatedAt);
+        } else {
+            self::assertInstanceOf(\Maatify\RateLimiter\DTO\BudgetStateDTO::class, $result);
+            self::assertSame(str_starts_with($kind, 'stale-') ? (str_contains($kind, 'seeded') ? 8 : 1) : 2, $result->count);
+            self::assertSame(str_starts_with($kind, 'stale-') ? $now : (int) $updated, $result->epochStart);
+            if (! str_starts_with($kind, 'stale-')) {
+                self::assertSame($before[$key]['expires'], $after[$key]['expires']);
+            }
+        }
+        self::assertSame($before[self::CONTROL_KEY], $after[self::CONTROL_KEY]);
+    }
+
     /** @param array<string, mixed> $case */
     #[DataProvider('cases')]
     public function testCase(string $name, array $case): void

@@ -20,7 +20,10 @@ interface ScoreReplaceStoreInterface extends RateLimitStoreInterface
     /**
      * Sets the score to `$value` (with `updatedAt` = the store's current time and a fresh TTL of `$ttlSeconds`) and
      * returns the state it replaced, or null when there was none. Malformed persisted state is an explicit failure and is
-     * not overwritten.
+     * not overwritten. The previous value and updatedAt must fit the caller's native PHP integers before any mutation,
+     * including expiry renewal. Redis64 state valid on a wider worker can be unrepresentable on this worker; that
+     * refusal does not declare the stored data structurally malformed. The official Redis store retains the existing
+     * RateLimiterException messages `Malformed score value.` / `Malformed score updatedAt.` for these native refusals.
      */
     public function replaceScore(string $key, int $value, int $ttlSeconds): ?RateLimitStateDTO;
 }

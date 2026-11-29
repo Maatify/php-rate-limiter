@@ -13,6 +13,9 @@ use Maatify\RateLimiter\DTO\RateLimitStateDTO;
  */
 interface CallerTimeScoreReplaceStoreInterface extends ScoreReplaceStoreInterface, CallerTimeRateLimitStoreInterface
 {
-    /** `replaceScore()` with `$now` as the written `updatedAt`. */
+    /**
+     * `replaceScore()` with `$now` as the written `updatedAt`, including its pre-mutation native-range checks
+     * for both returned previous fields. The caller time does not narrow valid stored Redis64 data for other workers.
+     */
     public function replaceScoreAt(string $key, int $value, int $ttlSeconds, int $now): ?RateLimitStateDTO;
 }
