@@ -2794,6 +2794,8 @@ final class RequestSaveAclRedisTest extends TestCase
             ['seeded', '1', '2147483648', true],
             ['budget', '1', '2147483647', false],
             ['seeded', '1', '2147483647', false],
+            ['budget', '1', '9223372036854775807', true],
+            ['seeded', '1', '9223372036854775807', true],
             ['stale-budget', '2147483648', '1000', false],
             ['stale-seeded', '2147483648', '1000', false],
             ['absent', '0', '1000', false],
