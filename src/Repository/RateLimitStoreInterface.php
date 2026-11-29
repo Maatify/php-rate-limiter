@@ -99,7 +99,11 @@ interface RateLimitStoreInterface
      * extend the fixed epoch end or TTL. The returned DTO is the resulting
      * persisted state. Implementations must preserve these fixed-window
      * semantics for package services and consumers, and must reject a
-     * backend-impossible expiry before its first state-changing command.
+     * backend-impossible expiry before its first state-changing command. Every field of the selected returned DTO
+     * must fit the caller's native PHP integer before mutation. This includes an active Current epochStart even when
+     * clock skew puts it after now; it does not require now >= epochStart. Expired, unreturned Current fields do not
+     * acquire this native-result restriction. The official Redis store keeps `Malformed budget epochStart.` for a
+     * native epochStart refusal; valid wider Redis64 state is not thereby structurally malformed.
      *
      * @param string $key
      * @param int $epochDurationSeconds

@@ -32,6 +32,8 @@ use PHPUnit\Framework\TestCase;
  * Every case has its own temporary ACL account (removed afterwards); the data is synthetic. With the environment variable
  * `ACL_261_EVIDENCE` set to a file path each case appends one JSON line of what it observed; the assertions below are the observed
  * contract, and the issue's inferred-from-source expectations that the observation refuted are recorded in the study's README.
+ * F11–15 add permanent actual-plan ACL regressions; F16 checks native returned-field refusal before mutation on both
+ * client shapes, including complete-delta caught refusals under DEC-051. These current contracts do not rewrite the study.
  */
 #[Group('redis-acl-request-save-261')]
 #[Group('php32')]
@@ -915,11 +917,9 @@ final class RequestSaveAclRedisTest extends TestCase
     }
 
     /**
-     * A store call made directly, not inside `transactRequest()`, runs its own script, and that script applies the key's lifetime with
-     * `redis.pcall('EXPIRE', ...)`. When the account may not run EXPIRE, #270 classifies the denial with `redis.acl_check_cmd` and answers
-     * `NOPERM` naming the command (no key, no value); before #270 the denial was swallowed by that `pcall` and reported as
-     * `expiry not representable`, the text of a genuine range refusal. The script removes what it had written either way (observed below);
-     * Redis' ACL LOG still holds the denial.
+     * F15 reconciles the original direct #270 score-expiry case: the required EXPIRE permission is refused by the whole
+     * actual plan before HSET, with an exact native NOPERM and no ACL log entry from executing a denied command.
+     * Historical reached-expiry evidence remains in #270; genuine non-ACL expiry refusal keeps DEC-043 cleanup.
      */
     public function testADirectScriptThatMayNotRunExpireAnswersNoperm(): void
     {
@@ -932,13 +932,12 @@ final class RequestSaveAclRedisTest extends TestCase
             $store->incrementAt('direct-a', 600, 1, time());
             self::fail('The direct script was expected to refuse.');
         } catch (\Maatify\RateLimiter\Exception\RateLimiterException $exception) {
-            self::assertStringStartsWith('NOPERM ', $exception->getMessage());
-            self::assertStringContainsString("'expire'", $exception->getMessage());
+            self::assertSame('NOPERM direct state mutation: the account may not run EXPIRE (plan step 2 of 2)', $exception->getMessage());
             self::assertStringNotContainsString('direct-a', $exception->getMessage(), 'The refusal names the command, never the key.');
         }
-        self::assertSame([], $this->diff($before, $this->keyspace()), 'The script removed what it had written.');
+        self::assertSame([], $this->diff($before, $this->keyspace()), 'Preflight leaves the full keyspace unchanged.');
         $log = $this->aclLog('direct-261');
-        self::assertSame([['command', 'lua', 'expire']], array_map(static fn(array $entry): array => [$entry['reason'], $entry['context'], $entry['object']], $log), 'Redis logged the denial of EXPIRE inside a script.');
+        self::assertSame([], $log, 'The refused expiry is not executed.');
     }
 
     /** Lossless JSON evidence for binary DUMP fields inside native wire replies. */
@@ -2496,6 +2495,1064 @@ final class RequestSaveAclRedisTest extends TestCase
             if ($key !== $data && $key !== $meta) {
                 self::assertSame($snapshot, $actual['after'][$key]);
             }
+        }
+    }
+
+    /** @return array<string, array{type: string, value: string|array<string, string>, expires: string}> */
+    private function f15StoredState(): array
+    {
+        $state = [];
+        foreach ($this->keyspace() as $key => $snapshot) {
+            if ($snapshot['type'] === 'hash') {
+                $fields = $this->admin->execute(['HGETALL', $key]);
+                self::assertIsArray($fields);
+                $value = [];
+                for ($i = 0; $i < count($fields); $i += 2) {
+                    $value[self::text($fields[$i])] = self::text($fields[$i + 1]);
+                }
+                ksort($value);
+            } else {
+                $value = self::text($this->admin->execute(['GET', $key]));
+            }
+            $state[$key] = ['type' => $snapshot['type'], 'value' => $value, 'expires' => $snapshot['expires']];
+        }
+        return $state;
+    }
+
+    /**
+     * Expected payloads come from fixture literals, never from the observed result or persisted mutation.
+     * @param array<string, array{type: string, value: string|array<string, string>, expires: string}> $expected
+     * @param array<string, array{type: string, value: string|array<string, string>, expires: string}> $actual
+     * @param array{string, string} $bounds Redis-clock bounds for the fixture's new relative deadline.
+     */
+    private static function f15StateMatches(array $expected, array $actual, array $bounds): bool
+    {
+        ksort($expected);
+        ksort($actual);
+        if (array_keys($expected) !== array_keys($actual)) {
+            return false;
+        }
+        foreach ($expected as $key => $entry) {
+            $observed = $actual[$key];
+            if (is_array($entry['value'])) {
+                ksort($entry['value']);
+            }
+            if ($entry['expires'] === '@relative') {
+                if (preg_match('/^[1-9][0-9]*$/D', $observed['expires']) !== 1 || self::f11CompareDecimal($observed['expires'], $bounds[0]) < 0 || self::f11CompareDecimal($observed['expires'], $bounds[1]) > 0) {
+                    return false;
+                }
+                $entry['expires'] = $observed['expires'];
+            }
+            if ($entry !== $observed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param list<string> $lines
+     * @return list<list<string>>
+     */
+    private static function f15MonitorOperations(array $lines): array
+    {
+        $operations = [];
+        foreach ($lines as $line) {
+            if (preg_match('/\[\d+ lua\] "([A-Z]+)"/', $line, $match) !== 1 || ! in_array($match[1], ['HINCRBY', ...self::WRITES], true)) {
+                continue;
+            }
+            preg_match_all('/"((?:[^"\\\\]|\\\\.)*)"/', $line, $tokens);
+            $operations[] = array_map(stripcslashes(...), $tokens[1]);
+        }
+        return $operations;
+    }
+
+    /**
+     * Direct order is exact. COMMIT compares per-key sequences, without imposing independent key order or hash field order.
+     * @param list<list<string>> $expected
+     * @param list<list<string>> $actual
+     * @param array<string, array{string, string}> $deadlines Independent fixed/relative deadline expectations.
+     */
+    private static function f15PlanMatches(array $expected, array $actual, array $deadlines, bool $commit): bool
+    {
+        if (count($expected) !== count($actual)) {
+            return false;
+        }
+        // Expiry operands are checked against independent clock bounds or the exact pre-existing deadline.
+        foreach ($actual as &$operation) {
+            if (count($operation) < 2) {
+                return false;
+            }
+            if ($operation[0] === 'HSET') {
+                $fields = array_filter(array_slice($operation, 2), static fn(int $index): bool => $index % 2 === 0, ARRAY_FILTER_USE_KEY);
+                if (count($operation) < 4 || count($operation) % 2 !== 0 || count(array_unique($fields)) !== count($fields)) {
+                    return false;
+                }
+            }
+            if ($operation[0] === 'PEXPIREAT') {
+                $bounds = $deadlines[$operation[1]] ?? null;
+                if ($bounds === null || count($operation) !== 3 || preg_match('/^[1-9][0-9]*$/D', $operation[2]) !== 1 || self::f11CompareDecimal($operation[2], $bounds[0]) < 0 || self::f11CompareDecimal($operation[2], $bounds[1]) > 0) {
+                    return false;
+                }
+                $operation[2] = '@expiry';
+            }
+        }
+        unset($operation);
+        return self::f15NormalisePlan($expected, $commit) === self::f15NormalisePlan($actual, $commit);
+    }
+
+    /**
+     * @param list<list<string>> $operations
+     * @return array<string, list<list<string>>>
+     */
+    private static function f15NormalisePlan(array $operations, bool $commit): array
+    {
+        $groups = [];
+        foreach ($operations as $operation) {
+            if ($commit && $operation[0] === 'HSET') {
+                $fields = [];
+                for ($i = 2; $i < count($operation); $i += 2) {
+                    $fields[$operation[$i]] = $operation[$i + 1] ?? '@missing';
+                }
+                ksort($fields);
+                $operation = [$operation[0], $operation[1]];
+                foreach ($fields as $field => $value) {
+                    $operation[] = $field;
+                    $operation[] = $value;
+                }
+            }
+            $groups[$commit ? $operation[1] : 'direct'][] = $operation;
+        }
+        ksort($groups);
+        return $groups;
+    }
+
+    /**
+     * @param array<string, array{type: string, value: string|array<string, string>, expires: string}> $changes
+     * @param list<string> $removed
+     * @return list<list<string>>
+     */
+    private static function f15CommitPlan(array $changes, array $removed): array
+    {
+        $plan = [];
+        foreach ($removed as $key) {
+            $plan[] = ['DEL', $key];
+        }
+        foreach ($changes as $key => $entry) {
+            $plan[] = ['DEL', $key];
+            $write = [$entry['type'] === 'hash' ? 'HSET' : 'SET', $key];
+            if (is_array($entry['value'])) {
+                foreach ($entry['value'] as $field => $value) {
+                    $write[] = $field;
+                    $write[] = $value;
+                }
+            } else {
+                $write[] = $entry['value'];
+            }
+            $plan[] = $write;
+            $plan[] = ['PEXPIREAT', $key, '@expiry'];
+        }
+        return $plan;
+    }
+
+    /** @param \Closure(): void $onCommit */
+    private function f15TracedHost(string $shape, string $subject, \Closure $onCommit): RedisCommandExecutorInterface
+    {
+        return new class ($this->host($shape, $subject), $onCommit) implements RedisCommandExecutorInterface {
+            public function __construct(private readonly RedisCommandExecutorInterface $inner, private readonly \Closure $onCommit) {}
+            public function execute(array $command): mixed
+            {
+                if (OverlayWire::isCommit($command)) {
+                    ($this->onCommit)();
+                }
+                return $this->inner->execute($command);
+            }
+        };
+    }
+
+    public function testF15F16SuccessOraclesRejectSyntheticDeviations(): void
+    {
+        // Detector controls only: no production mutation, and no claim of a runtime RED from stronger positive checks.
+        $payload = ['value' => '5', 'updatedAt' => '1001', 'generation' => '2', 'expiresAt' => '1061',
+            'count' => '2', 'epochStart' => '9223372036854775807', 'epochDuration' => '60', 'level' => '2'];
+        ksort($payload);
+        $expected = ['current' => ['type' => 'hash', 'value' => $payload, 'expires' => '@relative'],
+            'claim' => ['type' => 'string', 'value' => str_repeat('a', 32), 'expires' => '900000'],
+            'lease' => ['type' => 'string', 'value' => '1061', 'expires' => '900000'],
+            'outside' => ['type' => 'string', 'value' => 'unchanged', 'expires' => '-1']];
+        $valid = $expected;
+        $valid['current']['expires'] = '100060';
+        ksort($valid);
+        $bounds = ['100060', '100061'];
+        self::assertTrue(self::f15StateMatches($expected, $valid, $bounds));
+        $controls = [];
+        foreach (array_keys($payload) as $field) {
+            $wrong = $valid;
+            $wrong['current']['value'][$field] = '999';
+            $controls['stored-' . $field] = ! self::f15StateMatches($expected, $wrong, $bounds);
+        }
+        foreach (['reentryId', 'reentryValidUntil', 'reentryGeneration'] as $field) {
+            $wrong = $valid;
+            $wrong['current']['value'][$field] = 'stale-evidence';
+            $controls['uncleared-' . $field] = ! self::f15StateMatches($expected, $wrong, $bounds);
+        }
+        foreach (['claim', 'lease', 'outside'] as $key) {
+            $wrong = $valid;
+            $wrong[$key]['value'] = 'wrong';
+            $controls['stored-' . $key] = ! self::f15StateMatches($expected, $wrong, $bounds);
+        }
+        foreach (['missing-current', 'extra-marker', 'wrong-type', 'new-expiry-low', 'new-expiry-high', 'retained-expiry'] as $kind) {
+            $wrong = $valid;
+            switch ($kind) {
+                case 'missing-current': unset($wrong['current']);
+                    break;
+                case 'extra-marker': $wrong['old-marker'] = $valid['claim'];
+                    break;
+                case 'wrong-type': $wrong['current']['type'] = 'string';
+                    break;
+                case 'new-expiry-low': $wrong['current']['expires'] = '100059';
+                    break;
+                case 'new-expiry-high': $wrong['current']['expires'] = '100062';
+                    break;
+                case 'retained-expiry': $wrong['claim']['expires'] = '900001';
+                    break;
+            }
+            $controls[$kind] = ! self::f15StateMatches($expected, $wrong, $bounds);
+        }
+        $direct = [['HSET', 'current', 'value', '5', 'updatedAt', '1001'],
+            ['HDEL', 'current', 'reentryId', 'reentryValidUntil', 'reentryGeneration'], ['DEL', 'old-marker'],
+            ['SET', 'claim', str_repeat('a', 32), 'NX']];
+        self::assertTrue(self::f15PlanMatches($direct, $direct, [], false));
+        foreach (['missing-write', 'wrong-command', 'wrong-key', 'wrong-value', 'wrong-hdel', 'wrong-marker', 'missing-nx', 'wrong-order'] as $kind) {
+            $wrong = $direct;
+            switch ($kind) {
+                case 'missing-write': array_shift($wrong);
+                    break;
+                case 'wrong-command': $wrong[0][0] = 'SET';
+                    break;
+                case 'wrong-key': $wrong[0][1] = 'outside';
+                    break;
+                case 'wrong-value': $wrong[0][3] = '999';
+                    break;
+                case 'wrong-hdel': $wrong[1][2] = 'value';
+                    break;
+                case 'wrong-marker': $wrong[2][1] = 'other-marker';
+                    break;
+                case 'missing-nx': array_pop($wrong[3]);
+                    break;
+                case 'wrong-order': $wrong = array_reverse($wrong);
+                    break;
+            }
+            $controls[$kind] = ! self::f15PlanMatches($direct, $wrong, [], false);
+        }
+        $commit = self::f15CommitPlan(['current' => $expected['current'], 'claim' => $expected['claim']], ['old-marker']);
+        $actualCommit = $commit;
+        foreach ($actualCommit as &$operation) {
+            if ($operation[0] === 'PEXPIREAT') {
+                $operation[2] = $operation[1] === 'current' ? '100060' : '900000';
+            }
+        }
+        unset($operation);
+        $deadlines = ['current' => $bounds, 'claim' => ['900000', '900000']];
+        self::assertTrue(self::f15PlanMatches($commit, $actualCommit, $deadlines, true));
+        // Independent keys may be visited in either order; fields of a COMMIT HSET are a map.
+        $reordered = [...array_slice($actualCommit, 4), $actualCommit[1],
+            ['HSET', 'current', ...array_merge(...array_reverse(array_chunk(array_slice($actualCommit[2], 2), 2)))],
+            $actualCommit[3], $actualCommit[0]];
+        self::assertTrue(self::f15PlanMatches($commit, $reordered, $deadlines, true));
+        foreach (['missing-commit-write', 'commit-extra-key', 'commit-wrong-payload', 'commit-wrong-expiry', 'commit-wrong-cleanup', 'duplicate-field', 'missing-field-value'] as $kind) {
+            $wrong = $actualCommit;
+            switch ($kind) {
+                case 'missing-commit-write': array_splice($wrong, 2, 1);
+                    break;
+                case 'commit-extra-key': $wrong[] = ['DEL', 'outside'];
+                    break;
+                case 'commit-wrong-payload': $wrong[2][3] = 'wrong';
+                    break;
+                case 'commit-wrong-expiry': $wrong[3][2] = '100062';
+                    break;
+                case 'commit-wrong-cleanup': $wrong[0][1] = 'wrong-marker';
+                    break;
+                case 'duplicate-field': $wrong[2] = [...$wrong[2], 'value', '5'];
+                    break;
+                case 'missing-field-value': array_pop($wrong[2]);
+                    break;
+            }
+            $sequence = [];
+            foreach ($wrong as $operation) {
+                $sequence[] = [...$operation];
+            }
+            $controls[$kind] = ! self::f15PlanMatches($commit, $sequence, $deadlines, true);
+        }
+        foreach ($controls as $kind => $detected) {
+            self::assertTrue($detected, 'Synthetic deviation must be detected: ' . $kind);
+        }
+        fwrite(STDERR, "\nF316-R1 synthetic detector controls: " . json_encode($controls, JSON_THROW_ON_ERROR) . "\n");
+    }
+
+    /** @return list<list<string>> Fixture-owned direct keys, arguments, modifiers and operation order. */
+    private function f15DirectPlan(string $api, string $state, string $key, string $marker): array
+    {
+        if ($state === 'noop') {
+            return [];
+        }
+        $score = ['HSET', $key, 'value', '5', 'updatedAt', '1000'];
+        $expiry = ['EXPIRE', $key, '60'];
+        if ($api === 'increment') {
+            return $state === 'active' ? [['HINCRBY', $key, 'value', '3'], ['HSET', $key, 'updatedAt', '1000']]
+                : [['HSET', $key, 'value', '3', 'updatedAt', '1000'], $expiry];
+        }
+        if ($api === 'fenced') {
+            return $state === 'active' ? [$score] : [$score, $expiry];
+        }
+        if ($api === 'budget' || $api === 'seed') {
+            if ($state === 'active') {
+                return [['HINCRBY', $key, 'count', '3']];
+            }
+            $write = ['HSET', $key, 'count', $api === 'seed' ? '10' : '3', 'epochStart', $api === 'seed' ? '980' : '1000', 'epochDuration', '60'];
+            $expiry = ['EXPIRE', $key, $api === 'seed' ? '40' : '60'];
+            return $state === 'stale' ? [$expiry, ['DEL', $key], $write, $expiry] : [$write, $expiry];
+        }
+        if ($api === 'mutate') {
+            $write = [...$score, 'generation', in_array($state, ['active', 'previous'], true) ? '2' : '1', 'expiresAt', '1060'];
+            $clear = ['HDEL', $key, 'reentryId', 'reentryValidUntil', 'reentryGeneration'];
+            return match ($state) {
+                'active' => [['PEXPIRE', $key, '60000'], $write, $clear, ['DEL', $marker]],
+                'previous' => [$write, ['PEXPIRE', $key, '60000'], $clear, ['DEL', $marker]],
+                'stale' => [$expiry, $clear, ['DEL', $marker], $write],
+                default => [$write, $expiry],
+            };
+        }
+        if ($api === 'claim') {
+            return [['SET', $marker, str_repeat('a', 32), 'NX'], ['PEXPIRE', $marker, '60000']];
+        }
+        $write = match ($api) {
+            'lease' => $state === 'active' ? ['SET', $key, '1060', 'KEEPTTL'] : ['SET', $key, '1060'],
+            'block' => ['HSET', $key, 'level', '2', 'expiresAt', '1060'],
+            default => $score,
+        };
+        return $state === 'active' ? [$expiry, $write] : [$write, $expiry];
+    }
+
+    /** @return list<string> Independent successful direct operation order, including branch-specific cleanup. */
+    private static function f15Operations(string $api, string $state): array
+    {
+        if ($state === 'noop') {
+            return [];
+        }
+        if ($api === 'increment' && $state === 'active') {
+            return ['HINCRBY', 'HSET'];
+        }
+        if ($api === 'fenced' && $state === 'active') {
+            return ['HSET'];
+        }
+        if (($api === 'budget' || $api === 'seed') && $state === 'active') {
+            return ['HINCRBY'];
+        }
+        if (($api === 'budget' || $api === 'seed') && $state === 'stale') {
+            return ['EXPIRE', 'DEL', 'HSET', 'EXPIRE'];
+        }
+        if ($api === 'mutate') {
+            return match ($state) {
+                'stale' => ['EXPIRE', 'HDEL', 'DEL', 'HSET'],
+                'active' => ['PEXPIRE', 'HSET', 'HDEL', 'DEL'],
+                'previous' => ['HSET', 'PEXPIRE', 'HDEL', 'DEL'],
+                default => ['HSET', 'EXPIRE'],
+            };
+        }
+        if ($api === 'claim') {
+            return ['SET', 'PEXPIRE'];
+        }
+        $write = $api === 'lease' ? 'SET' : 'HSET';
+        return $state === 'active' ? ['EXPIRE', $write] : [$write, 'EXPIRE'];
+    }
+
+    /** @return iterable<string, array{string, string, string, string, bool}> */
+    public static function f15Cases(): iterable
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach (['increment', 'fenced', 'replace', 'set', 'budget', 'seed', 'block', 'lease', 'mutate', 'claim'] as $api) {
+                $states = ['fresh', 'active'];
+                if ($api === 'claim') {
+                    $states = ['fresh', 'noop'];
+                } elseif (in_array($api, ['fenced', 'block', 'lease'], true)) {
+                    $states[] = 'noop';
+                } elseif (in_array($api, ['budget', 'seed', 'mutate'], true)) {
+                    $states[] = 'stale';
+                    if ($api === 'mutate') {
+                        $states[] = 'previous';
+                    }
+                }
+                foreach ($states as $state) {
+                    $ops = self::f15Operations($api, $state);
+                    $denials = ['allowed', ...array_unique($ops)];
+                    if (! in_array('DEL', $ops, true)) {
+                        $denials[] = 'unused-DEL';
+                    }
+                    if (in_array('EXPIRE', $ops, true) || in_array('PEXPIRE', $ops, true)) {
+                        $denials[] = 'expiry-and-cleanup';
+                    }
+                    if (in_array('HSET', $ops, true)) {
+                        $denials[] = 'key-HSET';
+                    }
+                    if ($state === 'active' || $api === 'claim') {
+                        $denials[] = $api === 'lease' ? 'read-GET' : ($api === 'set' ? 'unused-HGET' : 'read-HGET');
+                    }
+                    foreach ($denials as $denied) {
+                        yield "$shape/$api/$state/$denied/direct" => [$shape, $api, $state, $denied, false];
+                    }
+                    foreach (['allowed', 'PEXPIREAT', 'EXPIRE'] as $denied) {
+                        yield "$shape/$api/$state/$denied/held" => [$shape, $api, $state, $denied, true];
+                    }
+                }
+            }
+        }
+    }
+
+    #[DataProvider('f15Cases')]
+    public function testF15DirectStateMutationPreflightsTheActualBranch(string $shape, string $api, string $state, string $denied, bool $overlay): void
+    {
+        $subject = 'f15-' . bin2hex(random_bytes(5));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        $commits = 0;
+        $trace = $this->f15TracedHost($shape, $subject, static function () use (&$commits): void {
+            $commits++;
+        });
+        $store = new RedisFullCapabilityStore($trace, self::NAMESPACE);
+        $adminStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $family = match ($api) {
+            'budget', 'seed' => 'budget', 'block' => 'block', 'lease' => 'probe', default => 'score',
+        };
+        $key = $this->keyOf($family, 'f15');
+        $previous = $this->keyOf('score', 'f15-previous');
+        $marker = $this->keyOf('reentry-claim', 'f15');
+        $id = str_repeat('a', 32);
+        // All fixtures have unrelated and Previous controls with stable physical expiry.
+        $adminStore->setAt('f15-previous', 3, 3600, 990);
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'outside']);
+        if ($state !== 'fresh' || $api === 'claim') {
+            if ($api === 'budget' || $api === 'seed') {
+                $this->admin->execute(['HSET', $key, 'count', 2, 'epochStart', $state === 'stale' ? 900 : 990, 'epochDuration', 60]);
+            } elseif ($api === 'block') {
+                $this->admin->execute(['HSET', $key, 'level', $state === 'noop' ? 6 : 1, 'expiresAt', 1050]);
+            } elseif ($api === 'lease') {
+                $this->admin->execute(['SET', $key, $state === 'noop' ? 1060 : 999]);
+            } elseif ($api === 'mutate' || $api === 'claim') {
+                $source = $state === 'previous' ? $previous : $key;
+                $this->admin->execute(['HSET', $source, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', $state === 'stale' ? 999 : 1060,
+                    'reentryId', $id, 'reentryValidUntil', $state === 'stale' ? 999 : 1060, 'reentryGeneration', 1]);
+                if ($api === 'mutate' || $state === 'noop') {
+                    $this->admin->execute(['SET', $marker, $id]);
+                    $this->admin->execute(['EXPIRE', $marker, 600]);
+                }
+                $this->admin->execute(['EXPIRE', $source, 600]);
+            } else {
+                $adminStore->setAt('f15', 2, 600, 990);
+            }
+            if ($state !== 'previous') {
+                $this->admin->execute(['EXPIRE', $key, 600]);
+            }
+        }
+        $expected = $api === 'mutate' && in_array($state, ['active', 'previous'], true)
+            ? $adminStore->readGenerationBoundScoreStateAtMilliseconds('f15', 'f15-previous', '1000000') : null;
+        $ops = self::f15Operations($api, $state);
+        $command = match ($denied) {
+            'expiry-and-cleanup' => in_array('EXPIRE', $ops, true) ? 'EXPIRE' : 'PEXPIRE',
+            'read-GET' => 'GET', 'read-HGET', 'unused-HGET' => 'HGET',
+            'key-HSET' => 'HSET', 'unused-DEL' => 'DEL', default => $denied,
+        };
+        if ($denied !== 'allowed') {
+            $rules = ['-' . strtolower($command)];
+            if ($denied === 'expiry-and-cleanup') {
+                $rules[] = '-del';
+            } elseif ($denied === 'key-HSET') {
+                $rules[] = '(+hset ~' . self::CONTROL_KEY . ')';
+            }
+            $this->admin->execute(['ACL', 'SETUSER', $subject, ...$rules]);
+        }
+        $before = $this->keyspace();
+        $storedBefore = $this->f15StoredState();
+        $changes = [];
+        $removed = [];
+        if ($ops !== []) {
+            $payload = match ($api) {
+                'budget', 'seed' => ['count' => $state === 'active' ? '5' : ($api === 'seed' ? '10' : '3'), 'epochStart' => $state === 'active' ? '990' : ($api === 'seed' ? '980' : '1000'), 'epochDuration' => '60'],
+                'block' => ['level' => '2', 'expiresAt' => '1060'],
+                'lease' => '1060',
+                'claim' => $id,
+                'mutate' => ['value' => '5', 'updatedAt' => '1000', 'generation' => in_array($state, ['active', 'previous'], true) ? '2' : '1', 'expiresAt' => '1060'],
+                default => ['value' => $api === 'increment' && $state === 'fresh' ? '3' : '5', 'updatedAt' => '1000'],
+            };
+            $changedKey = $api === 'claim' ? $marker : $key;
+            $retainsDeadline = $state === 'active' && in_array($api, ['increment', 'fenced', 'budget', 'seed'], true);
+            $changes[$changedKey] = ['type' => is_array($payload) ? 'hash' : 'string', 'value' => $payload,
+                'expires' => $retainsDeadline ? $before[$changedKey]['expires'] : '@relative'];
+            if ($api === 'mutate' && $state !== 'fresh') {
+                $removed[] = $marker;
+            }
+        }
+        $expectedStored = array_replace($storedBefore, $changes);
+        foreach ($removed as $removedKey) {
+            unset($expectedStored[$removedKey]);
+        }
+        $heldSnapshot = null;
+        $fallback = self::fallbackSnapshot();
+        $evaluations = 0;
+        $invoke = function () use ($store, $api, $state, $expected, $id, &$evaluations): mixed {
+            $evaluations++;
+            if ($api === 'set') {
+                $store->setAt('f15', 5, 60, 1000);
+                return null;
+            }
+            if ($api === 'block') {
+                $store->blockAt('f15', 2, 60, 1000);
+                return null;
+            }
+            return match ($api) {
+                'increment' => $store->incrementAt('f15', 60, 3, 1000),
+                'fenced' => $store->incrementIfSnapshotAt('f15', 60, $state === 'fresh' ? null : ($state === 'noop' ? 99 : 2), $state === 'fresh' ? null : 990, 5, 1000),
+                'replace' => $store->replaceScoreAt('f15', 5, 60, 1000),
+                'budget' => $store->incrementBudgetAt('f15', 60, 3, 1000),
+                'seed' => $store->incrementBudgetWithSeedAt('f15', 60, new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, 980), 3, 1000),
+                'lease' => $store->acquireProbeLease('f15', 1000, 60),
+                'mutate' => $store->mutateGenerationBoundScoreAtMilliseconds('f15', 'f15-previous', $expected, 60, 5, '1000000'),
+                'claim' => $store->claimPostPunishmentReentryAtMilliseconds('f15', null, $id, '1000000'),
+                default => throw new \LogicException('Unknown F15 fixture API.'),
+            };
+        };
+        // Fresh lifecycle must not adopt the unrelated Previous control.
+        if ($api === 'mutate' && $state === 'fresh') {
+            $invoke = function () use ($store, &$evaluations): mixed {
+                $evaluations++;
+                return $store->mutateGenerationBoundScoreAtMilliseconds('f15', null, null, 60, 5, '1000000');
+            };
+        }
+        $this->markMonitor();
+        $relativeTtl = $api === 'seed' && $state !== 'active' ? 40 : 60;
+        $first = $this->f11ExpiryDeadline($relativeTtl);
+        $result = null;
+        $caught = null;
+        try {
+            $result = $overlay ? $store->transactRequest(function () use ($invoke, &$heldSnapshot): mixed {
+                try {
+                    return $invoke();
+                } finally {
+                    $heldSnapshot = $this->keyspace();
+                }
+            }) : $invoke();
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $last = $this->f11ExpiryDeadline($relativeTtl);
+        $this->admin->execute(['ECHO', 'f15-end']);
+        $lines = $this->drainMonitor('f15-end');
+        $writes = [];
+        foreach ($lines as $line) {
+            if (preg_match('/\[\d+ lua\] "(HINCRBY|HSET|HDEL|SET|DEL|EXPIRE|PEXPIRE|PEXPIREAT)" "([^"]+)"/', $line, $m) === 1) {
+                $writes[] = [$m[1], $m[2], $line];
+            }
+        }
+        $after = $this->keyspace();
+        $storedAfter = $this->f15StoredState();
+        $operations = self::f15MonitorOperations($lines);
+        $readRefusal = str_starts_with($denied, 'read-');
+        $refusal = $readRefusal || ($overlay ? $command === 'PEXPIREAT' && $ops !== [] : in_array($command, $ops, true));
+        fwrite(STDERR, "\nF-G4-15 $shape/$api/$state/$denied/" . ($overlay ? 'held' : 'direct') . ' diagnostic: ' . json_encode([
+            'int' => PHP_INT_SIZE, 'fixturePlan' => $ops, 'before' => $before, 'after' => $after, 'writes' => $writes,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(), 'result' => $result,
+            'storedExpected' => $expectedStored, 'storedActual' => $storedAfter, 'operations' => $operations, 'heldSnapshot' => $heldSnapshot, 'commits' => $commits,
+            'evaluations' => $evaluations, 'acl' => $this->aclLog($subject), 'expiryBounds' => [$first, $last],
+        ], JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(1, $evaluations);
+        if ($overlay) {
+            self::assertSame($before, $heldSnapshot, 'Physical state stays exact inside the callback, before save.');
+        }
+        self::assertSame($fallback, self::fallbackSnapshot());
+        self::assertSame($refusal, $caught !== null);
+        if ($refusal) {
+            self::assertNotNull($caught);
+            $nativeClass = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
+            self::assertSame($nativeClass, $caught::class);
+            if ($readRefusal) {
+                self::assertStringStartsWith('ERR The user executing the script can\'t run this command', $caught->getMessage());
+            } elseif ($overlay) {
+                // One changed key rebuilds in three operations; lifecycle also deletes its existing marker.
+                $total = $api === 'mutate' && $state !== 'fresh' ? 4 : 3;
+                self::assertTrue(self::f13RefusalMatches($nativeClass, $caught::class, $caught->getMessage(), 'PEXPIREAT', 3, $total, true));
+            } else {
+                $position = (int) array_search($command, $ops, true) + 1;
+                $total = count($ops);
+                self::assertSame("NOPERM direct state mutation: the account may not run $command (plan step $position of $total)", $caught->getMessage());
+            }
+            self::assertSame($before, $after);
+            self::assertSame([], $writes);
+            if (! $readRefusal) {
+                self::assertSame([], $this->aclLog($subject));
+            }
+            return;
+        }
+        self::assertNull($caught);
+        self::assertSame($overlay && $ops !== [] ? 1 : 0, $commits, 'One save for changed held state; no save for no-op/direct.');
+        self::assertTrue(self::f15StateMatches($expectedStored, $storedAfter, [$first, $last]), 'Complete fixture-owned stored payload, inventory and fixed/relative expiry.');
+        foreach ($before as $unchangedKey => $snapshot) {
+            if (! isset($changes[$unchangedKey]) && ! in_array($unchangedKey, $removed, true)) {
+                self::assertSame($snapshot, $after[$unchangedKey], 'Every read-only/outside key retains its full physical snapshot.');
+            }
+        }
+        $deadlines = [];
+        foreach ($changes as $changedKey => $entry) {
+            $deadlines[$changedKey] = $entry['expires'] === '@relative' ? [$first, $last] : [$entry['expires'], $entry['expires']];
+        }
+        $expectedPlan = $overlay ? self::f15CommitPlan($changes, $removed) : $this->f15DirectPlan($api, $state, $key, $marker);
+        self::assertTrue(self::f15PlanMatches($expectedPlan, $operations, $deadlines, $overlay), 'Exact fixture-owned direct plan or separate per-key COMMIT plan.');
+        foreach ($operations as $operation) {
+            if ($operation[0] === 'PEXPIREAT') {
+                self::assertSame($storedAfter[$operation[1]]['expires'], $operation[2], 'Save operand is the actual persisted deadline.');
+            }
+        }
+        if ($ops === []) {
+            self::assertSame($before, $after);
+            self::assertSame([], $writes);
+        } elseif (! $overlay) {
+            self::assertSame($ops, array_column($writes, 0), 'Actual successful write order is fixture-owned, including HINCRBY/SET KEEPTTL/NX.');
+            if (in_array('HINCRBY', $ops, true) || ($api === 'fenced' && $state === 'active')) {
+                self::assertSame($before[$key]['expires'], $after[$key]['expires']);
+            }
+        }
+        if ($ops !== []) {
+            if ($api === 'increment' || $api === 'fenced') {
+                self::assertSame($api === 'increment' && $state === 'fresh' ? 3 : 5, $result);
+                self::assertSame((string) $result, self::text($this->admin->execute(['HGET', $key, 'value'])));
+                self::assertSame('1000', self::text($this->admin->execute(['HGET', $key, 'updatedAt'])));
+            } elseif ($api === 'replace') {
+                if ($state === 'fresh') {
+                    self::assertNull($result);
+                } else {
+                    self::assertInstanceOf(\Maatify\RateLimiter\DTO\RateLimitStateDTO::class, $result);
+                    self::assertSame(2, $result->value);
+                    self::assertSame(990, $result->updatedAt);
+                }
+            } elseif ($api === 'budget' || $api === 'seed') {
+                self::assertInstanceOf(\Maatify\RateLimiter\DTO\BudgetStateDTO::class, $result);
+                self::assertSame($state === 'active' ? 5 : ($api === 'seed' ? 10 : 3), $result->count);
+                self::assertSame($state === 'active' ? 990 : ($api === 'seed' ? 980 : 1000), $result->epochStart);
+            } elseif ($api === 'lease' || $api === 'claim') {
+                self::assertTrue($result);
+                if ($api === 'lease' && ! $overlay) {
+                    self::assertStringContainsString($state === 'active' ? '"KEEPTTL"' : '"SET"', $writes[$state === 'active' ? 1 : 0][2]);
+                }
+                if ($api === 'claim' && ! $overlay) {
+                    self::assertStringContainsString('"NX"', $writes[0][2]);
+                }
+            } elseif ($api === 'mutate') {
+                self::assertInstanceOf(\Maatify\RateLimiter\DTO\GenerationBoundScoreMutationDTO::class, $result);
+                self::assertTrue($result->applied);
+                self::assertNotNull($result->state);
+                self::assertSame(5, $result->state->value);
+                self::assertSame(1000, $result->state->updatedAt);
+                self::assertSame(1060, $result->state->expiresAt);
+                self::assertSame(in_array($state, ['active', 'previous'], true) ? 2 : 1, $result->state->generation);
+            }
+            $retained = $state === 'active' && in_array($api, ['increment', 'fenced', 'budget', 'seed'], true);
+            if (! $retained) {
+                $expiryKey = $api === 'claim' ? $marker : $key;
+                self::assertGreaterThanOrEqual(0, self::f11CompareDecimal($after[$expiryKey]['expires'], $first), 'Relative expiry uses Redis clock lower bound.');
+                self::assertLessThanOrEqual(0, self::f11CompareDecimal($after[$expiryKey]['expires'], $last), 'Relative expiry uses Redis clock upper bound.');
+            }
+        } else {
+            self::assertSame($api === 'fenced' ? null : ($api === 'block' ? null : false), $result);
+        }
+        self::assertSame($before[self::CONTROL_KEY], $after[self::CONTROL_KEY]);
+        self::assertSame($before[$previous], $after[$previous], 'Distinct Previous stays read-only.');
+    }
+
+    /**
+     * F16 fixtures use exact Redis64 boundary text, including states unrepresentable by PHP32. The independent
+     * cross-width probe supplies actual public PHP64 seeds for each of the four reproduced result-field paths. No out-of-range PHP32 cast is used here.
+     *
+     * @return iterable<string, array{string, string, string, string, string, bool}>
+     */
+    public static function f16Cases(): iterable
+    {
+        $fixtures = [
+            ['score', '2147483648', '1000', true],
+            ['score', '-2147483649', '1000', true],
+            ['score', '2147483647', '1000', false],
+            ['score', '-2147483648', '1000', false],
+            ['score', '9223372036854775807', '1000', true],
+            ['score', '-9223372036854775808', '1000', true],
+            ['score', '2', '2147483648', true],
+            ['score', '2', '2147483647', false],
+            ['score', '2', '9223372036854775807', true],
+            ['budget', '1', '2147483648', true],
+            ['seeded', '1', '2147483648', true],
+            ['budget', '1', '2147483647', false],
+            ['seeded', '1', '2147483647', false],
+            ['budget', '1', '9223372036854775807', true],
+            ['seeded', '1', '9223372036854775807', true],
+            ['stale-budget', '2147483648', '1000', false],
+            ['stale-seeded', '2147483648', '1000', false],
+            ['absent', '0', '1000', false],
+        ];
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach ($fixtures as [$kind, $value, $updated, $wide]) {
+                foreach (['direct', 'wrapper', 'held', 'caught'] as $path) {
+                    yield "$shape/$kind/$value/$updated/$path" => [$shape, $kind, $value, $updated, $path, $wide];
+                }
+            }
+        }
+    }
+
+    #[DataProvider('f16Cases')]
+    public function testF16ReturnedNativeFieldsAreRefusedBeforeMutation(string $shape, string $kind, string $value, string $updated, string $path, bool $wide): void
+    {
+        $subject = 'f16-' . bin2hex(random_bytes(5));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        $commits = 0;
+        $trace = $this->f15TracedHost($shape, $subject, static function () use (&$commits): void {
+            $commits++;
+        });
+        $store = new RedisFullCapabilityStore($trace, self::NAMESPACE);
+        $score = $kind === 'score' || $kind === 'absent';
+        $key = $this->keyOf($score ? 'score' : 'budget', 'f16');
+        if ($kind !== 'absent') {
+            $fields = $score ? ['value', $value, 'updatedAt', $updated]
+                : ['count', $value, 'epochStart', $updated, 'epochDuration', '60'];
+            $this->admin->execute(['HSET', $key, ...$fields]);
+            $this->admin->execute(['EXPIRE', $key, 600]);
+        }
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'outside']);
+        $before = $this->keyspace();
+        $storedBefore = $this->f15StoredState();
+        $heldSnapshot = null;
+        $fallback = self::fallbackSnapshot();
+        $refused = $wide && PHP_INT_SIZE === 4;
+        $now = $score ? 1001 : 2147483647;
+        $invoke = static function () use ($store, $score, $kind, $path, $now): mixed {
+            if ($score) {
+                return $path === 'wrapper' ? $store->replaceScore('f16', 5, 60) : $store->replaceScoreAt('f16', 5, 60, $now);
+            }
+            if (str_contains($kind, 'seeded')) {
+                $seed = new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, $now);
+                return $path === 'wrapper' ? $store->incrementBudgetWithSeed('f16', 60, $seed, 1)
+                    : $store->incrementBudgetWithSeedAt('f16', 60, $seed, 1, $now);
+            }
+            return $path === 'wrapper' ? $store->incrementBudget('f16', 60, 1) : $store->incrementBudgetAt('f16', 60, 1, $now);
+        };
+        // Wrappers use the store clock; choose the same selected epoch rather than allowing wall time to reset it.
+        if ($path === 'wrapper') {
+            $store = new RedisFullCapabilityStore(
+                $trace,
+                self::NAMESPACE,
+                new FixedClock('@' . $now),
+            );
+            $invoke = $score ? static fn() => $store->replaceScore('f16', 5, 60)
+                : (str_contains($kind, 'seeded') ? static fn() => $store->incrementBudgetWithSeed('f16', 60, new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, $now), 1)
+                    : static fn() => $store->incrementBudget('f16', 60, 1));
+        }
+        $caught = null;
+        $result = null;
+        $evaluations = 0;
+        $changes = [];
+        if (! $refused) {
+            $payload = $score ? ['value' => '5', 'updatedAt' => '1001']
+                : ['count' => str_starts_with($kind, 'stale-') ? (str_contains($kind, 'seeded') ? '8' : '1') : '2',
+                    'epochStart' => str_starts_with($kind, 'stale-') ? '2147483647' : $updated, 'epochDuration' => '60'];
+            $changes[$key] = ['type' => 'hash', 'value' => $payload,
+                'expires' => ! $score && ! str_starts_with($kind, 'stale-') ? $before[$key]['expires'] : '@relative'];
+        } elseif ($path === 'caught') {
+            $changes[$this->keyOf('score', 'unrelated')] = ['type' => 'hash', 'value' => ['value' => '9', 'updatedAt' => '1001'], 'expires' => '@relative'];
+        }
+        $expectedStored = array_replace($storedBefore, $changes);
+        $first = $this->f11ExpiryDeadline($refused && $path === 'caught' ? 600 : 60);
+        $this->markMonitor();
+        try {
+            if ($path === 'held' || $path === 'caught') {
+                $result = $store->transactRequest(function () use ($invoke, $path, $refused, $store, &$caught, &$evaluations, &$heldSnapshot): mixed {
+                    $evaluations++;
+                    try {
+                        return $invoke();
+                    } catch (\Throwable $error) {
+                        if ($path !== 'caught') {
+                            throw $error;
+                        }
+                        $caught = $error;
+                        if ($refused) {
+                            $store->setAt('unrelated', 9, 600, 1001);
+                        }
+                        return null;
+                    } finally {
+                        $heldSnapshot = $this->keyspace();
+                    }
+                });
+            } else {
+                $evaluations++;
+                $result = $invoke();
+            }
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $last = $this->f11ExpiryDeadline($refused && $path === 'caught' ? 600 : 60);
+        $this->admin->execute(['ECHO', 'f16-end']);
+        $lines = $this->drainMonitor('f16-end');
+        $writes = [];
+        foreach ($lines as $line) {
+            if (preg_match('/\[\d+ lua\] "(HINCRBY|HSET|SET|DEL|EXPIRE|PEXPIRE|PEXPIREAT)" "([^"]+)"/', $line, $m) === 1) {
+                $writes[] = [$m[1], $m[2]];
+            }
+        }
+        $after = $this->keyspace();
+        $storedAfter = $this->f15StoredState();
+        $operations = self::f15MonitorOperations($lines);
+        fwrite(STDERR, "\nF-G4-16 $shape/$kind/$value/$updated/$path diagnostic: " . json_encode([
+            'int' => PHP_INT_SIZE, 'before' => $before, 'after' => $after, 'writes' => $writes,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(),
+            'storedExpected' => $expectedStored, 'storedActual' => $storedAfter, 'operations' => $operations, 'heldSnapshot' => $heldSnapshot, 'commits' => $commits, 'expiryBounds' => [$first, $last],
+            'result' => $result, 'evaluations' => $evaluations, 'acl' => $this->aclLog($subject),
+        ], JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(1, $evaluations);
+        self::assertSame($fallback, self::fallbackSnapshot());
+        self::assertSame([], $this->aclLog($subject));
+        $held = $path === 'held' || $path === 'caught';
+        if ($held) {
+            self::assertSame($before, $heldSnapshot, 'Native success/refusal and catch/continue change only held state before save.');
+        }
+        self::assertSame($held && $changes !== [] ? 1 : 0, $commits);
+        if (! $refused || $path === 'caught') {
+            self::assertTrue(self::f15StateMatches($expectedStored, $storedAfter, [$first, $last]), 'Exact native-boundary write or unrelated caught work, including metadata, inventory and expiry.');
+            foreach ($before as $unchangedKey => $snapshot) {
+                if (! isset($changes[$unchangedKey])) {
+                    self::assertSame($snapshot, $after[$unchangedKey]);
+                }
+            }
+            $deadlines = [];
+            foreach ($changes as $changedKey => $entry) {
+                $deadlines[$changedKey] = $entry['expires'] === '@relative' ? [$first, $last] : [$entry['expires'], $entry['expires']];
+            }
+            if ($held) {
+                $plan = self::f15CommitPlan($changes, []);
+            } elseif ($score) {
+                $write = ['HSET', $key, 'value', '5', 'updatedAt', '1001'];
+                $expiry = ['EXPIRE', $key, '60'];
+                $plan = $kind === 'absent' ? [$write, $expiry] : [$expiry, $write];
+            } elseif (str_starts_with($kind, 'stale-')) {
+                $plan = [['EXPIRE', $key, '60'], ['DEL', $key], ['HSET', $key, 'count', str_contains($kind, 'seeded') ? '8' : '1', 'epochStart', '2147483647', 'epochDuration', '60'], ['EXPIRE', $key, '60']];
+            } else {
+                $plan = [['HINCRBY', $key, 'count', '1']];
+            }
+            self::assertTrue(self::f15PlanMatches($plan, $operations, $deadlines, $held), 'Successful native boundary must actually execute the independent write/save plan.');
+            foreach ($operations as $operation) {
+                if ($operation[0] === 'PEXPIREAT') {
+                    self::assertSame($storedAfter[$operation[1]]['expires'], $operation[2]);
+                }
+            }
+        }
+        if ($refused) {
+            self::assertNotNull($caught);
+            self::assertSame(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caught::class);
+            $field = $score ? ($value === '2' ? 'score updatedAt' : 'score value') : 'budget epochStart';
+            self::assertSame('Malformed ' . $field . '.', $caught->getMessage());
+            if ($path === 'caught') {
+                $other = $this->keyOf('score', 'unrelated');
+                self::assertArrayHasKey($other, $after, 'A complete semantic refusal does not poison unrelated valid held work.');
+                unset($after[$other]);
+                self::assertSame([], array_values(array_filter($writes, static fn(array $write): bool => $write[1] !== $other)));
+            } else {
+                self::assertSame([], $writes, 'Refusal must execute no writes, including temporary writes.');
+            }
+            self::assertSame($before, $after, 'Full key inventory, TYPE, DUMP and PEXPIRETIME remain exact.');
+            return;
+        }
+        self::assertNull($caught);
+        if ($kind === 'absent') {
+            self::assertNull($result);
+        } elseif ($score) {
+            self::assertInstanceOf(\Maatify\RateLimiter\DTO\RateLimitStateDTO::class, $result);
+            self::assertSame((int) $value, $result->value);
+            self::assertSame((int) $updated, $result->updatedAt);
+        } else {
+            self::assertInstanceOf(\Maatify\RateLimiter\DTO\BudgetStateDTO::class, $result);
+            self::assertSame(str_starts_with($kind, 'stale-') ? (str_contains($kind, 'seeded') ? 8 : 1) : 2, $result->count);
+            self::assertSame(str_starts_with($kind, 'stale-') ? $now : (int) $updated, $result->epochStart);
+            if (! str_starts_with($kind, 'stale-')) {
+                self::assertSame($before[$key]['expires'], $after[$key]['expires']);
+            }
+        }
+        self::assertSame($before[self::CONTROL_KEY], $after[self::CONTROL_KEY]);
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function f16PrecedenceCases(): iterable
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach (['score', 'budget', 'seeded'] as $kind) {
+                foreach (['native', 'structural', 'count-or-value', 'ttl', 'simple'] as $state) {
+                    if ($kind === 'score' && $state === 'simple') {
+                        continue;
+                    }
+                    yield "$shape/$kind/$state" => [$shape, $kind, $state];
+                }
+            }
+        }
+    }
+
+    /** Native result guard precedes ACL; structural/count/Simple guards retain their earlier precedence. */
+    #[DataProvider('f16PrecedenceCases')]
+    public function testF16RefusalPrecedenceAndCrossedAcl(string $shape, string $kind, string $state): void
+    {
+        $subject = 'f16-precedence-' . bin2hex(random_bytes(4));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-hset', '-hincrby', '-expire']);
+        $store = new RedisFullCapabilityStore($this->host($shape, $subject), self::NAMESPACE);
+        $score = $kind === 'score';
+        $key = $this->keyOf($score ? 'score' : 'budget', 'f16-p');
+        $value = $state === 'structural' ? '9223372036854775808' : ($state === 'count-or-value' ? (string) PHP_INT_MAX : '1');
+        $fields = $score ? ['value', $state === 'count-or-value' ? '2147483648' : $value, 'updatedAt', '2147483648']
+            : ['count', $value, 'epochStart', '2147483648', 'epochDuration', 60];
+        $this->admin->execute(['HSET', $key, ...$fields]);
+        if ($state !== 'ttl') {
+            $this->admin->execute(['EXPIRE', $key, 600]);
+        }
+        $before = $this->keyspace();
+        $this->markMonitor();
+        $caught = null;
+        try {
+            if ($score) {
+                $store->replaceScoreAt('f16-p', 5, 60, 1001);
+            } elseif ($state === 'simple') {
+                $store->incrementSimpleBudgetAt(
+                    'f16-p',
+                    60,
+                    1,
+                    2147483647,
+                    $kind === 'seeded' ? new \Maatify\RateLimiter\DTO\BudgetStateDTO(PHP_INT_MAX, 0) : null,
+                );
+            } elseif ($kind === 'seeded') {
+                // An overflowing unused seed must not override authoritative Current's native refusal.
+                $store->incrementBudgetWithSeedAt('f16-p', 60, new \Maatify\RateLimiter\DTO\BudgetStateDTO(PHP_INT_MAX, 0), 1, 2147483647);
+            } else {
+                $store->incrementBudgetAt('f16-p', 60, 1, 2147483647);
+            }
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $this->admin->execute(['ECHO', 'f16-precedence-end']);
+        $lines = $this->drainMonitor('f16-precedence-end');
+        $writes = array_values(array_filter($lines, static fn(string $line): bool => preg_match('/\[\d+ lua\] "(HSET|HINCRBY|DEL|EXPIRE)"/', $line) === 1));
+        $native = PHP_INT_SIZE === 4 && ! in_array($state, ['structural', 'ttl'], true)
+            && ($score || $state === 'native');
+        $simple = ! $score && $state === 'simple' && PHP_INT_SIZE === 4;
+        $message = match (true) {
+            $state === 'structural', $state === 'ttl' => 'malformed ' . ($score ? 'score' : 'budget') . ' state',
+            ! $score && $state === 'count-or-value' => 'budget count overflow',
+            $simple => 'Simple fixed-window reset boundary must be representable as a PHP integer.',
+            $native => 'Malformed ' . ($score ? ($state === 'count-or-value' ? 'score value' : 'score updatedAt') : 'budget epochStart') . '.',
+            default => $score ? 'NOPERM direct state mutation: the account may not run EXPIRE (plan step 1 of 2)'
+                : 'NOPERM direct state mutation: the account may not run HINCRBY (plan step 1 of 1)',
+        };
+        fwrite(STDERR, "\nF-G4-16 precedence/$shape/$kind/$state diagnostic: " . json_encode([
+            'int' => PHP_INT_SIZE, 'before' => $before, 'after' => $this->keyspace(), 'writes' => $writes,
+            'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(), 'expected' => $message,
+        ], JSON_THROW_ON_ERROR) . "\n");
+        self::assertNotNull($caught);
+        $class = $native || $simple || $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
+        self::assertSame($class, $caught::class);
+        self::assertSame($message, $caught->getMessage());
+        self::assertSame($before, $this->keyspace());
+        self::assertSame([], $writes);
+        self::assertSame([], $this->aclLog($subject));
+    }
+
+    /** A complete native refusal may re-evaluate only after Redis proves its captured state changed. */
+    public function testF16CompleteSemanticRefusalRetainsVerifiedConflictHandling(): void
+    {
+        $key = $this->keyOf('score', 'f16-conflict');
+        $this->admin->execute(['HSET', $key, 'value', PHP_INT_SIZE === 4 ? '2147483648' : '2', 'updatedAt', 990]);
+        $this->admin->execute(['EXPIRE', $key, 600]);
+        $script = (new \ReflectionClass(RedisFullCapabilityStore::class))->getConstant('SCORE_REPLACE');
+        self::assertIsString($script);
+        $wire = new class ($this->admin, $key, $script) implements RedisCommandExecutorInterface {
+            public bool $rival = false;
+            public function __construct(private readonly RespRedisCommandExecutor $inner, private readonly string $key, private readonly string $script) {}
+            public function execute(array $command): mixed
+            {
+                $result = $this->inner->execute($command);
+                if (PHP_INT_SIZE === 4 && ! $this->rival && $command[0] === 'EVAL'
+                    && OverlayWire::isScript($command, $this->script)) {
+                    $this->rival = true;
+                    $this->inner->execute(['HSET', $this->key, 'value', 2]);
+                }
+                return $result;
+            }
+        };
+        $store = new RedisFullCapabilityStore($wire, self::NAMESPACE);
+        $evaluations = 0;
+        $previous = $store->transactRequest(function () use ($store, &$evaluations): mixed {
+            $evaluations++;
+            return $store->replaceScoreAt('f16-conflict', 5, 60, 1000);
+        });
+        self::assertSame(PHP_INT_SIZE === 4 ? 2 : 1, $evaluations);
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\RateLimitStateDTO::class, $previous);
+        self::assertSame(2, $previous->value);
+        self::assertSame(990, $previous->updatedAt);
+        self::assertSame('5', self::text($this->admin->execute(['HGET', $key, 'value'])));
+    }
+
+    /**
+     * A deterministic real Redis zero-PTTL fixture: the Host prefixes only the fixture expiry at the script's frozen
+     * Redis millisecond, then runs the unmodified claim script. No PEXPIRE/DEL permission is needed by this no-op.
+     */
+    public function testF15AnExistingZeroPttlClaimMarkerNeedsNoMutationPermission(): void
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            $this->admin->execute(['FLUSHDB']);
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $key = $this->keyOf('score', 'f15-zero');
+            $marker = $this->keyOf('reentry-claim', 'f15-zero');
+            $id = str_repeat('a', 32);
+            $this->admin->execute(['HSET', $key, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', 1060,
+                'reentryId', $id, 'reentryValidUntil', 1060, 'reentryGeneration', 1]);
+            $this->admin->execute(['EXPIRE', $key, 600]);
+            $this->admin->execute(['SET', $marker, $id]);
+            $this->admin->execute(['EXPIRE', $marker, 600]);
+            $subject = 'f15-zero-' . bin2hex(random_bytes(4));
+            $this->createUser($subject, [], ['~*']);
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-pexpire', '-del']);
+            $wire = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
+                public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+                public function execute(array $command): mixed
+                {
+                    if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
+                            . "redis.call('SET', KEYS[5], ARGV[1], 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
+                            . "if redis.call('PTTL', KEYS[5]) ~= 0 then return redis.error_reply('zero-PTTL fixture was not established') end\n"
+                            . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
+                    }
+                    return $this->inner->execute($command);
+                }
+            };
+            $store = new RedisFullCapabilityStore($wire, self::NAMESPACE);
+            $before = $this->keyspace();
+            $this->markMonitor();
+            self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds('f15-zero', null, $id, '1000000'));
+            $this->admin->execute(['ECHO', 'f15-zero-end']);
+            $lines = $this->drainMonitor('f15-zero-end');
+            $writes = array_values(array_filter($lines, static fn(string $line): bool => preg_match('/\[\d+ lua\] "(SET|PEXPIRE|PEXPIREAT|DEL|HSET|HDEL)"/', $line) === 1));
+            self::assertGreaterThanOrEqual(1, count($writes));
+            self::assertLessThanOrEqual(2, count($writes), 'Only fixture SET PXAT and an optional unsuccessful SET NX may execute.');
+            self::assertStringContainsString('"PXAT"', $writes[0]);
+            if (count($writes) === 2) {
+                self::assertStringContainsString('"NX"', $writes[1], 'An unsuccessful NX is not a stored mutation.');
+            }
+            $after = $this->keyspace();
+            unset($before[$marker], $after[$marker]);
+            self::assertSame($before, $after, 'Every key except the deliberately expiring fixture marker remains exact.');
+            $pttl = $this->admin->execute(['PTTL', $marker]);
+            self::assertTrue($pttl === 0 || $pttl === -2, 'The fixture marker is exactly at its deadline or absent; never renewed or left without expiry.');
+            self::assertSame([], $this->aclLog($subject));
         }
     }
 

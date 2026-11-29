@@ -331,6 +331,31 @@ ACL provenance and fixed TTL. There is no distinct Previous to add or preserve i
 different keys retain read-only Previous and the existing rotation contract. Overlay commit
 remains DEC-042/051, and direct expiry cleanup retains its existing bounded scope.
 
+**Direct state mutation ACL refusal (F-G4-15).** The score increment, snapshot-fenced write, replace/set,
+budget increment/seed, block set, probe lease and lifecycle mutate/claim scripts build one actual ordered plan after
+required reads, structural validation, native-result and expiry checks. On Redis 7+, the whole list is checked with
+`redis.acl_check_cmd` and that same list is executed. A refusal answers
+`NOPERM direct state mutation: the account may not run COMMAND (plan step n of m)` before any write or expiry change,
+without key/value material, retry or fallback. Only the selected branch's commands are required. HINCRBY remains
+HINCRBY; its ACL refusal is not integer overflow. SET KEEPTTL/NX, relative expiry, no-op/conflict results and
+Current/Previous semantics retain their existing order and authority. Exact replies derive from validated pre-state
+and known arguments rather than unnecessary post-write reads. Each expiry carries an independent created-key snapshot;
+DEC-043 cleanup for non-ACL expiry errors remains bounded and is not rollback for other Redis runtime errors.
+The request overlay hides direct ACL checking; DEC-042/051 still govern its final save.
+
+**Returned native fields (F-G4-16).** Score replacement checks the previous signed value, then previous updatedAt,
+against this PHP worker's exact native integer range before mutation or ACL planning. Active selected Current budget
+increments (seeded or unseeded) retain count-overflow and Simple reset-boundary precedence, then check the returned
+epochStart before HINCRBY. Clock skew does not require now >= epochStart. Stale Current fields that are not returned
+and unused seed fields acquire no new native restriction; fresh/selected seed fields retain their existing contracts.
+Tagged non-mutating Lua results become the existing PHP `RateLimiterException` messages `Malformed score value.`,
+`Malformed score updatedAt.` or `Malformed budget epochStart.` on both client shapes. These legacy texts do not mean
+that valid Redis64 data is structurally corrupt merely because a narrower worker cannot return it. No DTO widening,
+clamping, fleet-wide 32-bit limit, fallback, retry or PHP pre-read/rollback is introduced. In a held request, these
+semantic PHP refusals follow a complete read delta: an uncaught error over current state saves nothing; a proven
+conflict retains the existing bounded re-evaluation rule. Catch/continue can save unrelated valid held work, but no
+mutation from the refused operation. A malformed Host reply after a Redis write retains its separate outcome limits.
+
 **Direct correlation mutation ACL refusal (F-G4-13).** DISTINCT/WATCH mutations and the rotated distinct/WATCH
 paths validate the required state, native bounds and required TTL/bridge plan before mutation, including stale-pair DEL.
 On Redis 7+, one actual ordered command/key/argument plan is ACL-checked and then executed. A refusal answers native

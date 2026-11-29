@@ -10,6 +10,7 @@ use Maatify\RateLimiter\DTO\RateLimitResultDTO;
 use Maatify\RateLimiter\Enum\AdmissionScopeKindEnum;
 use Maatify\RateLimiter\Exception\BackendFailureException;
 use Maatify\RateLimiter\Repository\Redis\CallableRedisCommandExecutor;
+use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\RateLimiter\Service\AdmissionFenceControlInterface;
 use Maatify\RateLimiter\Tests\Support\Admission\AdmissionRaceRunner;
 use Maatify\RateLimiter\Tests\Support\Redis\OverlayWire;
@@ -43,10 +44,12 @@ final class AdmissionPublicRuntimeRedisTest extends AdmissionRedisGateTestCase
             public int $faults = 0;
             public int $scoreWrites = 0;
         };
-        $adapter = new CallableRedisCommandExecutor(function (array $command) use ($phase, $probe): mixed {
+        $scoreScript = (new \ReflectionClass(RedisFullCapabilityStore::class))->getConstant('SCORE_INCREMENT');
+        self::assertIsString($scoreScript);
+        $adapter = new CallableRedisCommandExecutor(function (array $command) use ($phase, $probe, $scoreScript): mixed {
             $script = $command[0] === 'EVAL' ? (string) ($command[1] ?? '') : '';
             $claim = str_contains($script, 'local outcomeKind = ARGV[5]');
-            $score = str_contains($script, "pcall(redis.call, 'HINCRBY', KEYS[1], 'value', ARGV[2])");
+            $score = OverlayWire::isScript($command, $scoreScript);
             $dropReply = $probe->armed && (($claim && $phase === 'after-admission') || ($score && $phase === 'after-score'));
             if ($probe->armed && $claim && $phase === 'before-admission') {
                 $probe->armed = false;

@@ -62,7 +62,8 @@ use DateTimeZone;
  * time (#153 phase 2, DEC-016 rule 1): the caller-time methods receive it, and
  * the existing methods without a time parameter use the store's own clock,
  * never Redis `TIME`. Physical key lifetimes stay relative on the Redis clock;
- * Redis judges every expiry and a rejected one leaves no state behind;
+ * Redis judges relative expiry; DEC-043 cleanup is limited to keys created
+ * by that call, while the scoped actual-plan preflights refuse ACL before mutation;
  * current-first/previous-read-only rotation semantics, and fail explicitly on
  * structurally malformed generated lifecycle state. The Host executor owns
  * operational failure classification; this adapter does not reinterpret
@@ -231,6 +232,47 @@ end
 LUA;
 
     /**
+     * F15: one actual ordered plan for direct score/budget/block/lease/lifecycle mutations.
+     * Redis 7+ checks every command/key/argument before executing that same list. The overlay
+     * hides acl_check_cmd; DEC-042 remains its final-save authority. Each expiry keeps its own
+     * created-key snapshot and DEC-043 cleanup; this is not rollback for other runtime errors.
+     */
+    private const DIRECT_STATE_MUTATION_PLAN = <<<'LUA'
+local directOps = {}
+local function planDirect(command, ...)
+  local op = {command, ...}
+  directOps[#directOps + 1] = op
+  return op
+end
+local function planDirectExpiry(createdKeys, command, ...)
+  local op = planDirect(command, ...)
+  op.created = {}
+  for _, key in ipairs(createdKeys) do op.created[#op.created + 1] = key end
+end
+local function executeDirectPlan()
+  if redis.acl_check_cmd then
+    for index, op in ipairs(directOps) do
+      if not redis.acl_check_cmd(unpack(op)) then
+        return redis.error_reply('NOPERM direct state mutation: the account may not run ' .. op[1] .. ' (plan step ' .. index .. ' of ' .. #directOps .. ')')
+      end
+    end
+  end
+  for _, op in ipairs(directOps) do
+    if op.created then
+      if not expiryApplied(op.created, unpack(op)) then return redis.error_reply(expiryError) end
+    elseif op.overflow then
+      local ok = pcall(redis.call, unpack(op))
+      if not ok then return redis.error_reply(op.overflow) end
+    else
+      local reply = redis.call(unpack(op))
+      if op.nx and not reply then return nil, false end
+    end
+  end
+  return nil, true
+end
+LUA;
+
+    /**
      * ARGV: TTL, amount, the caller PHP's `PHP_INT_MAX`, its `PHP_INT_MIN` (both canonical signed decimals), caller time.
      *
      * #227: the stored score is a 64-bit decimal in Redis but the caller reads it as a native PHP `int`, which on a
@@ -238,7 +280,7 @@ LUA;
      * sum (no Lua number: it is exact only to 2^53) before anything is written, so a score that the caller could not
      * read back is never stored. A stored value already outside the caller's range is rejected the same way.
      */
-    private const SCORE_INCREMENT = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const SCORE_INCREMENT = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local function splitSigned(value)
   if string.sub(value, 1, 1) == '-' then return true, string.sub(value, 2) end
   return false, value
@@ -283,8 +325,10 @@ if exists == 0 then
   if not validPhpInteger(ARGV[2]) then return redis.error_reply('malformed score state') end
   if not withinCallerRange(ARGV[2]) then return redis.error_reply('score integer overflow') end
   if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('score TTL exceeds Redis backend expiry representability') end
-  redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
+  planDirect('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+  local refused = executeDirectPlan()
+  if refused then return refused end
   return {ARGV[2], now}
 end
 if redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed score state') end
@@ -296,11 +340,13 @@ end
 if not validPhpInteger(value) or not validNonNegativeInteger(updated) then return redis.error_reply('malformed score state') end
 -- #227: judged before any write, on the exact sum, against the caller's native range.
 if not withinCallerRange(value) or not withinCallerRange(signedSum(value, ARGV[2])) then return redis.error_reply('score integer overflow') end
-local ok, result = pcall(redis.call, 'HINCRBY', KEYS[1], 'value', ARGV[2])
-if not ok then return redis.error_reply('score integer overflow') end
-redis.call('HSET', KEYS[1], 'updatedAt', now)
--- #185 F-185-12: the stored decimal string, not `result` (a Lua number, exact only up to 2^53).
-return {redis.call('HGET', KEYS[1], 'value'), now}
+local increment = planDirect('HINCRBY', KEYS[1], 'value', ARGV[2])
+increment.overflow = 'score integer overflow'
+planDirect('HSET', KEYS[1], 'updatedAt', now)
+-- Exact prevalidated sum, never the HINCRBY Lua-number reply (exact only up to 2^53).
+local refused = executeDirectPlan()
+if refused then return refused end
+return {signedSum(value, ARGV[2]), now}
 LUA;
 
     /**
@@ -309,7 +355,7 @@ LUA;
      * malformed state is an error, never a miss. A miss returns {} and writes nothing; an applied write returns the stored
      * value as a decimal string and the caller time. The TTL applies only when the score is created.
      */
-    private const SCORE_SET_IF_SNAPSHOT = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const SCORE_SET_IF_SNAPSHOT = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validPhpInteger(value)
   if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
   local negative = string.sub(value, 1, 1) == '-'
@@ -326,8 +372,10 @@ local exists = redis.call('EXISTS', KEYS[1])
 if exists == 0 then
   if ARGV[2] ~= '' then return {} end
   if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('score TTL exceeds Redis backend expiry representability') end
-  redis.call('HSET', KEYS[1], 'value', ARGV[4], 'updatedAt', now)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
+  planDirect('HSET', KEYS[1], 'value', ARGV[4], 'updatedAt', now)
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+  local refused = executeDirectPlan()
+  if refused then return refused end
   return {ARGV[4], now}
 end
 if redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed score state') end
@@ -336,16 +384,20 @@ local updated = redis.call('HGET', KEYS[1], 'updatedAt')
 if not value or not updated then return redis.error_reply('malformed score state') end
 if not validPhpInteger(value) or not validNonNegativeInteger(updated) then return redis.error_reply('malformed score state') end
 if ARGV[2] == '' or value ~= ARGV[2] or updated ~= ARGV[3] then return {} end
-redis.call('HSET', KEYS[1], 'value', ARGV[4], 'updatedAt', now)
-return {redis.call('HGET', KEYS[1], 'value'), now}
+planDirect('HSET', KEYS[1], 'value', ARGV[4], 'updatedAt', now)
+local refused = executeDirectPlan()
+if refused then return refused end
+return {ARGV[4], now}
 LUA;
 
     /**
-     * #185 F-185-17 (DEC-031): write a score and return the one it replaced, atomically. ARGV: TTL, value, caller time.
+     * #185 F-185-17 (DEC-031): write a score and return the one it replaced, atomically. ARGV: TTL, value, native maximum/minimum, caller time.
      * The existing score is validated as SCORE_GET validates it (malformed state is an error and is not overwritten);
-     * the TTL is set on every write, as SCORE_SET sets it. Returns {previous value, previous updatedAt} or {}.
+     * the TTL is set on every write, as SCORE_SET sets it. Previous fields must fit this caller's native integers
+     * before mutation. Tagged read-only refusals preserve the legacy PHP exception messages without classifying
+     * valid wider Redis64 state as structural corruption. Returns {previous value, previous updatedAt} or {}.
      */
-    private const SCORE_REPLACE = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const SCORE_REPLACE = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validPhpInteger(value)
   if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
   local negative = string.sub(value, 1, 1) == '-'
@@ -364,13 +416,21 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
   if redis.call('TTL', KEYS[1]) < 0 then return redis.error_reply('malformed score state') end
   local value = redis.call('HGET', KEYS[1], 'value'); local updated = redis.call('HGET', KEYS[1], 'updatedAt')
   if not value or not updated or not validPhpInteger(value) or not validNonNegativeInteger(updated) then return redis.error_reply('malformed score state') end
+  -- F-G4-16: only the fields returned to this caller must fit its native DTO.
+  local negative = string.sub(value, 1, 1) == '-'
+  local magnitude = negative and string.sub(value, 2) or value
+  local limit = negative and string.sub(ARGV[4], 2) or ARGV[3]
+  if compareDecimalStrings(magnitude, limit) > 0 then return {'native-score-value-out-of-range'} end
+  if compareDecimalStrings(updated, ARGV[3]) > 0 then return {'native-score-updated-at-out-of-range'} end
   previous = {value, updated}
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[1])
+  planDirect('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
 else
-  redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
+  planDirect('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
 end
+local refused = executeDirectPlan()
+if refused then return refused end
 return previous
 LUA;
 
@@ -422,19 +482,21 @@ if not validPhpInteger(value) or not validNonNegativeInteger(updated) then retur
 return {value, updated}
 LUA;
 
-    private const SCORE_SET = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const SCORE_SET = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 if not ttlBackendRepresentable(ARGV[1]) then return redis.error_reply('score TTL exceeds Redis backend expiry representability') end
 if redis.call('EXISTS', KEYS[1]) == 1 then
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[1])
+  planDirect('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
 else
-  redis.call('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
+  planDirect('HSET', KEYS[1], 'value', ARGV[2], 'updatedAt', now)
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
 end
+local refused = executeDirectPlan()
+if refused then return refused end
 return now
 LUA;
 
-    private const LIFECYCLE_MUTATE = self::LUA_EXPIRY_JUDGE . "\n" . <<<'LUA'
+    private const LIFECYCLE_MUTATE = self::LUA_EXPIRY_JUDGE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 -- #153 phase 2: the caller's time in milliseconds is the last ARGV, a
 -- canonical non-negative Lua-exact integer (DEC-016 rule 1, DEC-017).
 local nowMsStr = ARGV[#ARGV]
@@ -554,14 +616,16 @@ local function createCurrent(overwrite)
   local expiry = (sumMs - remainderMs) / 1000 + (remainderMs > 0 and 1 or 0)
   if not resultFitsNative(nowSeconds, expiry, '1') then return redis.error_reply('generation-bound result exceeds the caller native integer range') end
   if overwrite then
-    if not expiryApplied({}, 'EXPIRE', current, rawTtl) then return redis.error_reply(expiryError) end
-    redis.call('HDEL', current, 'reentryId', 'reentryValidUntil', 'reentryGeneration')
-    if KEYS[3] ~= '' then redis.call('DEL', KEYS[3]) end
-    redis.call('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', 1, 'expiresAt', expiry)
+    planDirectExpiry({}, 'EXPIRE', current, rawTtl)
+    planDirect('HDEL', current, 'reentryId', 'reentryValidUntil', 'reentryGeneration')
+    if KEYS[3] ~= '' then planDirect('DEL', KEYS[3]) end
+    planDirect('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', 1, 'expiresAt', expiry)
   else
-    redis.call('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', 1, 'expiresAt', expiry)
-    if not expiryApplied({current}, 'EXPIRE', current, rawTtl) then return redis.error_reply(expiryError) end
+    planDirect('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', 1, 'expiresAt', expiry)
+    planDirectExpiry({current}, 'EXPIRE', current, rawTtl)
   end
+  local refused = executeDirectPlan()
+  if refused then return refused end
   return {1, ARGV[7], nowSeconds, expiry, 1}
 end
 -- Source selection matches LIFECYCLE_READ: Previous is consulted only when Current is physically absent, and a source is
@@ -625,14 +689,16 @@ if not resultFitsNative(nowSeconds, expiry, generation) then return redis.error_
 -- The physical life stays relative: the logical remainder, never capped (LT-P2-02).
 local remaining = subtractDecimalStrings(expiryMsStr, nowMsStr)
 if redis.call('EXISTS', current) == 1 then
-  if not expiryApplied({}, 'PEXPIRE', current, remaining) then return redis.error_reply(expiryError) end
-  redis.call('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', generation, 'expiresAt', expiry)
+  planDirectExpiry({}, 'PEXPIRE', current, remaining)
+  planDirect('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', generation, 'expiresAt', expiry)
 else
-  redis.call('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', generation, 'expiresAt', expiry)
-  if not expiryApplied({current}, 'PEXPIRE', current, remaining) then return redis.error_reply(expiryError) end
+  planDirect('HSET', current, 'value', ARGV[7], 'updatedAt', nowSeconds, 'generation', generation, 'expiresAt', expiry)
+  planDirectExpiry({current}, 'PEXPIRE', current, remaining)
 end
-redis.call('HDEL', current, 'reentryId', 'reentryValidUntil', 'reentryGeneration')
-if KEYS[3] ~= '' then redis.call('DEL', KEYS[3]) end
+planDirect('HDEL', current, 'reentryId', 'reentryValidUntil', 'reentryGeneration')
+if KEYS[3] ~= '' then planDirect('DEL', KEYS[3]) end
+local refused = executeDirectPlan()
+if refused then return refused end
 return {1, ARGV[7], nowSeconds, expiry, generation}
 LUA;
 
@@ -740,7 +806,7 @@ end
 return {source == KEYS[1] and 1 or 2, value, updated, expiry, generation, evidenceId, evidenceUntil}
 LUA;
 
-    private const LIFECYCLE_CLAIM = self::LUA_EXPIRY_JUDGE . "\n" . <<<'LUA'
+    private const LIFECYCLE_CLAIM = self::LUA_EXPIRY_JUDGE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 -- #153 phase 2: the caller's time in milliseconds is the last ARGV, a
 -- canonical non-negative Lua-exact integer (DEC-016 rule 1, DEC-017).
 local nowMsStr = ARGV[#ARGV]
@@ -847,10 +913,16 @@ if source ~= '' then
       if marker == id then return 0 end
       return redis.error_reply('inconsistent lifecycle claim marker')
     end
+    -- A still-present zero-PTTL marker makes SET NX fail; its branch needs no write or expiry permission.
+    if marker and markerPttl == 0 then return 0 end
     -- The marker lives for the evidence's logical remainder, relative and uncapped (LT-P2-02).
     local markerRemaining = subtractDecimalStrings(validUntil .. '000', nowMsStr)
     if markerRemaining == '0' then return 0 end
-    local created = redis.call('SET', KEYS[5], id, 'NX')
+    local markerWrite = planDirect('SET', KEYS[5], id, 'NX')
+    markerWrite.nx = true
+    planDirectExpiry({KEYS[5]}, 'PEXPIRE', KEYS[5], markerRemaining)
+    local refused, created = executeDirectPlan()
+    if refused then return refused end
     if not created then
       local existingPttl = redis.call('PTTL', KEYS[5])
       if existingPttl == -1 then return redis.error_reply('malformed lifecycle claim marker') end
@@ -861,15 +933,14 @@ if source ~= '' then
       end
       return 0
     end
-    -- Redis judges the expiry (LT-P2-12); a rejected one removes the marker this call created.
-    if not expiryApplied({KEYS[5]}, 'PEXPIRE', KEYS[5], markerRemaining) then return redis.error_reply(expiryError) end
+    -- A non-ACL expiry refusal retains the original created-marker cleanup.
     return 1
   end
 end
 return 0
 LUA;
 
-    private const BLOCK_SET = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const BLOCK_SET = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 if not ttlBackendRepresentable(ARGV[2]) then return redis.error_reply('block duration exceeds Redis backend expiry representability') end
 local expires = addDecimalStrings(nowStr, ARGV[2])
 if redis.call('EXISTS', KEYS[1]) == 1 then
@@ -886,12 +957,14 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
     local stored, requested = tonumber(currentLevel), tonumber(ARGV[1])
     if stored > requested or (stored == requested and compareDecimalStrings(currentExpires, expires) >= 0) then return currentExpires end
   end
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[2]) then return redis.error_reply(expiryError) end
-  redis.call('HSET', KEYS[1], 'level', ARGV[1], 'expiresAt', expires)
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[2])
+  planDirect('HSET', KEYS[1], 'level', ARGV[1], 'expiresAt', expires)
 else
-  redis.call('HSET', KEYS[1], 'level', ARGV[1], 'expiresAt', expires)
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2]) then return redis.error_reply(expiryError) end
+  planDirect('HSET', KEYS[1], 'level', ARGV[1], 'expiresAt', expires)
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2])
 end
+local refused = executeDirectPlan()
+if refused then return refused end
 return expires
 LUA;
 
@@ -936,7 +1009,7 @@ if compareDecimalStrings(expires, ARGV[1]) <= 0 then return {} end
 return {level, expires}
 LUA;
 
-    private const BUDGET_INCREMENT = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const BUDGET_INCREMENT = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local exactIntegerMax = 9007199254740991
 -- DEC-014: only Simple supplies the reset boundary limit before caller time.
 local resetBoundaryMax = #ARGV == 5 and ARGV[4] or nil
@@ -978,20 +1051,25 @@ if exists == 1 and compareDecimalStrings(nowStr, storedEnd) < 0 then
   if compareDecimalStrings(count, ARGV[3]) > 0 or compareDecimalStrings(addDecimalStrings(count, ARGV[2]), ARGV[3]) > 0 then return redis.error_reply('budget count overflow') end
   -- DEC-014: the Simple result uses the selected epoch start and the policy duration.
   if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(start, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
-  local ok = pcall(redis.call, 'HINCRBY', KEYS[1], 'count', ARGV[2])
-  if not ok then return redis.error_reply('budget count overflow') end
-  return {redis.call('HGET', KEYS[1], 'count'), start}
+  if compareDecimalStrings(start, ARGV[3]) > 0 then return {'native-budget-epoch-start-out-of-range'} end
+  local increment = planDirect('HINCRBY', KEYS[1], 'count', ARGV[2])
+  increment.overflow = 'budget count overflow'
+  local refused = executeDirectPlan()
+  if refused then return refused end
+  return {addDecimalStrings(count, ARGV[2]), start}
 end
 if not requestedDuration or requestedDuration <= 0 or requestedDuration ~= math.floor(requestedDuration) then return redis.error_reply('malformed budget state') end
 if requestedDuration > exactIntegerMax - now then return redis.error_reply('budget expiry exceeds Redis Lua exact integer range') end
 if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(nowStr, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
 if exists == 1 then
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('DEL', KEYS[1])
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[1])
+  planDirect('DEL', KEYS[1])
 end
-redis.call('HSET', KEYS[1], 'count', ARGV[2], 'epochStart', now, 'epochDuration', ARGV[1])
-if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-return {redis.call('HGET', KEYS[1], 'count'), now}
+planDirect('HSET', KEYS[1], 'count', ARGV[2], 'epochStart', now, 'epochDuration', ARGV[1])
+planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+local refused = executeDirectPlan()
+if refused then return refused end
+return {ARGV[2], now}
 LUA;
 
     /** The budget read's validation, shared by BUDGET_GET and BUDGET_PEEK; it ends with the epoch end in `storedEnd`. */
@@ -1040,7 +1118,7 @@ if compareDecimalStrings(nowStr, storedEnd) >= 0 then return {} end
 return {redis.call('HGET', KEYS[1], 'count'), start}
 LUA;
 
-    private const BUDGET_SEED = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const BUDGET_SEED = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local exactIntegerMax = 9007199254740991
 local resetBoundaryMax = #ARGV == 9 and ARGV[8] or nil
 -- DEC-017: `epochStart` is a canonical non-negative PHP-int Unix timestamp. It
@@ -1078,9 +1156,12 @@ if exists == 1 and compareDecimalStrings(nowStr, storedEnd) < 0 then
   if compareDecimalStrings(count, ARGV[7]) > 0 or compareDecimalStrings(addDecimalStrings(count, ARGV[4]), ARGV[7]) > 0 then return redis.error_reply('budget count overflow') end
   -- Current wins even if the caller observed a viable Previous before this script.
   if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(start, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
-  local ok = pcall(redis.call, 'HINCRBY', KEYS[1], 'count', ARGV[4])
-  if not ok then return redis.error_reply('budget count overflow') end
-  return {redis.call('HGET', KEYS[1], 'count'), start}
+  if compareDecimalStrings(start, ARGV[7]) > 0 then return {'native-budget-epoch-start-out-of-range'} end
+  local increment = planDirect('HINCRBY', KEYS[1], 'count', ARGV[4])
+  increment.overflow = 'budget count overflow'
+  local refused = executeDirectPlan()
+  if refused then return refused end
+  return {addDecimalStrings(count, ARGV[4]), start}
 end
 -- The seed is consulted only once no active Current epoch is authoritative;
 -- only then does its epoch start have to be a valid semantic timestamp.
@@ -1094,22 +1175,26 @@ if compareDecimalStrings(nowStr, seedEnd) < 0 then
   local remaining = subtractDecimalStrings(seedEnd, nowStr)
   if not ttlBackendRepresentable(remaining) then return redis.error_reply('seed expiry exceeds Redis backend expiry representability') end
   if exists == 1 then
-    if not expiryApplied({}, 'EXPIRE', KEYS[1], remaining) then return redis.error_reply(expiryError) end
-    redis.call('DEL', KEYS[1])
+    planDirectExpiry({}, 'EXPIRE', KEYS[1], remaining)
+    planDirect('DEL', KEYS[1])
   end
-  redis.call('HSET', KEYS[1], 'count', ARGV[5], 'epochStart', ARGV[2], 'epochDuration', ARGV[1])
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], remaining) then return redis.error_reply(expiryError) end
-  return {redis.call('HGET', KEYS[1], 'count'), ARGV[2]}
+  planDirect('HSET', KEYS[1], 'count', ARGV[5], 'epochStart', ARGV[2], 'epochDuration', ARGV[1])
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], remaining)
+  local refused = executeDirectPlan()
+  if refused then return refused end
+  return {ARGV[5], ARGV[2]}
 end
 if epochDuration > exactIntegerMax - now then return redis.error_reply('budget expiry exceeds Redis Lua exact integer range') end
 if resetBoundaryMax and compareDecimalStrings(addDecimalStrings(nowStr, ARGV[1]), resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
 if exists == 1 then
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-  redis.call('DEL', KEYS[1])
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[1])
+  planDirect('DEL', KEYS[1])
 end
-redis.call('HSET', KEYS[1], 'count', ARGV[4], 'epochStart', now, 'epochDuration', ARGV[1])
-if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1]) then return redis.error_reply(expiryError) end
-return {redis.call('HGET', KEYS[1], 'count'), now}
+planDirect('HSET', KEYS[1], 'count', ARGV[4], 'epochStart', now, 'epochDuration', ARGV[1])
+planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[1])
+local refused = executeDirectPlan()
+if refused then return refused end
+return {ARGV[4], now}
 LUA;
 
     /**
@@ -1701,7 +1786,7 @@ if refused then return refused end
 return {#members, known or added and 1 or 0, added and 1 or 0, prevExpiry, unpack(members)}
 LUA;
 
-    private const LEASE = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
+    private const LEASE = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
 local function validBackendExpiry(value)
   return type(value) == 'string' and string.match(value, '^[1-9]%d*$') ~= nil and string.len(value) <= 19 and (string.len(value) < 19 or value <= '9223372036854775807')
 end
@@ -1713,12 +1798,14 @@ if current then
 end
 if not ttlBackendRepresentable(ARGV[2]) then return redis.error_reply('probe lease duration exceeds Redis backend expiry representability') end
 if current then
-  if not expiryApplied({}, 'EXPIRE', KEYS[1], ARGV[2]) then return redis.error_reply(expiryError) end
-  redis.call('SET', KEYS[1], addDecimalStrings(ARGV[1], ARGV[2]), 'KEEPTTL')
+  planDirectExpiry({}, 'EXPIRE', KEYS[1], ARGV[2])
+  planDirect('SET', KEYS[1], addDecimalStrings(ARGV[1], ARGV[2]), 'KEEPTTL')
 else
-  redis.call('SET', KEYS[1], addDecimalStrings(ARGV[1], ARGV[2]))
-  if not expiryApplied({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2]) then return redis.error_reply(expiryError) end
+  planDirect('SET', KEYS[1], addDecimalStrings(ARGV[1], ARGV[2]))
+  planDirectExpiry({KEYS[1]}, 'EXPIRE', KEYS[1], ARGV[2])
 end
+local refused = executeDirectPlan()
+if refused then return refused end
 return 1
 LUA;
 
@@ -2228,7 +2315,13 @@ LUA;
     public function replaceScoreAt(string $key, int $value, int $ttlSeconds, int $now): ?RateLimitStateDTO
     {
         $this->positive($ttlSeconds, 'Score TTL');
-        $result = $this->eval(self::SCORE_REPLACE, [$this->key('score', $key)], [$ttlSeconds, $value, $this->callerTime($now)]);
+        $result = $this->eval(self::SCORE_REPLACE, [$this->key('score', $key)], [$ttlSeconds, $value, (string) PHP_INT_MAX, (string) PHP_INT_MIN, $this->callerTime($now)]);
+        if ($result === ['native-score-value-out-of-range']) {
+            throw new RateLimiterException('Malformed score value.');
+        }
+        if ($result === ['native-score-updated-at-out-of-range']) {
+            throw new RateLimiterException('Malformed score updatedAt.');
+        }
         if ($result === []) {
             return null;
         }
@@ -2363,7 +2456,8 @@ LUA;
 
     /**
      * DEC-014: Simple's result exposes resetAt, so check the selected epoch before any write.
-     * Generic budget operations expose epochStart and count and keep their existing range.
+     * Generic budget operations expose epochStart and count and preflight both selected native result fields.
+     * The Simple reset-boundary guard retains precedence; unreturned stale Current fields are not narrowed.
      *
      * @internal Used only by the package's fixed-window limiter.
      */
@@ -2393,6 +2487,10 @@ LUA;
         // A classified package refusal, independent of the Host's Redis error-reply mapping.
         if ($result === ['reset-boundary-out-of-range']) {
             throw new RateLimiterException('Simple fixed-window reset boundary must be representable as a PHP integer.');
+        }
+
+        if ($result === ['native-budget-epoch-start-out-of-range']) {
+            throw new RateLimiterException('Malformed budget epochStart.');
         }
 
         $tuple = $this->tuple($result, 2, $label);
