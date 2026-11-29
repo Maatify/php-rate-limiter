@@ -2636,14 +2636,20 @@ final class RequestSaveAclRedisTest extends TestCase
         $evaluations = 0;
         $invoke = function () use ($store, $api, $state, $expected, $id, &$evaluations): mixed {
             $evaluations++;
+            if ($api === 'set') {
+                $store->setAt('f15', 5, 60, 1000);
+                return null;
+            }
+            if ($api === 'block') {
+                $store->blockAt('f15', 2, 60, 1000);
+                return null;
+            }
             return match ($api) {
                 'increment' => $store->incrementAt('f15', 60, 3, 1000),
                 'fenced' => $store->incrementIfSnapshotAt('f15', 60, $state === 'fresh' ? null : ($state === 'noop' ? 99 : 2), $state === 'fresh' ? null : 990, 5, 1000),
                 'replace' => $store->replaceScoreAt('f15', 5, 60, 1000),
-                'set' => $store->setAt('f15', 5, 60, 1000),
                 'budget' => $store->incrementBudgetAt('f15', 60, 3, 1000),
                 'seed' => $store->incrementBudgetWithSeedAt('f15', 60, new \Maatify\RateLimiter\DTO\BudgetStateDTO(7, 980), 3, 1000),
-                'block' => $store->blockAt('f15', 2, 60, 1000),
                 'lease' => $store->acquireProbeLease('f15', 1000, 60),
                 'mutate' => $store->mutateGenerationBoundScoreAtMilliseconds('f15', 'f15-previous', $expected, 60, 5, '1000000'),
                 'claim' => $store->claimPostPunishmentReentryAtMilliseconds('f15', null, $id, '1000000'),
@@ -3064,10 +3070,11 @@ final class RequestSaveAclRedisTest extends TestCase
                 public function execute(array $command): mixed
                 {
                     if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
-                        $command[1] = "local clock = redis.call('TIME')\n"
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
                             . "redis.call('SET', KEYS[5], ARGV[1], 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
                             . "if redis.call('PTTL', KEYS[5]) ~= 0 then return redis.error_reply('zero-PTTL fixture was not established') end\n"
                             . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
                     }
                     return $this->inner->execute($command);
                 }
