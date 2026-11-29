@@ -2756,9 +2756,10 @@ final class RequestSaveAclRedisTest extends TestCase
         $deadlines = ['current' => $bounds, 'claim' => ['900000', '900000']];
         self::assertTrue(self::f15PlanMatches($commit, $actualCommit, $deadlines, true));
         // Independent keys may be visited in either order; fields of a COMMIT HSET are a map.
-        $reordered = [...array_slice($actualCommit, 4), ...array_slice($actualCommit, 1, 3), $actualCommit[0]];
-        $reordered[4] = ['HSET', 'current', ...array_merge(...array_reverse(array_chunk(array_slice($actualCommit[2], 2), 2)))];
-        self::assertTrue(self::f15PlanMatches($commit, array_values($reordered), $deadlines, true));
+        $reordered = [...array_slice($actualCommit, 4), $actualCommit[1],
+            ['HSET', 'current', ...array_merge(...array_reverse(array_chunk(array_slice($actualCommit[2], 2), 2)))],
+            $actualCommit[3], $actualCommit[0]];
+        self::assertTrue(self::f15PlanMatches($commit, $reordered, $deadlines, true));
         foreach (['missing-commit-write', 'commit-extra-key', 'commit-wrong-payload', 'commit-wrong-expiry', 'commit-wrong-cleanup', 'duplicate-field', 'missing-field-value'] as $kind) {
             $wrong = $actualCommit;
             switch ($kind) {
@@ -2777,7 +2778,11 @@ final class RequestSaveAclRedisTest extends TestCase
                 case 'missing-field-value': array_pop($wrong[2]);
                     break;
             }
-            $controls[$kind] = ! self::f15PlanMatches($commit, array_values(array_map(array_values(...), $wrong)), $deadlines, true);
+            $sequence = [];
+            foreach ($wrong as $operation) {
+                $sequence[] = [...$operation];
+            }
+            $controls[$kind] = ! self::f15PlanMatches($commit, $sequence, $deadlines, true);
         }
         foreach ($controls as $kind => $detected) {
             self::assertTrue($detected, 'Synthetic deviation must be detected: ' . $kind);
