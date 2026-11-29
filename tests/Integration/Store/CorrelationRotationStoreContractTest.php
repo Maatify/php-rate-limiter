@@ -181,4 +181,57 @@ final class CorrelationRotationStoreContractTest extends TestCase
             self::assertNull($this->store->watchExpiresAt('current-watch'));
         }
     }
+
+    /** @return iterable<string, array{string, bool}> Stateful implementations and the existing delegating adapters. */
+    public static function f14ReferenceCases(): iterable
+    {
+        foreach (['reference', 'recording', 'full', 'separate', 'legacy'] as $kind) {
+            yield "$kind/clock" => [$kind, false];
+            if (in_array($kind, ['reference', 'recording', 'full'], true)) {
+                yield "$kind/caller" => [$kind, true];
+            }
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\Group('php32')]
+    #[\PHPUnit\Framework\Attributes\DataProvider('f14ReferenceCases')]
+    public function testF14ReferenceAliasDelegatesOnceAndRetainsItsOriginalExpiry(string $kind, bool $caller): void
+    {
+        $this->clock->setNow(new \DateTimeImmutable('@1000'));
+        $store = match ($kind) {
+            'recording' => new \Maatify\RateLimiter\Tests\Support\Admission\RecordingCorrelationStore($this->clock),
+            'full' => new \Maatify\RateLimiter\Tests\Support\FullCapability\FullCapabilityInMemoryStore($this->clock),
+            'separate' => new \Maatify\RateLimiter\Tests\Support\Correlation\SeparateSnapshotAndRotationInMemoryCorrelationStore($this->clock),
+            'legacy' => new \Maatify\RateLimiter\Tests\Support\FullCapability\LegacySignatureFullCapabilityStore(new \Maatify\RateLimiter\Tests\Support\FullCapability\FullCapabilityInMemoryStore($this->clock)),
+            default => $this->store,
+        };
+        self::assertSame(1, $store->incrementWatchFlag('same', 60));
+        if ($store instanceof \Maatify\RateLimiter\Tests\Support\Admission\RecordingCorrelationStore) {
+            $store->watchIncrements = [];
+        }
+        $invoke = static function (string $current, string $previous, int $ttl, int $now) use ($store, $caller): int {
+            if ($caller) {
+                self::assertInstanceOf(\Maatify\RateLimiter\Repository\CallerTimeCorrelationRotationStoreInterface::class, $store);
+                return $store->incrementWatchFlagAcrossRotationAt($current, $previous, $ttl, $now);
+            }
+            return $store->incrementWatchFlagAcrossRotation($current, $previous, $ttl);
+        };
+        $this->clock->setNow(new \DateTimeImmutable('@1001'));
+        $result = $invoke('same', 'same', 60, 1001);
+        fwrite(STDERR, "\nF-G4-14-reference $kind/" . ($caller ? 'caller' : 'clock') . ' diagnostic: ' . json_encode(['result' => $result, 'stored' => $store->getWatchFlag('same'), 'records' => $store instanceof \Maatify\RateLimiter\Tests\Support\Admission\RecordingCorrelationStore ? $store->watchIncrements : null], JSON_THROW_ON_ERROR) . "\n");
+        self::assertSame(2, $result);
+        self::assertSame(2, $store->getWatchFlag('same'));
+        if ($store instanceof \Maatify\RateLimiter\Tests\Support\Admission\RecordingCorrelationStore) {
+            self::assertSame(['same'], $store->watchIncrements);
+        }
+        $this->clock->setNow(new \DateTimeImmutable('@1059'));
+        self::assertSame(3, $invoke('same', 'same', 900, 1059));
+        $this->clock->setNow(new \DateTimeImmutable('@1060'));
+        self::assertSame(0, $store->getWatchFlag('same'), 'The original expiry is retained, despite a later TTL900 request.');
+        self::assertSame(1, $invoke('same', 'same', 60, 1060));
+        self::assertSame(1, $store->incrementWatchFlag('1', 60));
+        self::assertSame(2, $invoke('01', '1', 60, 1060));
+        self::assertSame(1, $store->getWatchFlag('01'));
+        self::assertSame(1, $store->getWatchFlag('1'));
+    }
 }

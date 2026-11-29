@@ -2179,6 +2179,326 @@ final class RequestSaveAclRedisTest extends TestCase
         }
     }
 
+    // ------------------------------------------------------------------ F-G4-14: identical WATCH identity
+
+    /** @return iterable<string, array{string, string, string, string, bool}> Independent one-generation fixtures. */
+    public static function f14Cases(): iterable
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            foreach (['caller', 'clock'] as $entry) {
+                foreach (['fresh', 'active', 'zero', 'stale', 'physical-expired', 'max-minus-one', 'overflow', 'corrupt', 'invalid-ttl', 'invalid-time', 'distinct-numeric'] as $state) {
+                    yield "$shape/$entry/$state/allowed" => [$shape, $entry, $state, 'allowed', false];
+                }
+            }
+            foreach ([['fresh', 'SET:data'], ['fresh', 'EXPIRE:data'], ['fresh', 'HSET:meta'], ['fresh', 'EXPIRE:meta'],
+                ['stale', 'DEL:data'], ['stale', 'DEL:meta'], ['active', 'INCR:data'], ['active', 'GET:data'],
+                ['active', 'HGET:meta'], ['fresh', 'read-exists'], ['fresh', 'unused-get'], ['active', 'unused-expiry']] as [$state, $denied]) {
+                yield "$shape/caller/$state/$denied" => [$shape, 'caller', $state, $denied, false];
+            }
+            yield "$shape/caller/active/allowed/overlay" => [$shape, 'caller', 'active', 'allowed', true];
+            foreach (['allowed', 'overlay-hset', 'overlay-pexpireat'] as $denied) {
+                yield "$shape/caller/fresh/$denied/overlay" => [$shape, 'caller', 'fresh', $denied, true];
+            }
+        }
+    }
+
+    /** @return list<string> One fixture-owned logical WATCH write sequence, after required validation/reads. */
+    private static function f14ExpectedLogicalOperations(string $state): array
+    {
+        return match ($state) {
+            'active', 'zero', 'max-minus-one', 'distinct-numeric' => ['INCR:data'],
+            'fresh', 'physical-expired' => ['SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'],
+            'stale' => ['DEL:data', 'SET:data', 'EXPIRE:data', 'HSET:meta', 'EXPIRE:meta'],
+            'overflow', 'corrupt', 'invalid-ttl', 'invalid-time' => [],
+            default => throw new \LogicException('Unknown F14 fixture state.'),
+        };
+    }
+
+    /**
+     * Compare one public alias mutation with ordinary WATCH on the exact restored pre-state.
+     * The expected count/operation order is fixture-owned; the ordinary probe additionally checks
+     * native provenance, wire type, Host clock reads and command count, including held saves.
+     */
+    #[DataProvider('f14Cases')]
+    public function testF14IdenticalWatchKeysAreOneOrdinaryGeneration(string $shape, string $entry, string $state, string $denied, bool $overlay): void
+    {
+        $current = $state === 'distinct-numeric' ? '01' : 'f14-same';
+        $previous = $state === 'distinct-numeric' ? '1' : $current;
+        $data = $this->keyOf('watch', $current);
+        $meta = $this->keyOf('watch-meta', $current);
+        $adminStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $this->admin->execute(['SET', self::CONTROL_KEY, 'f14-outside']);
+        $seeded = ! in_array($state, ['fresh', 'invalid-ttl', 'invalid-time'], true);
+        if ($seeded) {
+            $adminStore->incrementWatchFlagAt($current, 60, $state === 'stale' ? 939 : 1000);
+        }
+        if ($state === 'distinct-numeric') {
+            $adminStore->incrementWatchFlagAt($previous, 60, 1000);
+        }
+        $old = $state === 'zero' ? 0 : ($state === 'max-minus-one' ? PHP_INT_MAX - 1 : ($state === 'overflow' ? PHP_INT_MAX : 1));
+        if (in_array($state, ['zero', 'max-minus-one', 'overflow'], true)) {
+            $this->admin->execute(['SET', $data, (string) $old, 'KEEPTTL']);
+        }
+        if ($state === 'corrupt') {
+            $this->admin->execute(['HSET', $meta, 'expiresAt', 'not-a-time']);
+        }
+        if ($state === 'physical-expired') {
+            $this->admin->execute(['PEXPIREAT', $data, '1']);
+            $this->admin->execute(['PEXPIREAT', $meta, '1']);
+        }
+        $before = $this->keyspace();
+        $subject = 'f14-' . $shape;
+        $this->createUser($subject);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all']);
+        $selectorChecks = [];
+        if (str_contains($denied, ':')) {
+            [$command, $target] = explode(':', $denied);
+            $permitted = $target === 'meta' ? $data : $meta;
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . strtolower($command), '(+' . strtolower($command) . ' ~' . $permitted . ')']);
+            if ($denied === 'DEL:meta') {
+                foreach ([[$data], [$meta], [$data, $meta]] as $keys) {
+                    $selectorChecks[] = $this->admin->execute(['ACL', 'DRYRUN', $subject, 'DEL', ...$keys]);
+                }
+                self::assertSame(['OK', "This user has no permissions to access the '$meta' key", "This user has no permissions to access the '$meta' key"], $selectorChecks);
+            }
+        } elseif ($denied === 'read-exists') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-exists']);
+        } elseif ($denied === 'unused-get') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-get']);
+        } elseif ($denied === 'unused-expiry') {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-expire', '-pexpireat']);
+        } elseif (str_starts_with($denied, 'overlay-')) {
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '-' . substr($denied, 8)]);
+        }
+        $clock = new class extends FixedClock {
+            public int $reads = 0;
+            public function now(): \DateTimeImmutable
+            {
+                $this->reads++;
+                return parent::now();
+            }
+        };
+        $now = $state === 'invalid-time' ? -1 : 1001;
+        $clock->setNow(new \DateTimeImmutable('@' . $now));
+        $trace = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
+            public int $commands = 0;
+            public int $evals = 0;
+            public int $commits = 0;
+            public mixed $reply = null;
+            public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+            public function execute(array $command): mixed
+            {
+                $this->commands++;
+                if ($command[0] === 'EVAL') {
+                    $this->evals++;
+                }
+                if (OverlayWire::isScript($command, \Maatify\RateLimiter\Repository\Redis\RedisRequestOverlay::commitScript())) {
+                    $this->commits++;
+                }
+                return $this->reply = $this->inner->execute($command);
+            }
+        };
+        $store = new RedisFullCapabilityStore($trace, self::NAMESPACE, $clock);
+        $ttl = $state === 'invalid-ttl' ? 0 : 60;
+        $run = function (bool $alias) use ($store, $current, $previous, $entry, $ttl, $now, $overlay, $clock, $trace, $subject, $data): array {
+            $clock->reads = $trace->commands = $trace->evals = $trace->commits = 0;
+            $trace->reply = null;
+            $evaluations = 0;
+            $heldSnapshot = null;
+            $invoke = function () use ($store, $alias, $current, $previous, $entry, $ttl, $now, $overlay, &$heldSnapshot, &$evaluations): int {
+                $evaluations++;
+                $value = $alias
+                    ? ($entry === 'caller' ? $store->incrementWatchFlagAcrossRotationAt($current, $previous, $ttl, $now) : $store->incrementWatchFlagAcrossRotation($current, $previous, $ttl))
+                    : ($entry === 'caller' ? $store->incrementWatchFlagAt($current, $ttl, $now) : $store->incrementWatchFlag($current, $ttl));
+                if ($overlay) {
+                    $heldSnapshot = $this->keyspace();
+                }
+                return $value;
+            };
+            $first = $this->f11ExpiryDeadline(0);
+            $fallback = self::fallbackSnapshot();
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $this->markMonitor();
+            $result = null;
+            $caught = null;
+            try {
+                $result = $overlay ? $store->transactRequest($invoke) : $invoke();
+            } catch (\Throwable $error) {
+                $caught = $error;
+            }
+            $last = $this->f11ExpiryDeadline(0);
+            $this->admin->execute(['ECHO', 'f14-end']);
+            $window = $this->drainMonitor('f14-end');
+            $writes = [];
+            foreach ($window as $line) {
+                if (preg_match('/\[\d+ lua\] "([A-Za-z]+)"/', $line, $m) === 1 && in_array(strtoupper($m[1]), [...self::WRITES, 'INCR'], true)) {
+                    $writes[] = $line;
+                }
+            }
+            return ['stored' => $this->admin->execute(['GET', $data]), 'heldSnapshot' => $heldSnapshot, 'result' => $result, 'class' => $caught === null ? null : $caught::class, 'message' => $caught?->getMessage(),
+                'wireType' => get_debug_type($trace->reply), 'commands' => $trace->commands, 'evals' => $trace->evals, 'commits' => $trace->commits,
+                'clockReads' => $clock->reads, 'evaluations' => $evaluations, 'fallbackChanged' => self::fallbackSnapshot() !== $fallback,
+                'writes' => $writes, 'after' => $this->keyspace(), 'bounds' => [$first, $last], 'acl' => $this->aclLog($subject)];
+        };
+        $ordinary = $run(false);
+        // Restore exactly the external snapshot, including absolute expiries, before the alias probe.
+        $this->admin->execute(['FLUSHDB']);
+        foreach ($before as $key => $snapshot) {
+            $dump = hex2bin($snapshot['dump']);
+            self::assertNotFalse($dump);
+            $this->admin->execute(['RESTORE', $key, '0', $dump]);
+            if ($snapshot['expires'] !== '-1') {
+                $this->admin->execute(['PEXPIREAT', $key, $snapshot['expires']]);
+            }
+        }
+        self::assertSame($before, $this->keyspace());
+        $actual = $run(true);
+        $directPlanRefusal = ! $overlay && str_contains($denied, ':') && ! str_starts_with($denied, 'GET:') && ! str_starts_with($denied, 'HGET:');
+        $overlayPlanRefusal = $overlay && str_starts_with($denied, 'overlay-');
+        $planRefusal = $directPlanRefusal || $overlayPlanRefusal;
+        $nativeClass = $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class;
+        $ops = self::f14ExpectedLogicalOperations($state);
+        $step = 1;
+        $total = $overlay ? ($state === 'active' ? 3 : 6) : count($ops);
+        $command = $overlay ? ($denied === 'overlay-hset' ? 'HSET' : 'PEXPIREAT') : explode(':', $denied)[0];
+        if ($directPlanRefusal) {
+            $op = $denied === 'DEL:meta' ? 'DEL:data' : $denied;
+            self::assertContains($op, $ops, 'A denied direct operation must exist in the independent fixture plan.');
+            $position = array_search($op, $ops, true);
+            self::assertNotFalse($position);
+            $step = $position + 1;
+        }
+        $reference = 'NOPERM ' . ($overlay ? 'request commit' : 'correlation mutation') . ': the account may not run ' . $command . " (plan step $step of $total)";
+        $negative = [];
+        if ($planRefusal) {
+            $match = static fn(string $class, string $message): bool => self::f13RefusalMatches($nativeClass, $class, $message, $command, $step, $total, $overlay);
+            $negative[] = $match($nativeClass, $reference);
+            $negative[] = ! $match(\LogicException::class, $reference);
+            foreach ([str_replace('NOPERM ', 'ERR ', $reference), str_replace($command, 'UNLINK', $reference), str_replace($overlay ? 'request commit' : 'correlation mutation', 'wrong-scope', $reference),
+                str_replace('step ', 'step 0', $reference), str_replace('step ' . $step, 'step 0', $reference),
+                str_replace("of $total)", 'of ' . ($total + 1) . ')', $reference), str_replace('step ' . $step, 'step 99999999999999999999999999999999', $reference), $reference . ' key=value', $reference . "\n"] as $wrong) {
+                $negative[] = ! $match($nativeClass, $wrong);
+            }
+        }
+        $overlayPositionControls = [];
+        if ($overlayPlanRefusal) {
+            // Synthetic predicate controls: two legal positions need not equal across independent saves.
+            foreach ([1, $total] as $position) {
+                $valid = "NOPERM request commit: the account may not run $command (plan step $position of $total)";
+                $overlayPositionControls[] = self::f13RefusalMatches($nativeClass, $nativeClass, $valid, $command, 1, $total, true);
+            }
+        }
+        $expectationPhase = $ops === [] ? 'validation-rejection-no-mutation-plan'
+            : ($overlay ? 'held-logical-writes-not-commit-plan'
+                : (in_array($denied, ['GET:data', 'HGET:meta', 'read-exists'], true) ? 'hypothetical-after-required-reads' : 'direct-plan-after-required-validation-and-reads'));
+        $record = ['logicalOperationExpectation' => ['scope' => $overlay ? 'held-WATCH' : 'direct-WATCH', 'phase' => $expectationPhase, 'operations' => $ops],
+            'commitExpectation' => $overlay ? ['total' => $total, 'deniedCommand' => $overlayPlanRefusal ? $command : null, 'positionContract' => 'independent-bounded-position-not-key-order'] : null,
+            'overlayPositionControls' => $overlayPositionControls, 'expectedRefusal' => $planRefusal ? $reference : null, 'negativeControls' => $negative, 'int' => PHP_INT_SIZE, 'entry' => $entry, 'state' => $state, 'denied' => $denied, 'overlay' => $overlay,
+            'before' => $before, 'ordinary' => $ordinary, 'alias' => $actual, 'selectorChecks' => $selectorChecks];
+        fwrite(STDERR, "\nF-G4-14 $shape/$entry/$state/$denied/" . ($overlay ? 'overlay' : 'direct') . ' diagnostic: ' . json_encode($record, JSON_THROW_ON_ERROR) . "\n");
+        foreach ([$ordinary, $actual] as $r) {
+            self::assertSame(1, $r['evaluations']);
+            self::assertFalse($r['fallbackChanged']);
+            self::assertSame($entry === 'caller' ? 0 : 1, $r['clockReads']);
+            self::assertSame($overlay ? 1 : 0, $r['commits']);
+            if ($overlay) {
+                self::assertSame($before, $r['heldSnapshot'], 'The operation changes only held state before COMMIT.');
+            }
+            if ($overlay && ! $overlayPlanRefusal) {
+                self::assertCount($total, $r['writes'], 'Successful COMMIT write count equals its separate fixture expectation.');
+            }
+            if (! $overlay) {
+                self::assertSame(in_array($state, ['invalid-ttl', 'invalid-time'], true) ? 0 : 1, $r['evals']);
+            }
+        }
+        if (! $overlay && $actual['class'] === null) {
+            $expectedCommands = array_map(static fn(string $operation): string => explode(':', $operation)[0], $ops);
+            foreach ([$ordinary, $actual] as $r) {
+                $commands = [];
+                foreach ($r['writes'] as $line) {
+                    if (preg_match('/\\[\\d+ lua\\] "([A-Za-z]+)"/', $line, $m) !== 1) {
+                        self::fail('A recorded Lua write must identify its command.');
+                    }
+                    $commands[] = strtoupper($m[1]);
+                }
+                self::assertSame($expectedCommands, $commands, 'Actual commands equal the single fixture-owned logical operation sequence.');
+            }
+        }
+        if ($state === 'distinct-numeric') {
+            self::assertNull($actual['class']);
+            self::assertSame(3, $actual['result']);
+            self::assertSame('2', self::text($this->admin->execute(['GET', $data])));
+            foreach ([$this->keyOf('watch', $previous), $this->keyOf('watch-meta', $previous)] as $key) {
+                self::assertSame($before[$key], $actual['after'][$key]);
+            }
+            self::assertSame(array_keys($before), array_keys($actual['after']), 'No extra key in the distinct-key control.');
+            self::assertSame($before[$data]['expires'], $actual['after'][$data]['expires']);
+            foreach ($before as $key => $snapshot) {
+                if ($key !== $data) {
+                    self::assertSame($snapshot, $actual['after'][$key], 'Previous, metadata and outside snapshots stay exact.');
+                }
+            }
+            return;
+        }
+        self::assertCount(count($ordinary['writes']), $actual['writes'], 'One alias mutation issues the same number of actual Lua writes as ordinary WATCH.');
+        foreach (['result', 'class', 'wireType', 'commands', 'evals', 'commits'] as $field) {
+            self::assertSame($ordinary[$field], $actual[$field], $field . ' must equal one ordinary WATCH operation.');
+        }
+        if (! $overlayPlanRefusal) {
+            self::assertSame($ordinary['message'], $actual['message'], 'Direct denials and read errors retain exact ordinary provenance.');
+        }
+        if ($planRefusal) {
+            foreach ([$ordinary, $actual] as $r) {
+                self::assertTrue(self::f13RefusalMatches($nativeClass, (string) $r['class'], (string) $r['message'], $command, $step, $total, $overlay));
+                self::assertSame([], $r['acl']);
+                self::assertSame($before, $r['after']);
+                self::assertSame([], $r['writes']);
+            }
+            self::assertSame(array_fill(0, 11, true), $negative);
+            if ($overlayPlanRefusal) {
+                self::assertSame([true, true], $overlayPositionControls);
+            }
+        }
+        $error = in_array($state, ['overflow', 'corrupt', 'invalid-ttl', 'invalid-time'], true)
+            || ! in_array($denied, ['allowed', 'unused-get', 'unused-expiry'], true);
+        self::assertSame($error, $actual['class'] !== null);
+        if ($error) {
+            self::assertSame(in_array($state, ['invalid-ttl', 'invalid-time'], true) || $shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class, $actual['class']);
+            self::assertSame($before, $actual['after']);
+            self::assertSame([], $actual['writes']);
+            if ($state === 'overflow') {
+                self::assertSame('watch count overflow', $actual['message']);
+            } elseif ($state === 'corrupt') {
+                self::assertSame('malformed watch metadata', $actual['message']);
+            }
+            if ($directPlanRefusal) {
+                self::assertSame($reference, $actual['message']);
+            }
+            return;
+        }
+        $retained = $ops === ['INCR:data'];
+        $expected = $retained ? $old + 1 : 1;
+        self::assertSame($expected, $actual['result']);
+        self::assertSame((string) $expected, self::text($this->admin->execute(['GET', $data])));
+        self::assertSame((string) ($retained ? 1060 : 1061), self::text($this->admin->execute(['HGET', $meta, 'expiresAt'])));
+        $inventory = array_values(array_unique([...array_keys($before), $data, $meta]));
+        sort($inventory);
+        self::assertSame($inventory, array_keys($actual['after']));
+        foreach ([$data, $meta] as $key) {
+            if ($retained) {
+                self::assertSame($before[$key]['expires'], $actual['after'][$key]['expires']);
+            } else {
+                self::assertGreaterThanOrEqual((float) $actual['bounds'][0] + 60000, (float) $actual['after'][$key]['expires']);
+                self::assertLessThanOrEqual((float) $actual['bounds'][1] + 60000, (float) $actual['after'][$key]['expires']);
+            }
+        }
+        foreach ($before as $key => $snapshot) {
+            if ($key !== $data && $key !== $meta) {
+                self::assertSame($snapshot, $actual['after'][$key]);
+            }
+        }
+    }
+
     /** @param array<string, mixed> $case */
     #[DataProvider('cases')]
     public function testCase(string $name, array $case): void

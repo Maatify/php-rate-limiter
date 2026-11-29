@@ -61,6 +61,63 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
         $this->store = new RedisFullCapabilityStore($this->executor, $this->namespace);
     }
 
+    /** @return iterable<string, array{bool}> */
+    public static function f14OwnershipEntries(): iterable
+    {
+        yield 'caller' => [true];
+        yield 'clock' => [false];
+    }
+
+    #[DataProvider('f14OwnershipEntries')]
+    public function testF14AliasKeepsOneClockAndOneOwnedRedisCrossing(bool $caller): void
+    {
+        $clock = new class extends FixedClock {
+            public int $reads = 0;
+            public ?\Closure $probe = null;
+            public function now(): \DateTimeImmutable
+            {
+                $this->reads++;
+                ($this->probe ?? static fn(): null => null)();
+                return parent::now();
+            }
+        };
+        $clock->setNow(new \DateTimeImmutable('@1001'));
+        $trace = new class ($this->executor) implements RedisCommandExecutorInterface {
+            public int $evals = 0;
+            public ?\Closure $probe = null;
+            public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+            public function execute(array $command): mixed
+            {
+                if ($command[0] === 'EVAL') {
+                    $this->evals++;
+                    ($this->probe ?? static fn(): null => null)();
+                }
+                return $this->inner->execute($command);
+            }
+        };
+        $store = new RedisFullCapabilityStore($trace, $this->namespace, $clock);
+        $refusals = 0;
+        $probe = static function () use ($store, &$refusals): void {
+            $fiber = new \Fiber(static function () use ($store, &$refusals): void {
+                try {
+                    $store->incrementWatchFlagAcrossRotationAt('f14-owned', 'f14-owned', 60, 1001);
+                    self::fail('An independent call during a Host crossing must be refused.');
+                } catch (\Maatify\RateLimiter\Exception\OverlappingRequestException $error) {
+                    $refusals++;
+                }
+            });
+            $fiber->start();
+        };
+        $clock->probe = $trace->probe = $probe;
+        $result = $caller ? $store->incrementWatchFlagAcrossRotationAt('f14-owned', 'f14-owned', 60, 1001)
+            : $store->incrementWatchFlagAcrossRotation('f14-owned', 'f14-owned', 60);
+        self::assertSame(1, $result);
+        self::assertSame(1, $trace->evals);
+        self::assertSame($caller ? 0 : 1, $clock->reads);
+        self::assertSame($caller ? 1 : 2, $refusals);
+        self::assertSame('1', $this->raw(['GET', $this->key('watch', 'f14-owned')]));
+    }
+
     public function testScoreBudgetCorrelationAndIsolationUseRealRedis(): void
     {
         self::assertTrue($this->store->isHealthy());

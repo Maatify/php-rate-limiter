@@ -505,7 +505,11 @@ is not added to the bridge. The bridge receives a fixed TTL capped by the remain
 previous-generation TTL, and later writes do not extend it. A previous key without
 a valid TTL is corruption and fails before any partial current/bridge mutation.
 The WATCH operation increments only the current flag and returns current plus active
-previous count; the previous flag remains read-only. The package ships the optional
+previous count; a distinct previous flag remains read-only. Byte-identical logical WATCH
+keys denote one generation: the rotation call performs one ordinary WATCH increment,
+with the same caller time, validation, native result and fixed TTL (DEC-052). Equality
+is strict byte equality, so `01` and `1` remain distinct. No extra key or bridge is created.
+The package ships the optional
 official Redis full-capability store, which implements this contract behind a
 Host-supplied command executor. No PDO or other alternative backend adapter is
 included; Redis client and connection lifecycle remain Host-owned. Custom backends

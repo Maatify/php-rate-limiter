@@ -347,10 +347,13 @@ writes.
 The base correlation contract keeps its existing signatures and remains sufficient
 without a previous key secret. Its concrete implementation must establish the first
 window TTL atomically and must not refresh that TTL on later writes. During key-secret
-rotation, the selected store must implement <code>BoundedCorrelationRotationStoreInterface</code>
-and the WATCH rotation capability: the current generation is writable, the previous
-generation is read-only, and a current-secret bridge deduplicates subjects while its TTL is
-capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps
+rotation, distinct observations use <code>BoundedCorrelationRotationStoreInterface</code>.
+WATCH requires <code>CorrelationRotationStoreInterface</code> only for a distinct Previous:
+Current is writable and Previous is read-only. Byte-identical WATCH keys perform one
+ordinary increment at the same caller time, without double counting, an extra capability
+requirement in the pipeline, or refreshing an active TTL (DEC-052). DISTINCT rotation keeps
+its existing current-secret bridge and read-only Previous contract, including active aliased
+Previous sets; bridge TTL is capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps
 of 10 account members and 50 IP-scope members; spray, churn, and dilution are capped at 5,
 3, and 6. Duplicates are admitted without mutation, while new members at a cap are rejected
 without set growth. Login/OTP distributed-account checks additionally require a snapshot
