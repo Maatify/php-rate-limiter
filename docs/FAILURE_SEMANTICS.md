@@ -331,6 +331,18 @@ ACL provenance and fixed TTL. There is no distinct Previous to add or preserve i
 different keys retain read-only Previous and the existing rotation contract. Overlay commit
 remains DEC-042/051, and direct expiry cleanup retains its existing bounded scope.
 
+**Direct state mutation ACL refusal (F-G4-15).** The score increment, snapshot-fenced write, replace/set,
+budget increment/seed, block set, probe lease and lifecycle mutate/claim scripts build one actual ordered plan after
+required reads, structural validation, native-result and expiry checks. On Redis 7+, the whole list is checked with
+`redis.acl_check_cmd` and that same list is executed. A refusal answers
+`NOPERM direct state mutation: the account may not run COMMAND (plan step n of m)` before any write or expiry change,
+without key/value material, retry or fallback. Only the selected branch's commands are required. HINCRBY remains
+HINCRBY; its ACL refusal is not integer overflow. SET KEEPTTL/NX, relative expiry, no-op/conflict results and
+Current/Previous semantics retain their existing order and authority. Exact replies derive from validated pre-state
+and known arguments rather than unnecessary post-write reads. Each expiry carries an independent created-key snapshot;
+DEC-043 cleanup for non-ACL expiry errors remains bounded and is not rollback for other Redis runtime errors.
+The request overlay hides direct ACL checking; DEC-042/051 still govern its final save.
+
 **Returned native fields (F-G4-16).** Score replacement checks the previous signed value, then previous updatedAt,
 against this PHP worker's exact native integer range before mutation or ACL planning. Active selected Current budget
 increments (seeded or unseeded) retain count-overflow and Simple reset-boundary precedence, then check the returned
