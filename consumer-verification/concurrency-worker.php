@@ -39,6 +39,12 @@ if (! in_array($fault, FAULTS, true)) {
     exit(2);
 }
 
+// Every protocol write is complete and flushed, or the worker fails (the parent also fails closed on any gap).
+function emitProtocol(string $line): bool
+{
+    return fwrite(STDOUT, $line) === strlen($line) && fflush(STDOUT);
+}
+
 $raw = new RespRedisCommandExecutor($spec['host'], $spec['port']);
 $armed = false;
 $inFlightSignaled = false;
@@ -46,8 +52,9 @@ $inFlightSignaled = false;
 $gatedExecutor = new CallableRedisCommandExecutor(static function (array $command) use ($raw, &$armed, &$inFlightSignaled, $fault): mixed {
     if ($armed && ! $inFlightSignaled && $fault !== 'no_overlap') {
         $inFlightSignaled = true;
-        fwrite(STDOUT, "IN_FLIGHT\n");
-        fflush(STDOUT);
+        if (! emitProtocol("IN_FLIGHT\n")) {
+            throw new RuntimeException('Worker could not deliver IN_FLIGHT.');
+        }
         $release = fgets(STDIN);
         if ($release !== "RELEASE\n") {
             throw new RuntimeException('Worker did not receive RELEASE signal.');
@@ -68,13 +75,19 @@ try {
 }
 
 if ($fault === 'hang_before_ready') {
-    // Never announces READY; the coordinator's bounded deadline must terminate and reap it.
-    fgets(STDIN);
+    // Never announces READY and ignores stdin EOF, so only termination ends it; the coordinator's bounded
+    // deadline must terminate and reap it (or hand it back). Self-bounded so a detector can never orphan it.
+    $until = hrtime(true) + 60_000_000_000;
+    while (hrtime(true) < $until) {
+        usleep(50_000);
+    }
     exit(0);
 }
 
-fwrite(STDOUT, $fault === 'bad_protocol' ? "READY?\n" : "READY\n");
-fflush(STDOUT);
+if (! emitProtocol($fault === 'bad_protocol' ? "READY?\n" : "READY\n")) {
+    fwrite(STDERR, "Worker could not deliver READY.\n");
+    exit(4);
+}
 
 if (fgets(STDIN) !== "GO\n") {
     fwrite(STDERR, "Worker did not receive GO signal.\n");
@@ -110,4 +123,7 @@ if ($fault === 'incomplete_output') {
     unset($payload['decision']);
 }
 
-echo $fault === 'malformed_output' ? "{not-json\n" : json_encode($payload, JSON_THROW_ON_ERROR) . "\n";
+if (! emitProtocol($fault === 'malformed_output' ? "{not-json\n" : json_encode($payload, JSON_THROW_ON_ERROR) . "\n")) {
+    fwrite(STDERR, "Worker could not deliver its result.\n");
+    exit(4);
+}

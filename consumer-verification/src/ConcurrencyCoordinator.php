@@ -19,9 +19,11 @@ use Throwable;
  * Output other than the expected token before RELEASE, an exit before IN_FLIGHT, a
  * timeout, an I/O error, a nonzero exit, stderr output, or a result that is not one
  * well-formed line for that worker fails with a classified ConcurrencyVerificationException.
- * Every spawned process is terminated if still running and reaped, and every pipe is
- * closed, on every path. Cleanup results are checked: a cleanup failure alone never
- * returns success, and an earlier failure stays primary with the cleanup diagnostics attached.
+ * On every path each spawned process is terminated if still running and reaped within a
+ * bounded wait, and each pipe is closed; every cleanup step runs independently and its
+ * result is checked. A cleanup failure alone never returns success, an earlier failure
+ * stays primary with the cleanup diagnostics attached, and a child the OS did not let us
+ * reap in time is handed back instead of blocking on it.
  */
 final class ConcurrencyCoordinator
 {
@@ -51,8 +53,11 @@ final class ConcurrencyCoordinator
     /**
      * @param list<array<string, mixed>> $workerSpecs
      * @param array{fclose?: Closure, proc_terminate?: Closure, proc_close?: Closure} $processOperations
-     *     Consumer-owned seam for the cleanup-failure detector control only; normal
-     *     callers pass nothing and get the real PHP functions.
+     *     Consumer-owned seam for the cleanup detector controls only; normal callers
+     *     pass nothing and get the real PHP functions.
+     * @param float $reapTimeout Bound on waiting for a terminated child to exit. A child still
+     *     running after it is not reaped with a blocking proc_close(); its handle is returned in
+     *     ConcurrencyVerificationException::$unreapedProcesses and the run fails closed.
      * @return array{
      *     overlapVerified: true,
      *     protocol: string,
@@ -67,6 +72,7 @@ final class ConcurrencyCoordinator
         float $inFlightTimeout = self::IN_FLIGHT_TIMEOUT_SECONDS,
         float $resultTimeout = self::RESULT_TIMEOUT_SECONDS,
         array $processOperations = [],
+        float $reapTimeout = self::REAP_TIMEOUT_SECONDS,
     ): array {
         if ($workerSpecs === [] || ! array_is_list($workerSpecs)) {
             throw new ConcurrencyVerificationException(ConcurrencyVerificationException::INTERNAL, 'ConcurrencyCoordinator requires a non-empty list of worker specifications.');
@@ -98,11 +104,11 @@ final class ConcurrencyCoordinator
             foreach (array_keys($workers) as $i) {
                 self::writeAll($workers[$i], "RELEASE\n");
                 $workers[$i]['events']['releaseSentMs'] = self::offsetMs($origin);
-                $stdin = $workers[$i]['stdin'];
-                $workers[$i]['stdin'] = null;
-                if (($ops['fclose'])($stdin) !== true) {
+                // The handle stays registered until it is actually closed, so cleanup can retry it.
+                if (($ops['fclose'])($workers[$i]['stdin']) !== true) {
                     throw new ConcurrencyVerificationException(ConcurrencyVerificationException::IO_FAILURE, "Closing stdin of concurrency worker {$i} failed.", $i);
                 }
+                $workers[$i]['stdin'] = null;
             }
 
             $resultStart = hrtime(true);
@@ -124,13 +130,14 @@ final class ConcurrencyCoordinator
                 : new ConcurrencyVerificationException(ConcurrencyVerificationException::INTERNAL, get_class($failure) . ': ' . $failure->getMessage(), previous: $failure);
         }
 
-        $diagnostics = self::cleanup($workers, $ops);
+        [$diagnostics, $unreaped] = self::cleanup($workers, $ops, $reapTimeout);
+        $cleanupEvidence = array_values(array_map(static fn(array $w): array => ['index' => $w['index'], 'pid' => $w['pid']] + $w['cleanup'], $workers));
 
         if ($primary !== null) {
-            throw $diagnostics === [] ? $primary : $primary->withCleanupDiagnostics($diagnostics);
+            throw $primary->withCleanup($diagnostics, $cleanupEvidence, $unreaped);
         }
         if ($diagnostics !== []) {
-            throw new ConcurrencyVerificationException(ConcurrencyVerificationException::CLEANUP_FAILURE, implode('; ', $diagnostics), cleanupDiagnostics: $diagnostics);
+            throw new ConcurrencyVerificationException(ConcurrencyVerificationException::CLEANUP_FAILURE, implode('; ', $diagnostics), cleanupDiagnostics: $diagnostics, cleanupEvidence: $cleanupEvidence, unreapedProcesses: $unreaped);
         }
 
         return [
@@ -404,70 +411,97 @@ final class ConcurrencyCoordinator
     /**
      * Terminate, reap and close every acquired resource. Never throws.
      *
+     * Each step runs on its own, so a failing or throwing step never skips the remaining
+     * ones; every failure becomes a diagnostic. A handle is released only once it was
+     * actually closed. A child that is still running after the bounded reap wait is not
+     * passed to the blocking proc_close(): it is reported and handed back to the caller.
+     * The OS can still refuse termination; then the run fails closed, it does not hang.
+     *
      * @param array<int, array<string, mixed>> $workers
      * @param array{fclose: Closure, proc_terminate: Closure, proc_close: Closure} $ops
-     * @return list<string> cleanup diagnostics; empty when every step succeeded
+     * @return array{0: list<string>, 1: array<int, resource>} diagnostics and unreaped process handles
      */
-    private static function cleanup(array &$workers, array $ops): array
+    private static function cleanup(array &$workers, array $ops, float $reapTimeout): array
     {
         $diagnostics = [];
+        $unreaped = [];
         foreach ($workers as $i => &$w) {
-            $evidence = ['terminated' => false, 'reaped' => false, 'signaled' => $w['signaled'], 'procClose' => null, 'pipesClosed' => 0];
-            try {
-                if (is_resource($w['process']) && ! $w['exited']) {
-                    $status = proc_get_status($w['process']);
-                    if ($status['running']) {
-                        $evidence['terminated'] = true;
+            $w['cleanup'] = ['terminated' => false, 'reaped' => false, 'signaled' => $w['signaled'], 'procClose' => null, 'pipesClosed' => 0];
+            $step = static function (string $label, Closure $action) use (&$diagnostics, $i): void {
+                try {
+                    $action();
+                } catch (Throwable $e) {
+                    $diagnostics[] = "worker {$i}: {$label} threw " . get_class($e) . ': ' . $e->getMessage();
+                }
+            };
+
+            $step('termination', static function () use (&$w, &$diagnostics, $i, $ops, $reapTimeout): void {
+                if (! is_resource($w['process']) || $w['exited']) {
+                    return;
+                }
+                $status = proc_get_status($w['process']);
+                if ($status['running']) {
+                    $w['cleanup']['terminated'] = true;
+                    try {
                         if (($ops['proc_terminate'])($w['process'], 9) !== true) {
                             $diagnostics[] = "worker {$i}: proc_terminate failed";
                         }
-                        $start = hrtime(true);
-                        while ($status['running'] && self::elapsed($start) < self::REAP_TIMEOUT_SECONDS) {
-                            usleep(10_000);
-                            $status = proc_get_status($w['process']);
-                        }
+                    } catch (Throwable $e) {
+                        $diagnostics[] = "worker {$i}: proc_terminate threw " . get_class($e) . ': ' . $e->getMessage();
                     }
-                    if ($status['running']) {
-                        $diagnostics[] = "worker {$i}: still running after termination";
-                    } else {
-                        $w['exited'] = true;
-                        $w['exit'] = $status['exitcode'];
-                        $w['signaled'] = $status['signaled'];
-                        $evidence['signaled'] = $status['signaled'];
+                    $start = hrtime(true);
+                    while ($status['running'] && self::elapsed($start) < $reapTimeout) {
+                        usleep(10_000);
+                        $status = proc_get_status($w['process']);
                     }
                 }
-                foreach (['stdin', 'stdout', 'stderr'] as $stream) {
-                    if (is_resource($w[$stream])) {
-                        $handle = $w[$stream];
-                        $w[$stream] = null;
-                        if (($ops['fclose'])($handle) !== true) {
-                            $diagnostics[] = "worker {$i}: closing {$stream} failed";
-                        } else {
-                            $evidence['pipesClosed']++;
-                        }
-                    }
+                if (! $status['running']) {
+                    $w['exited'] = true;
+                    $w['exit'] = $status['exitcode'];
+                    $w['signaled'] = $status['signaled'];
+                    $w['cleanup']['signaled'] = $status['signaled'];
                 }
-                if (is_resource($w['process'])) {
-                    $process = $w['process'];
+            });
+
+            foreach (['stdin', 'stdout', 'stderr'] as $stream) {
+                $step("closing {$stream}", static function () use (&$w, &$diagnostics, $i, $ops, $stream): void {
+                    if (! is_resource($w[$stream])) {
+                        return;
+                    }
+                    if (($ops['fclose'])($w[$stream]) !== true) {
+                        $diagnostics[] = "worker {$i}: closing {$stream} failed";
+
+                        return;
+                    }
+                    $w[$stream] = null;
+                    $w['cleanup']['pipesClosed']++;
+                });
+            }
+
+            if (is_resource($w['process']) && ! $w['exited']) {
+                $diagnostics[] = "worker {$i}: still running after {$reapTimeout}s; not reaped (blocking proc_close skipped)";
+                $unreaped[$i] = $w['process'];
+            } else {
+                $step('proc_close', static function () use (&$w, &$diagnostics, $i, $ops): void {
+                    if (! is_resource($w['process'])) {
+                        return;
+                    }
+                    $rc = ($ops['proc_close'])($w['process']);
                     $w['process'] = null;
-                    $rc = ($ops['proc_close'])($process);
-                    $evidence['procClose'] = $rc;
+                    $w['cleanup']['procClose'] = $rc;
                     // PHP >= 8.3 keeps the exit status proc_get_status() observed; a signaled child reports -1.
                     $expected = $w['signaled'] ? -1 : $w['exit'];
-                    if (! $w['exited'] || $rc !== $expected) {
+                    if ($rc !== $expected) {
                         $diagnostics[] = "worker {$i}: proc_close returned " . var_export($rc, true) . ' (expected ' . var_export($expected, true) . ')';
                     } else {
-                        $evidence['reaped'] = true;
+                        $w['cleanup']['reaped'] = true;
                     }
-                }
-            } catch (Throwable $e) {
-                $diagnostics[] = "worker {$i}: " . get_class($e) . ': ' . $e->getMessage();
+                });
             }
-            $w['cleanup'] = $evidence;
         }
         unset($w);
 
-        return $diagnostics;
+        return [$diagnostics, $unreaped];
     }
 
     private static function excerpt(string $text): string
