@@ -2,120 +2,81 @@
 
 declare(strict_types=1);
 
-use ConsumerVerification\FixedClock;
+use ConsumerVerification\ConcurrencyCoordinator;
+use ConsumerVerification\ConcurrencyFixture;
 use ConsumerVerification\RecordingFailureSignalEmitter;
 use ConsumerVerification\RespRedisCommandExecutor;
-use Maatify\RateLimiter\Builder\RateLimiterBuilder;
-use Maatify\RateLimiter\Command\RateLimitCommand;
-use Maatify\RateLimiter\Config\LoginProtectionAdmissionPolicy;
-use Maatify\RateLimiter\Config\LoginProtectionPolicy;
-use Maatify\RateLimiter\Config\RateLimiterConfig;
-use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\Repository\Redis\CallableRedisCommandExecutor;
-use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 
 require __DIR__ . '/vendor/autoload.php';
 
-if ($argc !== 3) {
+// G5-F05 (#322) consumer-owned concurrency worker. Protocol (stdout): READY, then IN_FLIGHT from inside
+// the first public RedisCommandExecutorInterface call of the contended request, then one JSON result line.
+// Faults are consumer-owned detector controls only; 'none' is the real scenario.
+const FAULTS = ['none', 'no_overlap', 'exit_nonzero', 'malformed_output', 'incomplete_output', 'bad_protocol', 'hang_before_ready'];
+
+if ($argc !== 3 || ! ctype_digit($argv[1])) {
     fwrite(STDERR, "Usage: concurrency-worker.php <index> <base64-spec>\n");
     exit(2);
 }
 
 $workerIndex = (int) $argv[1];
 $decodedJson = base64_decode($argv[2], true);
-if ($decodedJson === false) {
-    fwrite(STDERR, "Invalid base64 spec.\n");
-    exit(2);
-}
-
-$spec = json_decode($decodedJson, true, 16, JSON_THROW_ON_ERROR);
-if (! is_array($spec) || ! is_string($spec['scenario'] ?? null)) {
+$spec = $decodedJson === false ? null : json_decode($decodedJson, true, 16);
+if (! is_array($spec)) {
     fwrite(STDERR, "Malformed worker spec.\n");
     exit(2);
 }
+try {
+    $spec = ConcurrencyFixture::validate($spec);
+} catch (InvalidArgumentException $e) {
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(2);
+}
+$fault = $spec['fault'];
+if (! in_array($fault, FAULTS, true)) {
+    fwrite(STDERR, "Unknown worker fault {$fault}.\n");
+    exit(2);
+}
 
-$host = (string) ($spec['host'] ?? '127.0.0.1');
-$port = (int) ($spec['port'] ?? 6379);
-$namespace = (string) ($spec['namespace'] ?? '');
-$clockEpoch = (int) ($spec['clock'] ?? 1_793_793_600);
-$scenario = $spec['scenario'];
-$fault = (string) ($spec['fault'] ?? 'none');
-
-$raw = new RespRedisCommandExecutor($host, $port);
+$raw = new RespRedisCommandExecutor($spec['host'], $spec['port']);
 $armed = false;
 $inFlightSignaled = false;
 
 $gatedExecutor = new CallableRedisCommandExecutor(static function (array $command) use ($raw, &$armed, &$inFlightSignaled, $fault): mixed {
-    if ($armed && ! $inFlightSignaled) {
+    if ($armed && ! $inFlightSignaled && $fault !== 'no_overlap') {
         $inFlightSignaled = true;
-        if ($fault !== 'no_overlap') {
-            fwrite(STDOUT, "IN_FLIGHT\n");
-            fflush(STDOUT);
-            $release = fgets(STDIN);
-            if ($release === false || trim($release) !== 'RELEASE') {
-                throw new RuntimeException('Worker did not receive RELEASE signal.');
-            }
+        fwrite(STDOUT, "IN_FLIGHT\n");
+        fflush(STDOUT);
+        $release = fgets(STDIN);
+        if ($release !== "RELEASE\n") {
+            throw new RuntimeException('Worker did not receive RELEASE signal.');
         }
     }
 
     return $raw->execute($command);
 });
 
-$clock = new FixedClock((new DateTimeImmutable())->setTimestamp($clockEpoch));
 $emitter = new RecordingFailureSignalEmitter();
-
-if ($scenario === 'admission_settle') {
-    $config = new RateLimiterConfig(
-        (string) $spec['keySecret'],
-        (string) $spec['fingerprintSecret'],
-        (string) $spec['environment'],
-        null,
-        null,
-        (string) $spec['bindingSecret'],
-        null,
-        (string) $spec['trustDomain'],
-        (string) $spec['stateSecret'],
-    );
-    $store = new RedisFullCapabilityStore($gatedExecutor, $namespace);
-    $runtime = RateLimiterBuilder::fromFullCapabilityStore($config, $store, $emitter)
-        ->withPolicy(new LoginProtectionAdmissionPolicy())
-        ->withClock($clock)
-        ->build();
-    $context = new RateLimitContextDTO(
-        (string) $spec['ip'],
-        'ConcurrencyWorker/1.0',
-        (string) $spec['accountId'],
-        ['device' => 'conc-fp'],
-    );
-    $command = new RateLimitCommand('login_protection', 1, false, true, false, (string) $spec['permit']);
-} elseif ($scenario === 'score_evaluate') {
-    $config = new RateLimiterConfig(
-        (string) $spec['keySecret'],
-        (string) $spec['fingerprintSecret'],
-        (string) $spec['environment'],
-    );
-    $store = new RedisFullCapabilityStore($gatedExecutor, $namespace);
-    $runtime = RateLimiterBuilder::fromFullCapabilityStore($config, $store, $emitter)
-        ->withPolicy(new LoginProtectionPolicy())
-        ->withClock($clock)
-        ->build();
-    $context = new RateLimitContextDTO(
-        (string) $spec['ip'],
-        'ConcurrencyWorker/1.0',
-        (string) $spec['accountId'],
-        ['device' => 'conc-fp'],
-    );
-    $command = RateLimitCommand::recordFailure('login_protection');
-} else {
-    fwrite(STDERR, "Unknown concurrency scenario: {$scenario}\n");
+try {
+    $runtime = ConcurrencyFixture::builder($spec, $gatedExecutor, $emitter)->build();
+    $context = ConcurrencyFixture::context($spec);
+    $command = ConcurrencyFixture::command($spec);
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n");
     exit(2);
 }
 
-fwrite(STDOUT, "READY\n");
+if ($fault === 'hang_before_ready') {
+    // Never announces READY; the coordinator's bounded deadline must terminate and reap it.
+    fgets(STDIN);
+    exit(0);
+}
+
+fwrite(STDOUT, $fault === 'bad_protocol' ? "READY?\n" : "READY\n");
 fflush(STDOUT);
 
-$go = fgets(STDIN);
-if ($go === false || trim($go) !== 'GO') {
+if (fgets(STDIN) !== "GO\n") {
     fwrite(STDERR, "Worker did not receive GO signal.\n");
     exit(2);
 }
@@ -126,9 +87,15 @@ if ($fault === 'exit_nonzero') {
 }
 
 $armed = true;
-$result = $runtime->limit($context, $command);
+try {
+    $result = $runtime->limit($context, $command);
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n");
+    exit(3);
+}
 
-echo json_encode([
+$payload = [
+    'protocol' => ConcurrencyCoordinator::PROTOCOL,
     'workerIndex' => $workerIndex,
     'pid' => getmypid(),
     'inFlightSignaled' => $inFlightSignaled,
@@ -138,4 +105,9 @@ echo json_encode([
     'cause' => $result->metadata?->cause,
     'scope' => $result->metadata?->context?->scope,
     'failureSignals' => count($emitter->signals()),
-], JSON_THROW_ON_ERROR) . PHP_EOL;
+];
+if ($fault === 'incomplete_output') {
+    unset($payload['decision']);
+}
+
+echo $fault === 'malformed_output' ? "{not-json\n" : json_encode($payload, JSON_THROW_ON_ERROR) . "\n";
