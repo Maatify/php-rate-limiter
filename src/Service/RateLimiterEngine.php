@@ -463,7 +463,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
                 $saved = false;
                 try {
                     $result = $requestStore->transactRequest(function () use ($recover, $process, &$phase, &$answered): RateLimitResultDTO {
-                        // A repeated evaluation starts again: nothing of the previous one is kept.
+                        // A repeated evaluation discards the previous attempt's held state and held signals; an already-committed independent admission claim ($settled) is kept.
                         $this->circuitBreaker->holdSignals();
                         $phase = 'before';
                         $answered = false;
