@@ -93,18 +93,6 @@ final class RequestSaveExpiryStabilityRedisTest extends TestCase
         return $count;
     }
 
-    /** @param callable(): ?GenerationBoundScoreStateDTO $call */
-    private function outcome(callable $call): string
-    {
-        try {
-            $state = $call();
-
-            return 'answer:' . ($state === null ? 'null' : $state->value . ':' . $state->expiresAt);
-        } catch (RateLimiterException $exception) {
-            return 'refusal:' . $exception->getMessage();
-        }
-    }
-
     private function increment(): BudgetStateDTO
     {
         return $this->store->incrementBudgetAt('b', 86400, 1, self::NOW + 5);
@@ -239,24 +227,226 @@ final class RequestSaveExpiryStabilityRedisTest extends TestCase
         self::assertSame('1', $this->storedCount(), 'Nothing was saved.');
     }
 
+    /** @return array{int, int} Redis TIME as [seconds, microseconds] */
+    private function redisTime(): array
+    {
+        $reply = $this->executor->execute(['TIME']);
+        self::assertIsArray($reply);
+        self::assertCount(2, $reply);
+        self::assertTrue(is_int($reply[0]) || is_string($reply[0]));
+        self::assertTrue(is_int($reply[1]) || is_string($reply[1]));
+
+        return [(int) $reply[0], (int) $reply[1]];
+    }
+
+    /**
+     * Assert that one legacy-read path satisfies the DEC-040 / DEC-045 contract:
+     * - On 64-bit: succeeds with exact DTO fields and `expiresAt` within the path-specific closed interval `[minExpected, maxExpected]`.
+     * - On 32-bit: refuses with the classified `Malformed generation-bound expiry` exception.
+     * - On both: leaves `DUMP` and `PEXPIRETIME` byte-exact unchanged.
+     */
+    private function assertLegacyReadMatchesContract(
+        ?GenerationBoundScoreStateDTO $state,
+        ?\Throwable $caught,
+        int $minExpected,
+        int $maxExpected,
+        string $beforeDump,
+        string $afterDump,
+        string $expectedExpiry,
+        string $afterExpiry,
+        string $pathLabel,
+    ): void {
+        self::assertSame($beforeDump, $afterDump, $pathLabel . ': DUMP must remain byte-exact unchanged.');
+        self::assertSame($expectedExpiry, $afterExpiry, $pathLabel . ': PEXPIRETIME must remain millisecond-exact unchanged.');
+
+        if (PHP_INT_SIZE < 8) {
+            self::assertInstanceOf(RateLimiterException::class, $caught, $pathLabel . ': 32-bit build must refuse expiry above 2^31 - 1.');
+            self::assertStringContainsString('Malformed generation-bound expiry', $caught->getMessage(), $pathLabel . ': 32-bit refusal must carry the classified provenance.');
+            self::assertNull($state, $pathLabel . ': 32-bit refusal must not return a DTO.');
+
+            return;
+        }
+
+        self::assertNull($caught, $pathLabel . ': 64-bit legacy read of this valid fixture must succeed without save-guard or other refusal.');
+        self::assertNotNull($state, $pathLabel . ': legacy score must be returned.');
+        self::assertSame(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $state->source, $pathLabel . ': source');
+        self::assertSame(8, $state->value, $pathLabel . ': value');
+        self::assertSame(1, $state->updatedAt, $pathLabel . ': updatedAt');
+        self::assertNull($state->generation, $pathLabel . ': generation');
+        self::assertNull($state->postPunishmentReentry, $pathLabel . ': postPunishmentReentry');
+        self::assertGreaterThanOrEqual($minExpected, $state->expiresAt, $pathLabel . ': expiresAt below path-derived closed interval.');
+        self::assertLessThanOrEqual($maxExpected, $state->expiresAt, $pathLabel . ': expiresAt above path-derived closed interval.');
+    }
+
     public function testAReadInsideARequestAnswersAsTheDirectReadDoesWhenTheExpiryIsUnreadable(): void
     {
-        // F294-01 (DEC-040): the guard concerns the save only. A legacy lifecycle read keeps its answer, or its own refusal, inside transactRequest().
+        // F294-01 (DEC-040 / DEC-045): the guard concerns the save only. Direct and read-only transactRequest() legacy reads each
+        // follow their own contract: on 64-bit each derives ceil((nowMs + pttl) / 1000) within its own observed clock/PTTL bracket
+        // (overlay captures PEXPIRETIME as a Lua double before subtracting its own Redis TIME); on 32-bit each refuses with the
+        // classified native DTO expiry exception. Neither path writes or triggers the save guard.
         $key = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':score:' . hash('sha256', 'k');
+        $seededExpiry = '9007199254740995';
+        $callerMs = 1_800_000_000_000;
         $this->executor->execute(['HSET', $key, 'value', '8', 'updatedAt', '1']);
-        self::assertSame(1, $this->executor->execute(['PEXPIREAT', $key, '9007199254740995']));
-        $before = $this->executor->execute(['DUMP', $key]);
-        $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds('k', null, '1800000000000');
+        self::assertSame(1, $this->executor->execute(['PEXPIREAT', $key, $seededExpiry]));
+        $beforeDump = $this->executor->execute(['DUMP', $key]);
+        self::assertIsString($beforeDump);
+        $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds('k', null, (string) $callerMs);
 
-        $direct = $this->outcome($read);
-        $inside = $this->outcome(fn(): ?GenerationBoundScoreStateDTO => $this->store->transactRequest($read));
-
-        self::assertSame($direct, $inside, 'Inside transactRequest() the read answers exactly as the direct read does.');
-        if (PHP_INT_SIZE === 8) {
-            self::assertStringStartsWith('answer:8:', $direct, 'On a 64-bit build the legacy read of this expiry succeeds.');
+        // 1. Direct path, bracketed by raw Redis PTTL observations.
+        $pttlBefore = $this->executor->execute(['PTTL', $key]);
+        $directState = null;
+        $directCaught = null;
+        try {
+            $directState = $read();
+        } catch (\Throwable $exception) {
+            $directCaught = $exception;
         }
-        self::assertSame($before, $this->executor->execute(['DUMP', $key]));
-        self::assertSame('9007199254740995', $this->expiryOf($key), 'A read changes nothing.');
+        $pttlAfter = $this->executor->execute(['PTTL', $key]);
+        $directAfterDump = $this->executor->execute(['DUMP', $key]);
+        self::assertIsString($directAfterDump);
+        $directAfterExpiry = $this->expiryOf($key);
+
+        $directMin = 0;
+        $directMax = 0;
+        if (PHP_INT_SIZE === 8) {
+            self::assertIsInt($pttlBefore);
+            self::assertIsInt($pttlAfter);
+            self::assertGreaterThan(0, $pttlAfter, 'Direct PTTL after read must be positive.');
+            self::assertLessThanOrEqual($pttlBefore, $pttlAfter, 'Direct PTTL must not increase across sequential reads.');
+            self::assertLessThanOrEqual((int) '9007199254740991', $pttlBefore, 'Direct PTTL must remain inside the Lua split bound.');
+            $directMin = intdiv($callerMs + $pttlAfter + 999, 1000);
+            $directMax = intdiv($callerMs + $pttlBefore + 999, 1000);
+        }
+
+        $this->assertLegacyReadMatchesContract(
+            $directState,
+            $directCaught,
+            $directMin,
+            $directMax,
+            $beforeDump,
+            $directAfterDump,
+            $seededExpiry,
+            $directAfterExpiry,
+            'direct',
+        );
+
+        // 2. Read-only transactRequest() overlay path, bracketed by raw Redis TIME observations
+        //    and the Lua double capture of the seeded PEXPIRETIME (double(9007199254740995) = 9007199254740996).
+        $timeBefore = $this->redisTime();
+        $overlayState = null;
+        $overlayCaught = null;
+        try {
+            $overlayState = $this->store->transactRequest($read);
+        } catch (\Throwable $exception) {
+            $overlayCaught = $exception;
+        }
+        $timeAfter = $this->redisTime();
+        $overlayAfterDump = $this->executor->execute(['DUMP', $key]);
+        self::assertIsString($overlayAfterDump);
+        $overlayAfterExpiry = $this->expiryOf($key);
+
+        $overlayMin = 0;
+        $overlayMax = 0;
+        if (PHP_INT_SIZE === 8) {
+            $nowMsBefore = $timeBefore[0] * 1000 + intdiv($timeBefore[1], 1000);
+            $nowMsAfter = $timeAfter[0] * 1000 + intdiv($timeAfter[1], 1000);
+            self::assertGreaterThanOrEqual($nowMsBefore, $nowMsAfter, 'Redis TIME must be monotonic across the overlay call.');
+            $overlayCapturedExpiry = (int) (float) $seededExpiry;
+            self::assertSame(9_007_199_254_740_996, $overlayCapturedExpiry, 'IEEE-754 double capture of 9007199254740995.');
+            $overlayPttlMin = $overlayCapturedExpiry - $nowMsAfter;
+            $overlayPttlMax = $overlayCapturedExpiry - $nowMsBefore;
+            self::assertGreaterThan(0, $overlayPttlMin, 'Overlay PTTL lower bound must be positive.');
+            self::assertLessThanOrEqual((int) '9007199254740991', $overlayPttlMax, 'Overlay PTTL upper bound must remain inside the Lua split bound.');
+            $overlayMin = intdiv($callerMs + $overlayPttlMin + 999, 1000);
+            $overlayMax = intdiv($callerMs + $overlayPttlMax + 999, 1000);
+        }
+
+        $this->assertLegacyReadMatchesContract(
+            $overlayState,
+            $overlayCaught,
+            $overlayMin,
+            $overlayMax,
+            $beforeDump,
+            $overlayAfterDump,
+            $seededExpiry,
+            $overlayAfterExpiry,
+            'overlay',
+        );
+    }
+
+    public function testLegacyReadContractOracleAcceptsValidBoundaryPairAndRejectsContractViolations(): void
+    {
+        if (PHP_INT_SIZE < 8) {
+            // On 32-bit builds, verify negative controls on the 32-bit refusal contract.
+            $badException = new \RuntimeException('wrong exception');
+            $rejectedWrongClass = false;
+            try {
+                $this->assertLegacyReadMatchesContract(null, $badException, 0, 0, 'd', 'd', '9007199254740995', '9007199254740995', 'neg-32-class');
+            } catch (\PHPUnit\Framework\AssertionFailedError) {
+                $rejectedWrongClass = true;
+            }
+            self::assertTrue($rejectedWrongClass, 'Oracle must reject non-RateLimiterException on 32-bit.');
+
+            $rejectedMutation = false;
+            try {
+                $this->assertLegacyReadMatchesContract(
+                    null,
+                    new RateLimiterException('Malformed generation-bound expiry'),
+                    0,
+                    0,
+                    'd1',
+                    'd2',
+                    '9007199254740995',
+                    '9007199254740995',
+                    'neg-32-mut',
+                );
+            } catch (\PHPUnit\Framework\AssertionFailedError) {
+                $rejectedMutation = true;
+            }
+            self::assertTrue($rejectedMutation, 'Oracle must reject DUMP mutation on 32-bit.');
+
+            return;
+        }
+
+        // Deterministic arithmetic counterexample for A=9007199254740995, C=1800000000000, common T=1796021284995:
+        // direct PTTL = 9005403233456000 -> ceil = 9007203233456;
+        // overlay captured double(A) = 9007199254740996, PTTL = 9005403233456001 -> ceil = 9007203233457.
+        $directExpected = 9_007_203_233_456;
+        $overlayExpected = 9_007_203_233_457;
+        $directDto = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, 8, 1, $directExpected, null, null);
+        $overlayDto = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, 8, 1, $overlayExpected, null, null);
+
+        self::assertNotSame($directDto->expiresAt, $overlayDto->expiresAt, 'Old unconditional equality oracle fails on this legitimate boundary pair.');
+        $this->assertLegacyReadMatchesContract($directDto, null, $directExpected, $directExpected, 'd', 'd', '9007199254740995', '9007199254740995', 'pair-direct');
+        $this->assertLegacyReadMatchesContract($overlayDto, null, $overlayExpected, $overlayExpected, 'd', 'd', '9007199254740995', '9007199254740995', 'pair-overlay');
+
+        // Negative control 1: wrong expiry outside established per-path closed interval.
+        $rejectedOutOfRange = false;
+        try {
+            $this->assertLegacyReadMatchesContract($overlayDto, null, $directExpected, $directExpected, 'd', 'd', '9007199254740995', '9007199254740995', 'neg-range');
+        } catch (\PHPUnit\Framework\AssertionFailedError) {
+            $rejectedOutOfRange = true;
+        }
+        self::assertTrue($rejectedOutOfRange, 'Oracle must reject an expiry outside the per-path closed interval.');
+
+        // Negative control 2: unexpected refusal on 64-bit.
+        $rejectedRefusal = false;
+        try {
+            $this->assertLegacyReadMatchesContract(null, new RateLimiterException('refused'), $directExpected, $directExpected, 'd', 'd', '9007199254740995', '9007199254740995', 'neg-refusal');
+        } catch (\PHPUnit\Framework\AssertionFailedError) {
+            $rejectedRefusal = true;
+        }
+        self::assertTrue($rejectedRefusal, 'Oracle must reject unexpected refusal on 64-bit.');
+
+        // Negative control 3: DUMP or PEXPIRETIME mutation.
+        $rejectedMutation = false;
+        try {
+            $this->assertLegacyReadMatchesContract($directDto, null, $directExpected, $directExpected, 'd', 'd', '9007199254740995', '9007199254740996', 'neg-mutation');
+        } catch (\PHPUnit\Framework\AssertionFailedError) {
+            $rejectedMutation = true;
+        }
+        self::assertTrue($rejectedMutation, 'Oracle must reject PEXPIRETIME mutation.');
     }
 
     private function scoreKey(): string
