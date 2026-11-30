@@ -3536,15 +3536,22 @@ LUA;
      * validation after a complete delta do not mark the request merely because they throw. Root/E1/nested/admission
      * overlay operations share the marker, cleared at each outer attempt and exit; a root clone starts clean.
      *
-     * When either bound is reached nothing is saved and `RateLimitConcurrencyException` is thrown.
+     * When either bound is reached none of the held writes are saved and `RateLimitConcurrencyException` is thrown.
      * An error over current state, and any `BackendFailureException`, ends the call at once and is thrown as it
-     * was raised. Whether anything was saved depends on when a `BackendFailureException` occurred: during the
-     * evaluation the scripts only read, so nothing is saved, and a save that never reached Redis saves nothing; but
-     * the commit is one script that Redis applies atomically, so a failure while awaiting its reply can follow a
-     * save that was applied in full. The outcome is then unknown to the caller; it is never a partial save
-     * (`RequestAtomicityRecoveryOutageRedisTest` covers both cases).
+     * was raised. Whether held writes were saved depends on when a `BackendFailureException` occurred: during the
+     * evaluation the overlay scripts only read and buffer held writes, so none of the held writes are saved, and a
+     * save that never reached Redis saves none of them; but the commit is one script that Redis applies atomically,
+     * so a failure while awaiting its reply can follow a held save that was applied in full. The outcome of that commit
+     * is then unknown to the caller; it is never a partial held save (`RequestAtomicityRecoveryOutageRedisTest` covers
+     * both cases).
      *
-     * A request that writes is refused with a `request commit: … expiry beyond the exactly readable range …` error reply, and nothing is saved, when
+     * Independent admission permit claim and outcome settlement (`claimAdmissionPermitWithOutcome()`, DEC-036 /
+     * DEC-051 item 9) executes directly outside the request overlay even while a request is held: if committed, it is
+     * not rolled back by a later rejection, conflict, or retry exhaustion, and is not repeated by engine re-evaluation.
+     * No general rollback guarantee exists for other runtime Redis errors (such as OOM or read-only replicas) once
+     * commit writes begin.
+     *
+     * A request with held writes is refused with a `request commit: … expiry beyond the exactly readable range …` error reply, and none of the held writes are saved, when
      * any key it read has a physical expiry at or above 2^53 milliseconds (DEC-045): Lua reads `PEXPIRETIME` as a double, which cannot hold that expiry
      * to the millisecond, so a key read under it can be neither saved back literally nor proven unchanged. The refusal comes after the fingerprint
      * comparison, so a key whose state changed is still a conflict first (DEC-037), and before the write plan is validated and its first write.
@@ -3552,7 +3559,7 @@ LUA;
      * one, is saved exactly as it was.
      *
      * A Redis ACL refusal of a command of the save is raised before the first write as a `NOPERM request commit: …` error reply (DEC-042): a
-     * server error reply, not a `BackendFailureException`, never retried here, with nothing saved.
+     * server error reply, not a `BackendFailureException`, never retried here, with none of the held writes saved.
      *
      * @template T
      * @param callable(): T $evaluate
