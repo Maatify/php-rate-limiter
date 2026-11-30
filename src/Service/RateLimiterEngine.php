@@ -335,8 +335,14 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * T-5: one recovery step saved on its own, lease and state in one save. If that save fails with a backend failure,
-     * nothing of it was stored; the step then runs again with its lease and state kept in this process only.
+     * T-5: one recovery step saved on its own, lease and state in one atomic save: both are stored or neither is,
+     * never one without the other. If that save fails with a backend failure, the step runs again with its lease and
+     * state kept in this process only, the way an outage keeps them.
+     *
+     * The failure does not establish that nothing was stored (RequestAtomicStoreInterface, DEC-051). Raised before the
+     * save was applied, it leaves nothing saved. Raised while awaiting the reply to the save, it leaves the outcome
+     * unknown: the save may have been applied completely. This method neither rolls the save back nor learns whether
+     * it was applied.
      *
      * @param callable(bool): ?RateLimitResultDTO $recover
      */
@@ -352,7 +358,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
                     return $recover(false);
                 });
             } catch (BackendFailureException $unsaved) {
-                // Nothing of the step was stored (the save is one script); it runs again in memory only.
+                // Outcome unknown: possibly applied in full before a lost reply, never in part; reruns in memory only.
                 $this->circuitBreaker->holdSignals();
                 $result = $recover(true);
             }
