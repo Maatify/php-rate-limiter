@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
+use ConsumerVerification\ConcurrencyCoordinator;
 use ConsumerVerification\FixedClock;
 use ConsumerVerification\RecordingFailureSignalEmitter;
 use ConsumerVerification\RespRedisCommandExecutor;
@@ -1308,6 +1309,214 @@ requireCondition($cvh7ClosedInvalid->metadata?->cause === 'permit_unknown', 'CVH
 
 $admissionSummary = ['cvh1' => ['variantFenceClosed' => $cvh1Variant, 'preset' => $cvh1Preset], 'cvh2' => resultShape($cvh2Refused), 'cvh3' => resultShape($cvh3), 'cvh4' => resultShape($cvh4), 'cvh5' => resultShape($cvh5Second), 'cvh6' => ['reporting' => resultShape($cvh6Reporting), 'droppingAdmitted' => $cvh6Dropped], 'cvh7' => ['configRejectionsBeforeRedis' => true, 'epochAfterTwoOuterRotations' => 1, 'revokedStayedU' => $cvh7OldRevoked->metadata?->cause, 'reissuedStayedP' => $cvh7ValidReissued->decision, 'closedFenceDuplicate' => $cvh7ClosedDup->metadata?->cause, 'closedFenceInvalid' => $cvh7ClosedInvalid->metadata?->cause]];
 
+// Shared-state concurrency verification (G5-F05 / #322): independent consumer processes + Redis connections + verified in-flight overlap.
+$assertPermitSettlementConcurrency = static function (array $run, ?string $ctrlCause, string $ctrlDecision, int $ctrlBlockLevel, string $postDecision, string $ctrlPostDecision): void {
+    requireCondition(($run['overlapVerified'] ?? false) === true, 'F05-S1: in-flight overlap was not verified.');
+    $workers = $run['workers'] ?? [];
+    requireCondition(count($workers) === 2, 'F05-S1: expected 2 worker outcomes.');
+    $accepted = 0;
+    $duplicates = 0;
+    foreach ($workers as $w) {
+        requireCondition(($w['inFlightSignaled'] ?? false) === true, 'F05-S1: worker did not signal IN_FLIGHT.');
+        requireCondition(($w['failureMode'] ?? null) === 'NORMAL', 'F05-S1: unexpected fallback failureMode.');
+        requireCondition(($w['failureSignals'] ?? -1) === 0, 'F05-S1: unexpected failure signals.');
+        $cause = $w['cause'] ?? null;
+        if ($cause === 'permit_duplicate' && ($w['scope'] ?? null) === 'permit' && ($w['decision'] ?? null) === RateLimitResultDTO::DECISION_ALLOW && ($w['blockLevel'] ?? -1) === 0) {
+            $duplicates++;
+        } elseif (! str_starts_with((string) $cause, 'permit_') && ($w['decision'] ?? null) === $ctrlDecision && ($w['blockLevel'] ?? -1) === $ctrlBlockLevel && $cause === $ctrlCause) {
+            $accepted++;
+        } else {
+            throw new RuntimeException('F05-S1: unexpected worker outcome: ' . json_encode($w));
+        }
+    }
+    requireCondition($accepted === 1 && $duplicates === 1, "F05-S1: expected exactly 1 accepted and 1 permit_duplicate, got accepted={$accepted}, duplicates={$duplicates}.");
+    requireCondition($postDecision === $ctrlPostDecision, "F05-S1: post-settlement checkOnly decision {$postDecision} != control {$ctrlPostDecision}.");
+};
+
+$assertScoreConcurrency = static function (array $run, string $postDecision, int $postBlockLevel, int $actualScore, int $ctrlScore): void {
+    requireCondition(($run['overlapVerified'] ?? false) === true, 'F05-S2: in-flight overlap was not verified.');
+    $workers = $run['workers'] ?? [];
+    requireCondition(count($workers) === 2, 'F05-S2: expected 2 worker outcomes.');
+    foreach ($workers as $w) {
+        requireCondition(($w['inFlightSignaled'] ?? false) === true, 'F05-S2: worker did not signal IN_FLIGHT.');
+        requireCondition(($w['failureMode'] ?? null) === 'NORMAL', 'F05-S2: unexpected fallback failureMode.');
+        requireCondition(($w['failureSignals'] ?? -1) === 0, 'F05-S2: unexpected failure signals.');
+        requireCondition(($w['decision'] ?? null) !== RateLimitResultDTO::DECISION_HARD_BLOCK, 'F05-S2: unexpected HARD_BLOCK during low-load evaluation.');
+    }
+    requireCondition($postDecision === RateLimitResultDTO::DECISION_SOFT_BLOCK && $postBlockLevel === 1, "F05-S2: expected SOFT_BLOCK (level 1) after both updates, got {$postDecision} (level {$postBlockLevel}).");
+    requireCondition($actualScore === $ctrlScore && $actualScore > 0, "F05-S2: persisted score {$actualScore} != sequential control {$ctrlScore}.");
+};
+
+$workerScript = __DIR__ . '/concurrency-worker.php';
+$concClockEpoch = 1_793_793_600;
+$concClock = new FixedClock((new DateTimeImmutable())->setTimestamp($concClockEpoch));
+
+// Scenario 1 (DEC-036 / DEC-048-050): competing same-permit settlement vs fresh single-settlement control.
+$s1CtrlNs = 'consumer-concurrency-s1-ctrl';
+$s1ConcNs = 'consumer-concurrency-s1';
+$s1Build = static function (string $ns) use ($raw, $admissionTrustDomain, $admissionStateSecret, $concClock): RateLimiterRuntimeInterface {
+    $cfg = new RateLimiterConfig('conc-key', 'conc-fp', 'cvh', null, null, 'conc-bind', null, $admissionTrustDomain, $admissionStateSecret);
+    $rt = RateLimiterBuilder::fromFullCapabilityStore($cfg, new RedisFullCapabilityStore($raw, $ns), new RecordingFailureSignalEmitter())
+        ->withPolicy(new LoginProtectionAdmissionPolicy())
+        ->withClock($concClock)
+        ->build();
+    requireCondition($rt instanceof AdmissionFenceControlInterface, 'F05-S1: admission fence interface missing.');
+    $rt->openAdmissionFence('login');
+    return $rt;
+};
+$s1Ctx = new RateLimitContextDTO('203.0.113.201', 'ConcurrencyTest/1.0', 'conc-s1-acct');
+$s1CtrlRt = $s1Build($s1CtrlNs);
+$s1CtrlPermit = $s1CtrlRt->limit($s1Ctx, RateLimitCommand::checkOnly('login_protection'))->metadata?->permit;
+requireCondition(is_string($s1CtrlPermit) && $s1CtrlPermit !== '', 'F05-S1 control: permit not issued.');
+$s1CtrlSettle = $s1CtrlRt->limit($s1Ctx, new RateLimitCommand('login_protection', 1, false, true, false, $s1CtrlPermit));
+$s1CtrlPost = $s1CtrlRt->limit($s1Ctx, RateLimitCommand::checkOnly('login_protection'));
+
+$s1ConcRt = $s1Build($s1ConcNs);
+$s1ConcPermit = $s1ConcRt->limit($s1Ctx, RateLimitCommand::checkOnly('login_protection'))->metadata?->permit;
+requireCondition(is_string($s1ConcPermit) && $s1ConcPermit !== '', 'F05-S1 concurrent: permit not issued.');
+$s1SpecBase = [
+    'scenario' => 'admission_settle',
+    'host' => $host,
+    'port' => (int) $port,
+    'namespace' => $s1ConcNs,
+    'clock' => $concClockEpoch,
+    'keySecret' => 'conc-key',
+    'fingerprintSecret' => 'conc-fp',
+    'environment' => 'cvh',
+    'bindingSecret' => 'conc-bind',
+    'trustDomain' => $admissionTrustDomain,
+    'stateSecret' => $admissionStateSecret,
+    'accountId' => 'conc-s1-acct',
+    'ip' => '203.0.113.201',
+    'permit' => $s1ConcPermit,
+];
+$s1Run = ConcurrencyCoordinator::run($workerScript, [$s1SpecBase, $s1SpecBase]);
+$s1ConcPost = $s1ConcRt->limit($s1Ctx, RateLimitCommand::checkOnly('login_protection'));
+$assertPermitSettlementConcurrency(
+    $s1Run,
+    $s1CtrlSettle->metadata?->cause,
+    $s1CtrlSettle->decision,
+    $s1CtrlSettle->blockLevel,
+    $s1ConcPost->decision,
+    $s1CtrlPost->decision,
+);
+
+// Scenario 2 (DEC-051 / DEC-041): competing request-atomic score evaluation vs fresh sequential control.
+$s2CtrlNs = 'consumer-concurrency-s2-ctrl';
+$s2ConcNs = 'consumer-concurrency-s2';
+$s2Build = static function (string $ns) use ($raw, $concClock): RateLimiterRuntimeInterface {
+    $cfg = new RateLimiterConfig('conc-key', 'conc-fp', 'cvh');
+    return RateLimiterBuilder::fromFullCapabilityStore($cfg, new RedisFullCapabilityStore($raw, $ns), new RecordingFailureSignalEmitter())
+        ->withPolicy(new LoginProtectionPolicy())
+        ->withClock($concClock)
+        ->build();
+};
+$s2Ctx = new RateLimitContextDTO('203.0.113.202', 'ConcurrencyTest/1.0', 'conc-s2-acct', ['device' => 'conc-fp']);
+$s2CtrlRt = $s2Build($s2CtrlNs);
+$s2ConcRt = $s2Build($s2ConcNs);
+$s2CtrlRt->limit($s2Ctx, RateLimitCommand::recordFailure('login_protection'));
+$s2CtrlRt->limit($s2Ctx, RateLimitCommand::recordFailure('login_protection'));
+$s2CtrlPost = $s2CtrlRt->limit($s2Ctx, RateLimitCommand::checkOnly('login_protection'));
+requireCondition($s2CtrlPost->decision === RateLimitResultDTO::DECISION_SOFT_BLOCK && $s2CtrlPost->blockLevel === 1, 'F05-S2 control: expected SOFT_BLOCK at score 6.');
+
+$s2ReadAccountScore = static function (string $ns) use ($raw): int {
+    $prefix = 'maatify:rate-limiter:v1:' . hash('sha256', $ns) . ':score:';
+    $scores = [];
+    foreach (redisKeys($raw) as $k) {
+        if (str_starts_with($k, $prefix)) {
+            $m = redisHashMap($raw->execute(['HGETALL', $k]));
+            if (isset($m['value'])) {
+                $scores[] = (int) $m['value'];
+            }
+        }
+    }
+    requireCondition(count($scores) > 0, "F05-S2: no persisted score found in namespace {$ns}.");
+    return max($scores);
+};
+$s2CtrlScore = $s2ReadAccountScore($s2CtrlNs);
+
+$s2SpecBase = [
+    'scenario' => 'score_evaluate',
+    'host' => $host,
+    'port' => (int) $port,
+    'namespace' => $s2ConcNs,
+    'clock' => $concClockEpoch,
+    'keySecret' => 'conc-key',
+    'fingerprintSecret' => 'conc-fp',
+    'environment' => 'cvh',
+    'accountId' => 'conc-s2-acct',
+    'ip' => '203.0.113.202',
+];
+$s2Run = ConcurrencyCoordinator::run($workerScript, [$s2SpecBase, $s2SpecBase]);
+$s2ConcPost = $s2ConcRt->limit($s2Ctx, RateLimitCommand::checkOnly('login_protection'));
+$s2ConcScore = $s2ReadAccountScore($s2ConcNs);
+$assertScoreConcurrency($s2Run, $s2ConcPost->decision, $s2ConcPost->blockLevel, $s2ConcScore, $s2CtrlScore);
+
+// Permanent detector controls: reject no-overlap impostor, worker failure, and incorrect outcome/state.
+$rejectedNoOverlap = false;
+try {
+    ConcurrencyCoordinator::run($workerScript, [$s2SpecBase + ['namespace' => 'conc-det-nooverlap', 'fault' => 'no_overlap'], $s2SpecBase + ['namespace' => 'conc-det-nooverlap']]);
+} catch (RuntimeException) {
+    $rejectedNoOverlap = true;
+}
+requireCondition($rejectedNoOverlap, 'F05 detector control failed: serial/no-overlap impostor was not rejected.');
+
+$rejectedWorkerFailure = false;
+try {
+    ConcurrencyCoordinator::run($workerScript, [$s2SpecBase + ['namespace' => 'conc-det-fail', 'fault' => 'exit_nonzero'], $s2SpecBase + ['namespace' => 'conc-det-fail']]);
+} catch (RuntimeException) {
+    $rejectedWorkerFailure = true;
+}
+requireCondition($rejectedWorkerFailure, 'F05 detector control failed: nonzero worker exit was not rejected.');
+
+$rejectedBadOutcome = false;
+try {
+    $badWorker = ['inFlightSignaled' => true, 'failureMode' => 'NORMAL', 'failureSignals' => 0, 'cause' => $s1CtrlSettle->metadata?->cause, 'decision' => $s1CtrlSettle->decision, 'blockLevel' => $s1CtrlSettle->blockLevel];
+    $assertPermitSettlementConcurrency(
+        ['overlapVerified' => true, 'workers' => [$badWorker, $badWorker]],
+        $s1CtrlSettle->metadata?->cause,
+        $s1CtrlSettle->decision,
+        $s1CtrlSettle->blockLevel,
+        $s1ConcPost->decision,
+        $s1CtrlPost->decision,
+    );
+} catch (RuntimeException) {
+    $rejectedBadOutcome = true;
+}
+requireCondition($rejectedBadOutcome, 'F05 detector control failed: double-accepted permit outcome was not rejected.');
+
+$rejectedBadScore = false;
+try {
+    $assertScoreConcurrency($s2Run, RateLimitResultDTO::DECISION_ALLOW, 0, $s2CtrlScore - 1, $s2CtrlScore);
+} catch (RuntimeException) {
+    $rejectedBadScore = true;
+}
+requireCondition($rejectedBadScore, 'F05 detector control failed: lost score update was not rejected.');
+
+$concurrencySummary = [
+    'permitSettlement' => [
+        'overlapVerified' => $s1Run['overlapVerified'],
+        'pids' => array_column($s1Run['workers'], 'pid'),
+        'causes' => array_column($s1Run['workers'], 'cause'),
+        'postDecision' => $s1ConcPost->decision,
+        'matchesControl' => $s1ConcPost->decision === $s1CtrlPost->decision,
+    ],
+    'scoreEvaluation' => [
+        'overlapVerified' => $s2Run['overlapVerified'],
+        'pids' => array_column($s2Run['workers'], 'pid'),
+        'postDecision' => $s2ConcPost->decision,
+        'postBlockLevel' => $s2ConcPost->blockLevel,
+        'persistedScore' => $s2ConcScore,
+        'controlScore' => $s2CtrlScore,
+    ],
+    'detectorControls' => [
+        'rejectedNoOverlap' => $rejectedNoOverlap,
+        'rejectedWorkerFailure' => $rejectedWorkerFailure,
+        'rejectedBadOutcome' => $rejectedBadOutcome,
+        'rejectedBadScore' => $rejectedBadScore,
+    ],
+];
+
 $keys = redisKeys($raw);
 requireCondition(count($keys) > 0, 'No Redis persistence was observable.');
-echo json_encode(['status' => 'PASS', 'packageInstallPath' => $installPath, 'productionAutoload' => true, 'packageTestNamespaceAvailable' => false, 'reentryTiming' => ['loginLevel' => $reentryLoginHard->blockLevel, 'otpLevel' => $reentryOtpHard->blockLevel, 'customLevel' => $customHard->blockLevel, 'sharedWaitSeconds' => $sharedWaitSeconds], 'login' => ['checkOnly' => resultShape($loginCheck), 'recordFailure' => resultShape($loginFailure), 'recordSuccess' => resultShape($loginSuccess), 'progression' => array_map('resultShape', $loginProgression), 'persistenceProof' => true, 'postPunishmentReentry' => ['checkOnly' => resultShape($reentryLoginCheck), 'claim' => $reentryLoginClaim, 'secondClaim' => $reentryLoginSecondClaim]], 'otp' => resultShape($otp), 'otpPostPunishmentReentry' => ['checkOnly' => resultShape($reentryOtpCheck), 'claim' => $reentryOtpClaim, 'secondClaim' => $reentryOtpSecondClaim], 'customOptIn' => ['checkOnly' => resultShape($customCheck), 'claim' => $customClaim, 'secondClaim' => $customSecondClaim], 'apiHeavy' => resultShape($api), 'credentialSpray' => array_map('resultShape', $spray), 'sprayLifecycle' => ['recordSuccess' => resultShape($spraySuccess), 'subjectFourCheckOnly' => resultShape($spraySubjectFour)], 'trustedSession' => resultShape($trusted), 'untrustedFollowUp' => resultShape($untrustedFollowUp), 'trustedNonK1' => resultShape($trustedNonK1), 'rotations' => $rotationCases, 'budgetMigration' => ['previousCount' => (int) $previousBudgetMap['count'], 'currentCount' => (int) $currentBudgetMap['count'], 'epochStartPreserved' => true, 'previousReadOnly' => true], 'simpleThrottle' => ['consume1' => simpleResultShape($simpleFirst), 'consume2' => simpleResultShape($simpleSecond), 'consume3Denied' => simpleResultShape($simpleThird), 'newRedisKeys' => count($simpleNewKeys), 'rawSubjectHiddenFromKeys' => true, 'unknownPolicyRejected' => $unknownSimplePolicyRejected, 'weighted' => ['cost2' => simpleResultShape($weightedFirst), 'cost3' => simpleResultShape($weightedSecond), 'cost6Denied' => simpleResultShape($weightedDenied), 'persistedCount' => $weightedSnapshot->count, 'operationalRemaining' => $weightedSnapshot->remaining, 'stableResetAt' => $weightedFirst->resetAt === $weightedDenied->resetAt], 'rotation' => ['oldGeneration' => simpleResultShape($simpleOldResult), 'migratedIntoCurrent' => simpleResultShape($simpleMigrated), 'previousReadOnly' => $simplePreviousStateAfter === $simplePreviousStateBefore], 'backendFailure' => simpleResultShape($simpleFailureResult), 'storeRateLimiterExceptionPropagates' => $simpleRateLimiterExceptionPropagated], 'failureSemantics' => ['login' => resultShape($loginFailureMode), 'otp' => resultShape($otpFailureMode), 'apiHeavy' => resultShape($apiFailureMode)], 'customFallbackConfiguration' => ['auth' => ['enteredFallback' => resultShape($customSemanticAuthFallback[2]), 'accountCapAllowed' => resultShape($customSemanticAuthFallback[6]), 'accountCapExceeded' => resultShape($customSemanticAuthFallback[7])], 'api' => ['ipUaCapAllowed' => resultShape($customApiFallback[79]), 'ipUaCapExceeded' => resultShape($customApiFallback[80])]], 'circuit' => ['openGuard' => resultShape($openGuardResult), 'halfOpenProbe' => resultShape($halfOpenResult), 'closedRecovery' => resultShape($closedResult), 'normalWorkloadSuppressedWhileOpen' => true, 'signalCount' => count($circuitSignals->signals()), 'signalTypes' => array_values(array_unique(array_map(static fn($signal): string => $signal->type, $circuitSignals->signals())))], 'extRedisCompatibility' => ['pingRepresentation' => get_debug_type($phpRedisPing), 'healthy' => true, 'emptyRedisFirstRequest' => true, 'circuitRecovered' => true, 'wrongTypeCircuitState' => $wrongTypeFailure], 'admission' => $admissionSummary, 'redisPersistence' => ['keyCount' => count($keys)], 'failureSignals' => count($signals->signals())], JSON_THROW_ON_ERROR) . PHP_EOL;
+echo json_encode(['status' => 'PASS', 'packageInstallPath' => $installPath, 'productionAutoload' => true, 'packageTestNamespaceAvailable' => false, 'reentryTiming' => ['loginLevel' => $reentryLoginHard->blockLevel, 'otpLevel' => $reentryOtpHard->blockLevel, 'customLevel' => $customHard->blockLevel, 'sharedWaitSeconds' => $sharedWaitSeconds], 'login' => ['checkOnly' => resultShape($loginCheck), 'recordFailure' => resultShape($loginFailure), 'recordSuccess' => resultShape($loginSuccess), 'progression' => array_map('resultShape', $loginProgression), 'persistenceProof' => true, 'postPunishmentReentry' => ['checkOnly' => resultShape($reentryLoginCheck), 'claim' => $reentryLoginClaim, 'secondClaim' => $reentryLoginSecondClaim]], 'otp' => resultShape($otp), 'otpPostPunishmentReentry' => ['checkOnly' => resultShape($reentryOtpCheck), 'claim' => $reentryOtpClaim, 'secondClaim' => $reentryOtpSecondClaim], 'customOptIn' => ['checkOnly' => resultShape($customCheck), 'claim' => $customClaim, 'secondClaim' => $customSecondClaim], 'apiHeavy' => resultShape($api), 'credentialSpray' => array_map('resultShape', $spray), 'sprayLifecycle' => ['recordSuccess' => resultShape($spraySuccess), 'subjectFourCheckOnly' => resultShape($spraySubjectFour)], 'trustedSession' => resultShape($trusted), 'untrustedFollowUp' => resultShape($untrustedFollowUp), 'trustedNonK1' => resultShape($trustedNonK1), 'rotations' => $rotationCases, 'budgetMigration' => ['previousCount' => (int) $previousBudgetMap['count'], 'currentCount' => (int) $currentBudgetMap['count'], 'epochStartPreserved' => true, 'previousReadOnly' => true], 'simpleThrottle' => ['consume1' => simpleResultShape($simpleFirst), 'consume2' => simpleResultShape($simpleSecond), 'consume3Denied' => simpleResultShape($simpleThird), 'newRedisKeys' => count($simpleNewKeys), 'rawSubjectHiddenFromKeys' => true, 'unknownPolicyRejected' => $unknownSimplePolicyRejected, 'weighted' => ['cost2' => simpleResultShape($weightedFirst), 'cost3' => simpleResultShape($weightedSecond), 'cost6Denied' => simpleResultShape($weightedDenied), 'persistedCount' => $weightedSnapshot->count, 'operationalRemaining' => $weightedSnapshot->remaining, 'stableResetAt' => $weightedFirst->resetAt === $weightedDenied->resetAt], 'rotation' => ['oldGeneration' => simpleResultShape($simpleOldResult), 'migratedIntoCurrent' => simpleResultShape($simpleMigrated), 'previousReadOnly' => $simplePreviousStateAfter === $simplePreviousStateBefore], 'backendFailure' => simpleResultShape($simpleFailureResult), 'storeRateLimiterExceptionPropagates' => $simpleRateLimiterExceptionPropagated], 'failureSemantics' => ['login' => resultShape($loginFailureMode), 'otp' => resultShape($otpFailureMode), 'apiHeavy' => resultShape($apiFailureMode)], 'customFallbackConfiguration' => ['auth' => ['enteredFallback' => resultShape($customSemanticAuthFallback[2]), 'accountCapAllowed' => resultShape($customSemanticAuthFallback[6]), 'accountCapExceeded' => resultShape($customSemanticAuthFallback[7])], 'api' => ['ipUaCapAllowed' => resultShape($customApiFallback[79]), 'ipUaCapExceeded' => resultShape($customApiFallback[80])]], 'circuit' => ['openGuard' => resultShape($openGuardResult), 'halfOpenProbe' => resultShape($halfOpenResult), 'closedRecovery' => resultShape($closedResult), 'normalWorkloadSuppressedWhileOpen' => true, 'signalCount' => count($circuitSignals->signals()), 'signalTypes' => array_values(array_unique(array_map(static fn($signal): string => $signal->type, $circuitSignals->signals())))], 'extRedisCompatibility' => ['pingRepresentation' => get_debug_type($phpRedisPing), 'healthy' => true, 'emptyRedisFirstRequest' => true, 'circuitRecovered' => true, 'wrongTypeCircuitState' => $wrongTypeFailure], 'admission' => $admissionSummary, 'concurrency' => $concurrencySummary, 'redisPersistence' => ['keyCount' => count($keys)], 'failureSignals' => count($signals->signals())], JSON_THROW_ON_ERROR) . PHP_EOL;
