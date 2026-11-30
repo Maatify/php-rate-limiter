@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Composer\InstalledVersions;
+use ConsumerVerification\ConcurrencyCoordinator;
+use ConsumerVerification\ConcurrencyFixture;
+use ConsumerVerification\ConcurrencyVerificationException;
 use ConsumerVerification\FixedClock;
 use ConsumerVerification\RecordingFailureSignalEmitter;
 use ConsumerVerification\RespRedisCommandExecutor;
@@ -1308,6 +1311,532 @@ requireCondition($cvh7ClosedInvalid->metadata?->cause === 'permit_unknown', 'CVH
 
 $admissionSummary = ['cvh1' => ['variantFenceClosed' => $cvh1Variant, 'preset' => $cvh1Preset], 'cvh2' => resultShape($cvh2Refused), 'cvh3' => resultShape($cvh3), 'cvh4' => resultShape($cvh4), 'cvh5' => resultShape($cvh5Second), 'cvh6' => ['reporting' => resultShape($cvh6Reporting), 'droppingAdmitted' => $cvh6Dropped], 'cvh7' => ['configRejectionsBeforeRedis' => true, 'epochAfterTwoOuterRotations' => 1, 'revokedStayedU' => $cvh7OldRevoked->metadata?->cause, 'reissuedStayedP' => $cvh7ValidReissued->decision, 'closedFenceDuplicate' => $cvh7ClosedDup->metadata?->cause, 'closedFenceInvalid' => $cvh7ClosedInvalid->metadata?->cause]];
 
+// Shared-state concurrency verification (G5-F05 / #322): independent consumer processes and Redis connections,
+// verified in-flight overlap at the first public executor call, and public operational-reader state oracles.
+// Every runtime, reader and worker is built from ConcurrencyFixture with one complete specification, so the
+// effective config, clock, policy and context (IP, UA, account, device fingerprint) are identical by construction.
+$concurrencyFixtureBase = [
+    'host' => $host,
+    'port' => (int) $port,
+    'clock' => 1_793_793_600,
+    'keySecret' => 'conc-key',
+    'fingerprintSecret' => 'conc-fp',
+    'environment' => 'cvh',
+    'userAgent' => 'ConcurrencyVerification/1.0',
+    'deviceFingerprint' => 'conc-device',
+    'fault' => 'none',
+];
+$concurrencyNamespaces = [];
+$workerScript = __DIR__ . '/concurrency-worker.php';
+// array_replace, not `+`: the override must win (F323-03).
+$concSpec = static fn(array $overrides): array => ConcurrencyFixture::validate(array_replace($concurrencyFixtureBase, $overrides));
+$concOutcome = static fn(array $w): array => [$w['decision'], $w['blockLevel'], $w['failureMode'], $w['cause'], $w['scope']];
+$concResultOutcome = static fn(RateLimitResultDTO $r): array => [$r->decision, $r->blockLevel, $r->failureMode, $r->metadata?->cause, $r->metadata?->context?->scope];
+$concCheckOutcome = static fn(RateLimitResultDTO $r): array => [$r->decision, $r->blockLevel, $r->failureMode, $r->metadata?->cause];
+// Public Operational Read (DEC-012/032/046): a new reader graph over a new Redis connection for every read.
+$concSnapshot = static function (array $spec) use ($host, $port): array {
+    $reader = ConcurrencyFixture::builder($spec, new RespRedisCommandExecutor($host, (int) $port), new RecordingFailureSignalEmitter())->buildOperationalReader();
+    $snapshot = $reader->readScorePolicy(ConcurrencyFixture::context($spec), ConcurrencyFixture::POLICY);
+    requireCondition($snapshot->backendHealthy, 'F05: operational reader reported an unhealthy backend.');
+
+    return json_decode(json_encode($snapshot, JSON_THROW_ON_ERROR), true, 32, JSON_THROW_ON_ERROR);
+};
+// Named material state: K1 (IP) and K4/K5 (account, E1) scores, K4 hard block and the account budget.
+$concMaterial = static fn(array $snapshot): array => [
+    'k1' => $snapshot['scopes']['k1']['effectiveScore'],
+    'k4' => $snapshot['scopes']['k4']['effectiveScore'] ?? null,
+    'k5' => $snapshot['scopes']['k5']['effectiveScore'] ?? null,
+    'k4HardBlockLevel' => $snapshot['scopes']['k4']['activeHardBlock']['level'] ?? null,
+    'accountBudget' => $snapshot['budget']['accountBudget']['count'] ?? 0,
+];
+$concRequireMaterial = static function (array $snapshot, array $expected, string $label) use ($concMaterial): void {
+    $actual = $concMaterial($snapshot);
+    requireCondition($actual === $expected, "F05 {$label}: material state " . json_encode($actual) . ' != expected ' . json_encode($expected) . '.');
+};
+$concEmpty = ['k1' => 0, 'k4' => 0, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 0];
+$concFresh = static function (array $spec) use (&$concurrencyNamespaces, $concSnapshot, $concRequireMaterial, $concEmpty): array {
+    requireCondition(! in_array($spec['namespace'], $concurrencyNamespaces, true), "F05: namespace {$spec['namespace']} reused.");
+    $concurrencyNamespaces[] = $spec['namespace'];
+    $snapshot = $concSnapshot($spec);
+    $concRequireMaterial($snapshot, $concEmpty, "fresh namespace {$spec['namespace']}");
+
+    return $snapshot;
+};
+$concRuntime = static function (array $spec, RecordingFailureSignalEmitter $emitter) use ($raw): RateLimiterRuntimeInterface {
+    $runtime = ConcurrencyFixture::builder($spec, $raw, $emitter)->build();
+    if ($spec['scenario'] === ConcurrencyFixture::SCENARIO_ADMISSION_SETTLE) {
+        requireCondition($runtime instanceof AdmissionFenceControlInterface, 'F05-S1: admission fence interface missing.');
+        $runtime->openAdmissionFence('login');
+    }
+
+    return $runtime;
+};
+$concFail = static function (string $check, string $message): never {
+    throw new ConcurrencyVerificationException($check, $message);
+};
+$concValidWorker = static function (array $w, string $prefix) use ($concFail): void {
+    foreach (['decision', 'blockLevel', 'failureMode', 'cause', 'scope', 'inFlightSignaled', 'failureSignals'] as $field) {
+        if (! array_key_exists($field, $w)) {
+            $concFail("{$prefix}_WORKER_INVALID", "{$prefix}: worker result lacks {$field}: " . json_encode($w));
+        }
+    }
+    if (! in_array($w['decision'], [RateLimitResultDTO::DECISION_ALLOW, RateLimitResultDTO::DECISION_SOFT_BLOCK, RateLimitResultDTO::DECISION_HARD_BLOCK], true)
+        || ! is_int($w['blockLevel']) || $w['inFlightSignaled'] !== true) {
+        $concFail("{$prefix}_WORKER_INVALID", "{$prefix}: worker result is not a valid public outcome: " . json_encode($w));
+    }
+    if ($w['failureMode'] !== 'NORMAL' || $w['failureSignals'] !== 0) {
+        $concFail("{$prefix}_WORKER_FALLBACK", "{$prefix}: worker left the normal path (failureMode/signals): " . json_encode($w));
+    }
+};
+$concOverlap = static function (array $run, string $prefix) use ($concFail): void {
+    if (($run['overlapVerified'] ?? false) !== true || count($run['workers'] ?? []) !== 2) {
+        $concFail("{$prefix}_OVERLAP", "{$prefix}: two workers with verified in-flight overlap are required.");
+    }
+};
+
+// Scenario 1 (DEC-036 / DEC-048-050): two processes settle the same permit concurrently. Exactly one settlement
+// is accepted and one is permit_duplicate; the public state equals one independent sequential settlement.
+$assertPermitSettlement = static function (array $obs, array $exp) use ($concOverlap, $concValidWorker, $concOutcome, $concFail): void {
+    $concOverlap($obs['run'], 'S1');
+    $accepted = 0;
+    $duplicates = 0;
+    foreach ($obs['run']['workers'] as $w) {
+        $concValidWorker($w, 'S1');
+        $outcome = $concOutcome($w);
+        if ($outcome === $exp['acceptedOutcome']) {
+            $accepted++;
+        } elseif ($outcome === $exp['duplicateOutcome']) {
+            $duplicates++;
+        } else {
+            $concFail('S1_WORKER_OUTCOME', 'S1: worker outcome matches neither the control settlement nor the control duplicate: ' . json_encode($w));
+        }
+    }
+    if ($accepted !== 1 || $duplicates !== 1) {
+        $concFail('S1_ACCEPT_COUNT', "S1: expected exactly 1 accepted settlement and 1 permit_duplicate, got accepted={$accepted}, duplicates={$duplicates}.");
+    }
+    if ($obs['pre'] !== $exp['pre']) {
+        $concFail('S1_PRE_STATE', 'S1: pre-settlement state differs from the control pre-state.');
+    }
+    if ($obs['post'] === $obs['pre']) {
+        $concFail('S1_MISSING_EFFECT', 'S1: the accepted settlement left no state effect.');
+    }
+    if ($obs['post'] === $exp['repeated']) {
+        $concFail('S1_REPEATED_EFFECT', 'S1: the state shows a repeated settlement effect.');
+    }
+    if ($obs['post'] !== $exp['single']) {
+        $concFail('S1_STATE_MISMATCH', 'S1: post-settlement state differs from the single-settlement control.');
+    }
+    if ($obs['replayOutcome'] !== $exp['duplicateOutcome']) {
+        $concFail('S1_REPLAY_NOT_DUPLICATE', 'S1: replaying the permit after the race was not permit_duplicate: ' . json_encode($obs['replayOutcome']));
+    }
+    if ($obs['afterReplay'] !== $obs['post']) {
+        $concFail('S1_REPLAY_MUTATED', 'S1: the duplicate replay changed the state.');
+    }
+    // DEC-036: the accepted failure outcome also adds its subject to the source failure set (admission scope U).
+    if ($obs['admissionProbe'] === $exp['admissionUnapplied']) {
+        $concFail('S1_ADMISSION_MISSING', 'S1: the source failure set shows no settled failure for the raced subject.');
+    }
+    if ($obs['admissionProbe'] !== $exp['admissionApplied']) {
+        $concFail('S1_ADMISSION_MISMATCH', 'S1: the admission probe differs from the single-settlement control: ' . json_encode($obs['admissionProbe']));
+    }
+    if ($obs['postCheck'] !== $exp['postCheck']) {
+        $concFail('S1_POST_CHECK', 'S1: post-settlement checkOnly differs from the control: ' . json_encode($obs['postCheck']));
+    }
+};
+
+$s1Spec = static fn(string $namespace) => $concSpec([
+    'scenario' => ConcurrencyFixture::SCENARIO_ADMISSION_SETTLE,
+    'namespace' => $namespace,
+    'ip' => '2001:db8:f05:1::1',
+    'accountId' => 'conc-s1-acct',
+    'bindingSecret' => 'conc-bind',
+    'trustDomain' => $admissionTrustDomain,
+    'stateSecret' => $admissionStateSecret,
+]);
+$s1Emitter = new RecordingFailureSignalEmitter();
+// Admission-scope fixture: the source failure cap is 4 distinct failing subjects per source (IPv6 /64). Every S1
+// namespace first settles 3 failures of other subjects from distinct addresses in the same /64 (so no score of the
+// probe context is raised), so the raced settlement is the 4th member: applied, a new subject from that source is
+// refused with source_failure_cap; unapplied (or only pending), it is admitted.
+$s1OtherSubject = static function (array $spec, string $suffix): array {
+    $ip = "2001:db8:f05:1::{$suffix}";
+    requireCondition(filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false, "F05-S1: {$ip} is not an IPv6 address in the source /64.");
+
+    return array_replace($spec, ['ip' => $ip, 'accountId' => "conc-s1-{$suffix}"]);
+};
+$s1AdmissionProbe = static fn(RateLimiterRuntimeInterface $rt, array $spec, string $suffix): array => $concResultOutcome(
+    $rt->limit(ConcurrencyFixture::context($s1OtherSubject($spec, $suffix)), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY)),
+);
+$s1Seed = static function (string $namespace) use ($s1Spec, $s1OtherSubject, $concFresh, $concRuntime, $concResultOutcome, $s1Emitter): array {
+    $spec = $s1Spec($namespace);
+    $concFresh($spec);
+    $runtime = $concRuntime($spec, $s1Emitter);
+    foreach (['a1', 'a2', 'a3'] as $suffix) {
+        $other = $s1OtherSubject($spec, $suffix);
+        $otherCheck = $runtime->limit(ConcurrencyFixture::context($other), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY));
+        requireCondition(is_string($otherCheck->metadata?->permit), "F05-S1 {$namespace}: failure-set seed permit {$suffix} not issued.");
+        $otherSettle = $runtime->limit(ConcurrencyFixture::context($other), ConcurrencyFixture::command(array_replace($other, ['permit' => $otherCheck->metadata->permit])));
+        requireCondition($concResultOutcome($otherSettle) === [RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', null, null], "F05-S1 {$namespace}: failure-set seed {$suffix} was not settled.");
+    }
+    $check = $runtime->limit(ConcurrencyFixture::context($spec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY));
+    $permit = $check->metadata?->permit;
+    requireCondition($check->decision === RateLimitResultDTO::DECISION_ALLOW && is_string($permit) && $permit !== '', "F05-S1 {$namespace}: permit not issued.");
+
+    return [$runtime, array_replace($spec, ['permit' => $permit])];
+};
+$s1Settle = static fn(RateLimiterRuntimeInterface $rt, array $spec): RateLimitResultDTO => $rt->limit(ConcurrencyFixture::context($spec), ConcurrencyFixture::command($spec));
+
+// Control A: one sequential settlement, its duplicate replay and the following checkOnly.
+[$s1CtrlRt, $s1CtrlSpec] = $s1Seed('consumer-concurrency-s1-ctrl-single');
+$s1CtrlPre = $concSnapshot($s1CtrlSpec);
+$s1CtrlSettle = $s1Settle($s1CtrlRt, $s1CtrlSpec);
+$s1CtrlSingle = $concSnapshot($s1CtrlSpec);
+$s1CtrlReplay = $s1Settle($s1CtrlRt, $s1CtrlSpec);
+requireCondition($concSnapshot($s1CtrlSpec) === $s1CtrlSingle, 'F05-S1 control: duplicate replay changed the state.');
+$s1CtrlAdmission = $s1AdmissionProbe($s1CtrlRt, $s1CtrlSpec, 'f1');
+$s1CtrlPostCheck = $s1CtrlRt->limit(ConcurrencyFixture::context($s1CtrlSpec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY));
+// Control B: two legitimate settlements (two permits): the state a repeated settlement effect would leave.
+[$s1RepRt, $s1RepSpec] = $s1Seed('consumer-concurrency-s1-ctrl-repeated');
+$s1Settle($s1RepRt, $s1RepSpec);
+$s1RepSecond = $s1RepRt->limit(ConcurrencyFixture::context($s1RepSpec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY))->metadata?->permit;
+requireCondition(is_string($s1RepSecond) && $s1RepSecond !== '', 'F05-S1 repeated control: second permit not issued.');
+$s1Settle($s1RepRt, array_replace($s1RepSpec, ['permit' => $s1RepSecond]));
+$s1CtrlRepeated = $concSnapshot($s1RepSpec);
+// Control C: the replay probe on a still-unsettled permit settles it, so a replay that answers permit_duplicate
+// discriminates an applied settlement from an unapplied one.
+// The same namespace also gives the missing-effect admission control: with the raced subject's permit issued but
+// not settled, a new subject from the source is admitted; after the settlement, another new subject is refused.
+[$s1UnsRt, $s1UnsSpec] = $s1Seed('consumer-concurrency-s1-ctrl-unsettled');
+$s1UnsAdmission = $s1AdmissionProbe($s1UnsRt, $s1UnsSpec, 'f1');
+$s1UnsProbe = $s1Settle($s1UnsRt, $s1UnsSpec);
+$s1UnsAfter = $concSnapshot($s1UnsSpec);
+$s1UnsAdmissionAfter = $s1AdmissionProbe($s1UnsRt, $s1UnsSpec, 'f2');
+
+$s1Expected = [
+    'pre' => $s1CtrlPre,
+    'single' => $s1CtrlSingle,
+    'repeated' => $s1CtrlRepeated,
+    'acceptedOutcome' => $concResultOutcome($s1CtrlSettle),
+    'duplicateOutcome' => $concResultOutcome($s1CtrlReplay),
+    'postCheck' => $concCheckOutcome($s1CtrlPostCheck),
+    'admissionApplied' => $s1CtrlAdmission,
+    'admissionUnapplied' => $s1UnsAdmission,
+];
+// Explicit expected control behavior of the chosen fixture (LoginProtectionAdmissionPolicy, one failure outcome).
+// K1 is keyed on the IPv6 /64, so the 3 failure-set seeds put it at 15 before the raced settlement; K4 and the
+// account budget belong to the raced account alone.
+$concRequireMaterial($s1CtrlPre, ['k1' => 15, 'k4' => 0, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 0], 'S1 control pre-state');
+$concRequireMaterial($s1CtrlSingle, ['k1' => 20, 'k4' => 3, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 1], 'S1 single-settlement control');
+$concRequireMaterial($s1CtrlRepeated, ['k1' => 25, 'k4' => 6, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 2], 'S1 repeated-settlement control');
+requireCondition($s1Expected['acceptedOutcome'] === [RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', null, null], 'F05-S1 control: unexpected single-settlement outcome ' . json_encode($s1Expected['acceptedOutcome']));
+requireCondition($s1Expected['duplicateOutcome'] === [RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', 'permit_duplicate', 'permit'], 'F05-S1 control: unexpected duplicate outcome ' . json_encode($s1Expected['duplicateOutcome']));
+requireCondition($concResultOutcome($s1UnsProbe) === $s1Expected['acceptedOutcome'] && $s1UnsAfter === $s1CtrlSingle, 'F05-S1 control: the replay probe does not discriminate an unsettled permit.');
+$s1AdmissionRefused = [RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 'NORMAL', 'source_failure_cap', 'source'];
+requireCondition($s1Expected['admissionApplied'] === $s1AdmissionRefused, 'F05-S1 control: single settlement did not fill the source failure set: ' . json_encode($s1Expected['admissionApplied']));
+requireCondition($s1Expected['admissionUnapplied'] === [RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', null, null], 'F05-S1 control: unsettled permit already refused the source: ' . json_encode($s1Expected['admissionUnapplied']));
+requireCondition($s1UnsAdmissionAfter === $s1AdmissionRefused, 'F05-S1 control: settling the pending permit did not fill the source failure set.');
+
+// Concurrent run: seed one genuine permit, snapshot, then two workers settle it with verified overlap.
+[$s1ConcRt, $s1ConcSpec] = $s1Seed('consumer-concurrency-s1');
+$s1ConcPre = $concSnapshot($s1ConcSpec);
+$s1Run = ConcurrencyCoordinator::run($workerScript, [$s1ConcSpec, $s1ConcSpec]);
+$s1ConcPost = $concSnapshot($s1ConcSpec);
+$s1ConcReplay = $s1Settle($s1ConcRt, $s1ConcSpec);
+$s1ConcAfterReplay = $concSnapshot($s1ConcSpec);
+$s1ConcAdmission = $s1AdmissionProbe($s1ConcRt, $s1ConcSpec, 'f1');
+$s1ConcPostCheck = $s1ConcRt->limit(ConcurrencyFixture::context($s1ConcSpec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY));
+$s1Observed = [
+    'run' => $s1Run,
+    'pre' => $s1ConcPre,
+    'post' => $s1ConcPost,
+    'replayOutcome' => $concResultOutcome($s1ConcReplay),
+    'afterReplay' => $s1ConcAfterReplay,
+    'admissionProbe' => $s1ConcAdmission,
+    'postCheck' => $concCheckOutcome($s1ConcPostCheck),
+];
+$assertPermitSettlement($s1Observed, $s1Expected);
+requireCondition($s1Emitter->signals() === [], 'F05-S1: parent runtimes emitted failure signals.');
+
+// Scenario 2 (DEC-051 / DEC-041): two processes record a failure for the same account concurrently through the
+// request-atomic evaluation. The public state equals two sequential updates; no update is lost or duplicated.
+// The overlap is verified at the first executor call; a save conflict and retry are possible but not asserted.
+$assertScoreEvaluation = static function (array $obs, array $exp) use ($concOverlap, $concValidWorker, $concOutcome, $concFail): void {
+    $concOverlap($obs['run'], 'S2');
+    $outcomes = [];
+    foreach ($obs['run']['workers'] as $w) {
+        $concValidWorker($w, 'S2');
+        if (! in_array($concOutcome($w), $exp['sequentialOutcomes'], true)) {
+            $concFail('S2_WORKER_OUTCOME', 'S2: worker outcome is not one of the sequential first/second outcomes: ' . json_encode($w));
+        }
+        $outcomes[] = $concOutcome($w);
+    }
+    // DEC-051: no published decision from a discarded attempt; the unordered pair equals the sequential pair.
+    $canonical = static function (array $pair): array {
+        usort($pair, static fn(array $a, array $b): int => strcmp(json_encode($a, JSON_THROW_ON_ERROR), json_encode($b, JSON_THROW_ON_ERROR)));
+
+        return $pair;
+    };
+    if ($canonical($outcomes) !== $canonical($exp['sequentialOutcomes'])) {
+        $concFail('S2_OUTCOME_PAIR', 'S2: worker outcomes ' . json_encode($outcomes) . ' are not exactly the sequential pair.');
+    }
+    if ($obs['pre'] !== $exp['pre']) {
+        $concFail('S2_PRE_STATE', 'S2: pre-state differs from the control pre-state.');
+    }
+    if ($obs['post'] === $exp['pre']) {
+        $concFail('S2_MISSING_EFFECT', 'S2: neither update changed the state.');
+    }
+    if ($obs['post'] === $exp['one']) {
+        $concFail('S2_LOST_UPDATE', 'S2: the state shows only one of the two updates.');
+    }
+    if ($obs['post'] === $exp['three']) {
+        $concFail('S2_DUPLICATED_UPDATE', 'S2: the state shows a duplicated update.');
+    }
+    if ($obs['post'] !== $exp['two']) {
+        $concFail('S2_STATE_MISMATCH', 'S2: post state differs from the two-update sequential control.');
+    }
+    if ($obs['postCheck'] !== $exp['postCheck']) {
+        $concFail('S2_POST_CHECK', 'S2: post checkOnly differs from the control: ' . json_encode($obs['postCheck']));
+    }
+};
+
+$s2Spec = static fn(string $namespace) => $concSpec([
+    'scenario' => ConcurrencyFixture::SCENARIO_SCORE_EVALUATE,
+    'namespace' => $namespace,
+    'ip' => '203.0.113.202',
+    'accountId' => 'conc-s2-acct',
+]);
+$s2Emitter = new RecordingFailureSignalEmitter();
+$s2Sequential = static function (string $namespace, int $updates) use ($s2Spec, $concFresh, $concRuntime, $concSnapshot, $concResultOutcome, $concCheckOutcome, $s2Emitter): array {
+    $spec = $s2Spec($namespace);
+    $pre = $concFresh($spec);
+    $runtime = $concRuntime($spec, $s2Emitter);
+    $outcomes = [];
+    for ($i = 0; $i < $updates; $i++) {
+        $outcomes[] = $concResultOutcome($runtime->limit(ConcurrencyFixture::context($spec), ConcurrencyFixture::command($spec)));
+    }
+    $state = $concSnapshot($spec);
+    $check = $concCheckOutcome($runtime->limit(ConcurrencyFixture::context($spec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY)));
+
+    return ['pre' => $pre, 'state' => $state, 'outcomes' => $outcomes, 'postCheck' => $check];
+};
+$s2Ctrl1 = $s2Sequential('consumer-concurrency-s2-ctrl-one', 1);
+$s2Ctrl2 = $s2Sequential('consumer-concurrency-s2-ctrl-two', 2);
+$s2Ctrl3 = $s2Sequential('consumer-concurrency-s2-ctrl-three', 3);
+$s2Expected = [
+    'pre' => $s2Ctrl2['pre'],
+    'one' => $s2Ctrl1['state'],
+    'two' => $s2Ctrl2['state'],
+    'three' => $s2Ctrl3['state'],
+    'sequentialOutcomes' => $s2Ctrl2['outcomes'],
+    'postCheck' => $s2Ctrl2['postCheck'],
+];
+// Explicit expected control behavior of the chosen fixture (LoginProtectionPolicy, recordFailure).
+$concRequireMaterial($s2Expected['one'], ['k1' => 5, 'k4' => 3, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 1], 'S2 one-update control');
+$concRequireMaterial($s2Expected['two'], ['k1' => 10, 'k4' => 6, 'k5' => 0, 'k4HardBlockLevel' => null, 'accountBudget' => 2], 'S2 two-update control');
+$concRequireMaterial($s2Expected['three'], ['k1' => 15, 'k4' => 9, 'k5' => 0, 'k4HardBlockLevel' => 2, 'accountBudget' => 3], 'S2 three-update control');
+requireCondition($s2Expected['sequentialOutcomes'] === [[RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', null, null], [RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 'NORMAL', null, null]], 'F05-S2 control: unexpected sequential outcomes ' . json_encode($s2Expected['sequentialOutcomes']));
+requireCondition($s2Ctrl1['outcomes'][0] === $s2Expected['sequentialOutcomes'][0] && $s2Ctrl3['outcomes'][1] === $s2Expected['sequentialOutcomes'][1], 'F05-S2 control: sequential outcomes are not reproducible.');
+requireCondition($s2Expected['postCheck'] === [RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 'NORMAL', null], 'F05-S2 control: unexpected post-update checkOnly ' . json_encode($s2Expected['postCheck']));
+
+$s2ConcSpec = $s2Spec('consumer-concurrency-s2');
+$s2ConcPre = $concFresh($s2ConcSpec);
+$s2ConcRt = $concRuntime($s2ConcSpec, $s2Emitter);
+$s2Run = ConcurrencyCoordinator::run($workerScript, [$s2ConcSpec, $s2ConcSpec]);
+$s2ConcPost = $concSnapshot($s2ConcSpec);
+$s2ConcPostCheck = $s2ConcRt->limit(ConcurrencyFixture::context($s2ConcSpec), RateLimitCommand::checkOnly(ConcurrencyFixture::POLICY));
+$s2Observed = [
+    'run' => $s2Run,
+    'pre' => $s2ConcPre,
+    'post' => $s2ConcPost,
+    'postCheck' => $concCheckOutcome($s2ConcPostCheck),
+];
+$assertScoreEvaluation($s2Observed, $s2Expected);
+requireCondition($s2Emitter->signals() === [], 'F05-S2: parent runtimes emitted failure signals.');
+
+// Permanent detector controls (F323-03/04). Each must be rejected with the exact intended reason (and worker /
+// exit code where applicable); any other exception propagates and fails verification.
+$concExpectRejection = static function (string $label, callable $probe, string $reason, ?int $workerIndex = null, ?int $exitCode = null): array {
+    try {
+        $probe();
+    } catch (ConcurrencyVerificationException $e) {
+        requireCondition($e->reason === $reason, "F05 detector {$label}: rejected as {$e->reason} instead of {$reason}: {$e->getMessage()}");
+        requireCondition($workerIndex === null || $e->workerIndex === $workerIndex, "F05 detector {$label}: rejected for worker " . var_export($e->workerIndex, true) . " instead of {$workerIndex}.");
+        requireCondition($exitCode === null || $e->exitCode === $exitCode, "F05 detector {$label}: exit " . var_export($e->exitCode, true) . " instead of {$exitCode}.");
+        // Outer protection: a child the coordinator handed back unreaped is killed and reaped here (bounded), so no
+        // detector leaves an orphan behind.
+        $outerReaped = 0;
+        foreach ($e->unreapedProcesses as $index => $process) {
+            requireCondition(is_resource($process), "F05 detector {$label}: unreaped worker {$index} handle is not open.");
+            proc_terminate($process, 9);
+            $deadline = hrtime(true) + 5_000_000_000;
+            do {
+                $status = proc_get_status($process);
+                if ($status['running']) {
+                    usleep(10_000);
+                }
+            } while ($status['running'] && hrtime(true) < $deadline);
+            requireCondition(! $status['running'], "F05 detector {$label}: worker {$index} survived the outer termination.");
+            proc_close($process);
+            $outerReaped++;
+        }
+
+        return ['reason' => $e->reason, 'workerIndex' => $e->workerIndex, 'exitCode' => $e->exitCode, 'cleanupDiagnostics' => $e->cleanupDiagnostics, 'cleanupEvidence' => $e->cleanupEvidence, 'outerReaped' => $outerReaped];
+    }
+    throw new RuntimeException("F05 detector {$label}: probe was accepted (expected {$reason}).");
+};
+// Coordinator controls: fault on worker 0, a normal worker 1, each in its own fresh namespace.
+$concDetectorRun = static function (string $name, string $fault, array $options = []) use ($s2Spec, $concFresh, $workerScript): array {
+    $spec = $s2Spec("consumer-concurrency-det-{$name}");
+    $concFresh($spec);
+
+    return ConcurrencyCoordinator::run(
+        $workerScript,
+        [array_replace($spec, ['fault' => $fault]), $spec],
+        $options['ready'] ?? 30.0,
+        30.0,
+        30.0,
+        $options['ops'] ?? [],
+        $options['reap'] ?? 5.0,
+    );
+};
+$concBrokenProcClose = ['proc_close' => static function ($process): int {
+    proc_close($process);
+
+    return -99;
+}];
+$detectors = [
+    'noOverlap' => $concExpectRejection('no-overlap impostor', static fn() => $concDetectorRun('nooverlap', 'no_overlap'), ConcurrencyVerificationException::MISSING_OVERLAP, 0),
+    'workerFailure' => $concExpectRejection('worker exit 7', static fn() => $concDetectorRun('exit', 'exit_nonzero'), ConcurrencyVerificationException::PROCESS_FAILURE, 0, 7),
+    'invalidProtocol' => $concExpectRejection('invalid protocol', static fn() => $concDetectorRun('protocol', 'bad_protocol'), ConcurrencyVerificationException::PROTOCOL_VIOLATION, 0),
+    'malformedResult' => $concExpectRejection('malformed result', static fn() => $concDetectorRun('malformed', 'malformed_output'), ConcurrencyVerificationException::MALFORMED_OUTPUT, 0),
+    'incompleteResult' => $concExpectRejection('result without decision', static fn() => $concDetectorRun('incomplete', 'incomplete_output'), ConcurrencyVerificationException::MALFORMED_OUTPUT, 0),
+    'readyTimeout' => $concExpectRejection('ready timeout', static fn() => $concDetectorRun('timeout', 'hang_before_ready', ['ready' => 2.0]), ConcurrencyVerificationException::TIMEOUT),
+    'cleanupFailureAlone' => $concExpectRejection('cleanup failure after success', static fn() => $concDetectorRun('cleanup', 'none', ['ops' => $concBrokenProcClose]), ConcurrencyVerificationException::CLEANUP_FAILURE),
+    'primaryWithCleanupFailure' => $concExpectRejection('worker failure plus cleanup failure', static fn() => $concDetectorRun('cleanup-primary', 'exit_nonzero', ['ops' => $concBrokenProcClose]), ConcurrencyVerificationException::PROCESS_FAILURE, 0, 7),
+    // Live child the coordinator cannot terminate: proc_terminate does nothing, the bounded reap wait (1s) expires,
+    // the blocking proc_close is skipped and the handles are returned; the timeout stays the primary failure.
+    'terminationFailure' => $concExpectRejection('termination failure on a live child', static fn() => $concDetectorRun('terminate', 'hang_before_ready', ['ready' => 1.0, 'reap' => 1.0, 'ops' => ['proc_terminate' => static fn($process, int $signal): bool => false]]), ConcurrencyVerificationException::TIMEOUT),
+    // A cleanup step that throws (worker 0 stdout close) must not skip the remaining steps of either worker.
+    'cleanupStepThrows' => $concExpectRejection('throwing cleanup step', static function () use ($concDetectorRun): array {
+        $thrown = false;
+
+        return $concDetectorRun('cleanup-throw', 'none', ['ops' => ['fclose' => static function ($stream) use (&$thrown): bool {
+            if (! $thrown && str_contains(stream_get_meta_data($stream)['mode'], 'r')) {
+                $thrown = true;
+                fclose($stream);
+
+                throw new RuntimeException('injected cleanup failure');
+            }
+
+            return fclose($stream);
+        }]]);
+    }, ConcurrencyVerificationException::CLEANUP_FAILURE),
+];
+$concUnreapedDiagnostics = array_values(array_filter($detectors['terminationFailure']['cleanupDiagnostics'], static fn(string $d): bool => str_contains($d, 'not reaped (blocking proc_close skipped)')));
+requireCondition(count($concUnreapedDiagnostics) === 2 && $detectors['terminationFailure']['outerReaped'] === 2, 'F05 detector termination failure: live children were not reported unreaped and handed back: ' . json_encode($detectors['terminationFailure']['cleanupDiagnostics']));
+requireCondition(array_column($detectors['terminationFailure']['cleanupEvidence'], 'reaped') === [false, false], 'F05 detector termination failure: a live child was reported reaped.');
+requireCondition(count($detectors['cleanupStepThrows']['cleanupDiagnostics']) === 1 && str_contains($detectors['cleanupStepThrows']['cleanupDiagnostics'][0], 'worker 0: closing stdout threw RuntimeException: injected cleanup failure'), 'F05 detector throwing cleanup step: unexpected diagnostics ' . json_encode($detectors['cleanupStepThrows']['cleanupDiagnostics']));
+requireCondition(array_map(static fn(array $e): array => [$e['reaped'], $e['pipesClosed']], $detectors['cleanupStepThrows']['cleanupEvidence']) === [[true, 1], [true, 2]], 'F05 detector throwing cleanup step: remaining cleanup did not run: ' . json_encode($detectors['cleanupStepThrows']['cleanupEvidence']));
+foreach ($detectors as $name => $detector) {
+    requireCondition($name === 'terminationFailure' || $detector['outerReaped'] === 0, "F05 detector {$name}: left an unreaped worker.");
+}
+requireCondition($detectors['readyTimeout']['cleanupDiagnostics'] === [], 'F05 detector ready timeout: the hung worker was not terminated and reaped cleanly.');
+requireCondition(count($detectors['cleanupFailureAlone']['cleanupDiagnostics']) === 2, 'F05 detector cleanup failure: expected one diagnostic per worker.');
+requireCondition(count($detectors['primaryWithCleanupFailure']['cleanupDiagnostics']) === 2, 'F05 detector primary + cleanup failure: cleanup diagnostics were not attached to the primary failure.');
+foreach (['noOverlap', 'workerFailure', 'invalidProtocol', 'malformedResult', 'incompleteResult'] as $detector) {
+    requireCondition($detectors[$detector]['cleanupDiagnostics'] === [], "F05 detector {$detector}: cleanup did not complete.");
+}
+
+// Oracle controls: the real observations with exactly one invariant broken each, all else valid.
+$concMutateWorker = static function (array $obs, int $index, callable $mutate): array {
+    $obs['run']['workers'][$index] = $mutate($obs['run']['workers'][$index]);
+
+    return $obs;
+};
+$s1AcceptedIndex = $concOutcome($s1Run['workers'][0]) === $s1Expected['acceptedOutcome'] ? 0 : 1;
+$s1WrongEffect = $s1CtrlSingle;
+$s1WrongEffect['scopes']['k4']['effectiveScore']++;
+$s2WrongBudget = $s2Expected['two'];
+$s2WrongBudget['budget']['accountBudget']['count']++;
+$s2SoftIndex = $s2Run['workers'][0]['decision'] === RateLimitResultDTO::DECISION_SOFT_BLOCK ? 0 : 1;
+$s2NoOverlap = $s2Observed;
+$s2NoOverlap['run']['overlapVerified'] = false;
+$oracleControls = [
+    'S1_ACCEPT_COUNT' => fn() => $assertPermitSettlement($concMutateWorker($s1Observed, 1 - $s1AcceptedIndex, static fn(array $w): array => array_replace($w, ['cause' => null, 'scope' => null])), $s1Expected),
+    'S1_WORKER_INVALID' => fn() => $assertPermitSettlement($concMutateWorker($s1Observed, $s1AcceptedIndex, static function (array $w): array {
+        unset($w['decision']);
+
+        return $w;
+    }), $s1Expected),
+    'S1_MISSING_EFFECT' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['post' => $s1ConcPre, 'afterReplay' => $s1ConcPre]), $s1Expected),
+    'S1_REPEATED_EFFECT' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['post' => $s1CtrlRepeated, 'afterReplay' => $s1CtrlRepeated]), $s1Expected),
+    'S1_STATE_MISMATCH' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['post' => $s1WrongEffect, 'afterReplay' => $s1WrongEffect]), $s1Expected),
+    'S1_REPLAY_NOT_DUPLICATE' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['replayOutcome' => $s1Expected['acceptedOutcome']]), $s1Expected),
+    'S1_REPLAY_MUTATED' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['afterReplay' => $s1CtrlRepeated]), $s1Expected),
+    // Claim, replay and score evidence all stay valid; only the admission-scope effect is missing or wrong.
+    'S1_ADMISSION_MISSING' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['admissionProbe' => $s1Expected['admissionUnapplied']]), $s1Expected),
+    'S1_ADMISSION_MISMATCH' => fn() => $assertPermitSettlement(array_replace($s1Observed, ['admissionProbe' => [RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 'NORMAL', 'account_bucket', 'account']]), $s1Expected),
+    'S2_OVERLAP' => fn() => $assertScoreEvaluation($s2NoOverlap, $s2Expected),
+    'S2_WORKER_INVALID' => fn() => $assertScoreEvaluation($concMutateWorker($s2Observed, 0, static function (array $w): array {
+        unset($w['decision']);
+
+        return $w;
+    }), $s2Expected),
+    // Each result alone is a sequential outcome; only the pair is wrong (two ALLOW / two SOFT_BLOCK), final state valid.
+    'S2_OUTCOME_PAIR#both-allow' => fn() => $assertScoreEvaluation($concMutateWorker($s2Observed, $s2SoftIndex, static fn(array $w): array => array_replace($w, ['decision' => RateLimitResultDTO::DECISION_ALLOW, 'blockLevel' => 0])), $s2Expected),
+    'S2_OUTCOME_PAIR#both-soft-block' => fn() => $assertScoreEvaluation($concMutateWorker($s2Observed, 1 - $s2SoftIndex, static fn(array $w): array => array_replace($w, ['decision' => RateLimitResultDTO::DECISION_SOFT_BLOCK, 'blockLevel' => 1])), $s2Expected),
+    'S2_WORKER_OUTCOME' => fn() => $assertScoreEvaluation($concMutateWorker($s2Observed, 0, static fn(array $w): array => array_replace($w, ['decision' => RateLimitResultDTO::DECISION_HARD_BLOCK, 'blockLevel' => 2])), $s2Expected),
+    'S2_WORKER_FALLBACK' => fn() => $assertScoreEvaluation($concMutateWorker($s2Observed, 1, static fn(array $w): array => array_replace($w, ['failureSignals' => 1])), $s2Expected),
+    'S2_MISSING_EFFECT' => fn() => $assertScoreEvaluation(array_replace($s2Observed, ['post' => $s2Expected['pre']]), $s2Expected),
+    'S2_LOST_UPDATE' => fn() => $assertScoreEvaluation(array_replace($s2Observed, ['post' => $s2Expected['one']]), $s2Expected),
+    'S2_DUPLICATED_UPDATE' => fn() => $assertScoreEvaluation(array_replace($s2Observed, ['post' => $s2Expected['three']]), $s2Expected),
+    'S2_STATE_MISMATCH' => fn() => $assertScoreEvaluation(array_replace($s2Observed, ['post' => $s2WrongBudget]), $s2Expected),
+    'S2_POST_CHECK' => fn() => $assertScoreEvaluation(array_replace($s2Observed, ['postCheck' => [RateLimitResultDTO::DECISION_ALLOW, 0, 'NORMAL', null]]), $s2Expected),
+];
+$oracleControlResults = [];
+foreach ($oracleControls as $check => $probe) {
+    $oracleControlResults[$check] = $concExpectRejection("oracle {$check}", $probe, explode('#', $check)[0])['reason'];
+}
+
+// Detector isolation: the controls ran in their own namespaces and left the scenario state untouched.
+requireCondition(count($concurrencyNamespaces) === count(array_unique($concurrencyNamespaces)), 'F05: concurrency namespaces are not distinct.');
+requireCondition($concSnapshot($s1ConcSpec) === $s1ConcAfterReplay, 'F05: detector controls changed the S1 scenario state.');
+requireCondition($concSnapshot($s2ConcSpec) === $s2ConcPost, 'F05: detector controls changed the S2 scenario state.');
+
+$concWorkerEvidence = static fn(array $run) => array_map(
+    static fn(array $e, array $w): array => ['pid' => $e['pid'], 'events' => $e['events'], 'exit' => $e['exit'], 'cleanup' => $e['cleanup'], 'outcome' => [$w['decision'], $w['blockLevel'], $w['failureMode'], $w['cause'], $w['scope']], 'failureSignals' => $w['failureSignals']],
+    $run['evidence'],
+    $run['workers'],
+);
+$concurrencySummary = [
+    'fixture' => ['source' => ConcurrencyFixture::class, 'userAgent' => $concurrencyFixtureBase['userAgent'], 'deviceFingerprint' => $concurrencyFixtureBase['deviceFingerprint'], 'clock' => $concurrencyFixtureBase['clock'], 'stateOracle' => 'RateLimiterBuilder::buildOperationalReader()->readScorePolicy()'],
+    'permitSettlement' => [
+        'namespace' => $s1ConcSpec['namespace'],
+        'overlap' => 'verified at the first public executor call of both workers',
+        'workers' => $concWorkerEvidence($s1Run),
+        'acceptedSettlements' => 1,
+        'permitDuplicates' => 1,
+        'material' => ['pre' => $concMaterial($s1ConcPre), 'post' => $concMaterial($s1ConcPost), 'singleControl' => $concMaterial($s1CtrlSingle), 'repeatedControl' => $concMaterial($s1CtrlRepeated)],
+        'stateEqualsSingleSettlementControl' => $s1ConcPost === $s1CtrlSingle,
+        'replay' => $s1Observed['replayOutcome'],
+        'replayLeftStateUnchanged' => $s1ConcAfterReplay === $s1ConcPost,
+        'admission' => ['probe' => $s1ConcAdmission, 'singleControl' => $s1Expected['admissionApplied'], 'unsettledControl' => $s1Expected['admissionUnapplied'], 'unsettledControlAfterSettle' => $s1UnsAdmissionAfter],
+        'postCheck' => $s1Observed['postCheck'],
+    ],
+    'scoreEvaluation' => [
+        'namespace' => $s2ConcSpec['namespace'],
+        'overlap' => 'verified at the first public executor call of both workers; a save conflict is not asserted',
+        'workers' => $concWorkerEvidence($s2Run),
+        'material' => ['pre' => $concMaterial($s2ConcPre), 'post' => $concMaterial($s2ConcPost), 'oneUpdateControl' => $concMaterial($s2Expected['one']), 'twoUpdateControl' => $concMaterial($s2Expected['two']), 'threeUpdateControl' => $concMaterial($s2Expected['three'])],
+        'stateEqualsTwoUpdateControl' => $s2ConcPost === $s2Expected['two'],
+        'outcomePairEqualsSequentialPair' => true,
+        'postCheck' => $s2Observed['postCheck'],
+    ],
+    'detectorControls' => $detectors,
+    'oracleControls' => $oracleControlResults,
+    'isolation' => ['namespaces' => $concurrencyNamespaces, 'scenarioStateUnchangedByControls' => true],
+];
+
 $keys = redisKeys($raw);
 requireCondition(count($keys) > 0, 'No Redis persistence was observable.');
-echo json_encode(['status' => 'PASS', 'packageInstallPath' => $installPath, 'productionAutoload' => true, 'packageTestNamespaceAvailable' => false, 'reentryTiming' => ['loginLevel' => $reentryLoginHard->blockLevel, 'otpLevel' => $reentryOtpHard->blockLevel, 'customLevel' => $customHard->blockLevel, 'sharedWaitSeconds' => $sharedWaitSeconds], 'login' => ['checkOnly' => resultShape($loginCheck), 'recordFailure' => resultShape($loginFailure), 'recordSuccess' => resultShape($loginSuccess), 'progression' => array_map('resultShape', $loginProgression), 'persistenceProof' => true, 'postPunishmentReentry' => ['checkOnly' => resultShape($reentryLoginCheck), 'claim' => $reentryLoginClaim, 'secondClaim' => $reentryLoginSecondClaim]], 'otp' => resultShape($otp), 'otpPostPunishmentReentry' => ['checkOnly' => resultShape($reentryOtpCheck), 'claim' => $reentryOtpClaim, 'secondClaim' => $reentryOtpSecondClaim], 'customOptIn' => ['checkOnly' => resultShape($customCheck), 'claim' => $customClaim, 'secondClaim' => $customSecondClaim], 'apiHeavy' => resultShape($api), 'credentialSpray' => array_map('resultShape', $spray), 'sprayLifecycle' => ['recordSuccess' => resultShape($spraySuccess), 'subjectFourCheckOnly' => resultShape($spraySubjectFour)], 'trustedSession' => resultShape($trusted), 'untrustedFollowUp' => resultShape($untrustedFollowUp), 'trustedNonK1' => resultShape($trustedNonK1), 'rotations' => $rotationCases, 'budgetMigration' => ['previousCount' => (int) $previousBudgetMap['count'], 'currentCount' => (int) $currentBudgetMap['count'], 'epochStartPreserved' => true, 'previousReadOnly' => true], 'simpleThrottle' => ['consume1' => simpleResultShape($simpleFirst), 'consume2' => simpleResultShape($simpleSecond), 'consume3Denied' => simpleResultShape($simpleThird), 'newRedisKeys' => count($simpleNewKeys), 'rawSubjectHiddenFromKeys' => true, 'unknownPolicyRejected' => $unknownSimplePolicyRejected, 'weighted' => ['cost2' => simpleResultShape($weightedFirst), 'cost3' => simpleResultShape($weightedSecond), 'cost6Denied' => simpleResultShape($weightedDenied), 'persistedCount' => $weightedSnapshot->count, 'operationalRemaining' => $weightedSnapshot->remaining, 'stableResetAt' => $weightedFirst->resetAt === $weightedDenied->resetAt], 'rotation' => ['oldGeneration' => simpleResultShape($simpleOldResult), 'migratedIntoCurrent' => simpleResultShape($simpleMigrated), 'previousReadOnly' => $simplePreviousStateAfter === $simplePreviousStateBefore], 'backendFailure' => simpleResultShape($simpleFailureResult), 'storeRateLimiterExceptionPropagates' => $simpleRateLimiterExceptionPropagated], 'failureSemantics' => ['login' => resultShape($loginFailureMode), 'otp' => resultShape($otpFailureMode), 'apiHeavy' => resultShape($apiFailureMode)], 'customFallbackConfiguration' => ['auth' => ['enteredFallback' => resultShape($customSemanticAuthFallback[2]), 'accountCapAllowed' => resultShape($customSemanticAuthFallback[6]), 'accountCapExceeded' => resultShape($customSemanticAuthFallback[7])], 'api' => ['ipUaCapAllowed' => resultShape($customApiFallback[79]), 'ipUaCapExceeded' => resultShape($customApiFallback[80])]], 'circuit' => ['openGuard' => resultShape($openGuardResult), 'halfOpenProbe' => resultShape($halfOpenResult), 'closedRecovery' => resultShape($closedResult), 'normalWorkloadSuppressedWhileOpen' => true, 'signalCount' => count($circuitSignals->signals()), 'signalTypes' => array_values(array_unique(array_map(static fn($signal): string => $signal->type, $circuitSignals->signals())))], 'extRedisCompatibility' => ['pingRepresentation' => get_debug_type($phpRedisPing), 'healthy' => true, 'emptyRedisFirstRequest' => true, 'circuitRecovered' => true, 'wrongTypeCircuitState' => $wrongTypeFailure], 'admission' => $admissionSummary, 'redisPersistence' => ['keyCount' => count($keys)], 'failureSignals' => count($signals->signals())], JSON_THROW_ON_ERROR) . PHP_EOL;
+echo json_encode(['status' => 'PASS', 'packageInstallPath' => $installPath, 'productionAutoload' => true, 'packageTestNamespaceAvailable' => false, 'reentryTiming' => ['loginLevel' => $reentryLoginHard->blockLevel, 'otpLevel' => $reentryOtpHard->blockLevel, 'customLevel' => $customHard->blockLevel, 'sharedWaitSeconds' => $sharedWaitSeconds], 'login' => ['checkOnly' => resultShape($loginCheck), 'recordFailure' => resultShape($loginFailure), 'recordSuccess' => resultShape($loginSuccess), 'progression' => array_map('resultShape', $loginProgression), 'persistenceProof' => true, 'postPunishmentReentry' => ['checkOnly' => resultShape($reentryLoginCheck), 'claim' => $reentryLoginClaim, 'secondClaim' => $reentryLoginSecondClaim]], 'otp' => resultShape($otp), 'otpPostPunishmentReentry' => ['checkOnly' => resultShape($reentryOtpCheck), 'claim' => $reentryOtpClaim, 'secondClaim' => $reentryOtpSecondClaim], 'customOptIn' => ['checkOnly' => resultShape($customCheck), 'claim' => $customClaim, 'secondClaim' => $customSecondClaim], 'apiHeavy' => resultShape($api), 'credentialSpray' => array_map('resultShape', $spray), 'sprayLifecycle' => ['recordSuccess' => resultShape($spraySuccess), 'subjectFourCheckOnly' => resultShape($spraySubjectFour)], 'trustedSession' => resultShape($trusted), 'untrustedFollowUp' => resultShape($untrustedFollowUp), 'trustedNonK1' => resultShape($trustedNonK1), 'rotations' => $rotationCases, 'budgetMigration' => ['previousCount' => (int) $previousBudgetMap['count'], 'currentCount' => (int) $currentBudgetMap['count'], 'epochStartPreserved' => true, 'previousReadOnly' => true], 'simpleThrottle' => ['consume1' => simpleResultShape($simpleFirst), 'consume2' => simpleResultShape($simpleSecond), 'consume3Denied' => simpleResultShape($simpleThird), 'newRedisKeys' => count($simpleNewKeys), 'rawSubjectHiddenFromKeys' => true, 'unknownPolicyRejected' => $unknownSimplePolicyRejected, 'weighted' => ['cost2' => simpleResultShape($weightedFirst), 'cost3' => simpleResultShape($weightedSecond), 'cost6Denied' => simpleResultShape($weightedDenied), 'persistedCount' => $weightedSnapshot->count, 'operationalRemaining' => $weightedSnapshot->remaining, 'stableResetAt' => $weightedFirst->resetAt === $weightedDenied->resetAt], 'rotation' => ['oldGeneration' => simpleResultShape($simpleOldResult), 'migratedIntoCurrent' => simpleResultShape($simpleMigrated), 'previousReadOnly' => $simplePreviousStateAfter === $simplePreviousStateBefore], 'backendFailure' => simpleResultShape($simpleFailureResult), 'storeRateLimiterExceptionPropagates' => $simpleRateLimiterExceptionPropagated], 'failureSemantics' => ['login' => resultShape($loginFailureMode), 'otp' => resultShape($otpFailureMode), 'apiHeavy' => resultShape($apiFailureMode)], 'customFallbackConfiguration' => ['auth' => ['enteredFallback' => resultShape($customSemanticAuthFallback[2]), 'accountCapAllowed' => resultShape($customSemanticAuthFallback[6]), 'accountCapExceeded' => resultShape($customSemanticAuthFallback[7])], 'api' => ['ipUaCapAllowed' => resultShape($customApiFallback[79]), 'ipUaCapExceeded' => resultShape($customApiFallback[80])]], 'circuit' => ['openGuard' => resultShape($openGuardResult), 'halfOpenProbe' => resultShape($halfOpenResult), 'closedRecovery' => resultShape($closedResult), 'normalWorkloadSuppressedWhileOpen' => true, 'signalCount' => count($circuitSignals->signals()), 'signalTypes' => array_values(array_unique(array_map(static fn($signal): string => $signal->type, $circuitSignals->signals())))], 'extRedisCompatibility' => ['pingRepresentation' => get_debug_type($phpRedisPing), 'healthy' => true, 'emptyRedisFirstRequest' => true, 'circuitRecovered' => true, 'wrongTypeCircuitState' => $wrongTypeFailure], 'admission' => $admissionSummary, 'concurrency' => $concurrencySummary, 'redisPersistence' => ['keyCount' => count($keys)], 'failureSignals' => count($signals->signals())], JSON_THROW_ON_ERROR) . PHP_EOL;
