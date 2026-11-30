@@ -10,6 +10,7 @@ if [[ ! -f "$fixture_root/composer.json.template" || ! -f "$fixture_root/verify.
 fi
 
 bash "$package_root/scripts/ci/check-consumer-verification-boundary.sh"
+bash "$package_root/scripts/ci/test-consumer-verification-boundary.sh"
 
 # Each clean run executes as its own function invocation backgrounded with `&`,
 # which bash forks into its own subshell process. That gives each run its own
