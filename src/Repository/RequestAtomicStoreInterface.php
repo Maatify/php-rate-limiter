@@ -5,21 +5,21 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Repository;
 
 /**
- * A store that can make the held writes of an evaluation request a single atomic save (DEC-051, successor of DEC-037).
+ * A store that can make the evaluation writes of a request a single atomic save (DEC-051, successor of DEC-037).
  *
  * The contract has two parts: what every implementation owes the engine (below), and the attempt and
  * time limits, which an implementation chooses for itself. `RedisFullCapabilityStore` documents the limits it
  * applies at `transactRequest()`.
  *
- * Guarantees of every implementation (scoped to held evaluation writes):
+ * Guarantees of every implementation:
  *
- * - `$evaluate` runs with its held evaluation writes buffered in the request overlay: each held step sees the results
- *   of the earlier held ones as if they were already stored, and those held writes do not reach the backend until
- *   `$evaluate` has returned. Separate independent atomic operations outside the held overlay—specifically admission
- *   permit claim and outcome settlement (`AtomicAdmissionPermitStoreInterface::claimAdmissionPermitWithOutcome()`,
- *   DEC-036 / DEC-051 item 9)—execute directly against the backend as their own atomic command, may already be
- *   committed even while a request is held, are not rolled back by a later rejection, exception, conflict, or retry
- *   exhaustion, and are not repeated by engine re-evaluation.
+ * - `$evaluate` runs with every evaluation store write held back—except the single independent operation below where
+ *   that capability is used: each step sees the results of the earlier held writes as if they were already stored, and
+ *   none of the held writes reach the backend until `$evaluate` has returned. The sole exception is admission permit
+ *   claim and outcome settlement (`AtomicAdmissionPermitStoreInterface::claimAdmissionPermitWithOutcome()`, DEC-036 /
+ *   DEC-051 item 9), which executes directly against the backend as its own atomic operation, may already be committed
+ *   during evaluation, is not rolled back by a later rejection, exception, conflict, or retry exhaustion, and is not
+ *   repeated by engine re-evaluation.
  * - The held changes are saved together, all or none, only when every read required by the evaluation can be
  *   proved and is still unchanged. A caught step failure that leaves its reads unprovable does not permit saving.
  *   An implementation with a trustworthy read set need not use the bundled Redis store's internal failure marker.
@@ -57,17 +57,18 @@ namespace Maatify\RateLimiter\Repository;
 interface RequestAtomicStoreInterface
 {
     /**
-     * Run `$evaluate` as one request and save its held evaluation writes atomically.
+     * Run `$evaluate` as one request, holding every evaluation write except independent admission settlement and saving
+     * those held writes atomically.
      *
      * Returns what `$evaluate` returned on the evaluation that was saved. That evaluation is the last one that ran:
      * the results of an earlier, discarded evaluation are never returned.
      *
      * Failure: when the state kept changing until the implementation's recalculation bound was reached, it throws
      * `RateLimitConcurrencyException` with none of the held writes saved. An error that `$evaluate` throws over state that was still
-     * current is thrown unchanged, with none of the held writes saved, and is not retried. An independent admission
-     * permit claim and outcome settlement (`AtomicAdmissionPermitStoreInterface::claimAdmissionPermitWithOutcome()`,
-     * DEC-036 / DEC-051 item 9) executes outside the held overlay: if already committed, it is neither rolled back on
-     * rejection, conflict, or exhaustion nor repeated on engine re-evaluation. Unknown reads from a failed step do not
+     * current is thrown unchanged, with none of the held writes saved, and is not retried. Where used, independent
+     * admission permit claim and outcome settlement (`AtomicAdmissionPermitStoreInterface::claimAdmissionPermitWithOutcome()`,
+     * DEC-036 / DEC-051 item 9) executes directly as its own atomic operation: if already committed during evaluation,
+     * it is neither rolled back on rejection, conflict, or exhaustion nor repeated on engine re-evaluation. Unknown reads from a failed step do not
      * authorize saving or prove a conflict. In the bundled Redis store, observed backend plus normal return throws
      * the first backend failure; otherwise an incomplete step's first native/decoding/validation error is thrown.
      * Observed backend plus a later callback Throwable throws that same later error without verify/retry; explicit
