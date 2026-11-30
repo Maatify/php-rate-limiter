@@ -7,28 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.0-rc.4]
 
+This undated section describes the release target `1.0.0-rc.4`. It claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-053, AI Collaboration §13.1.2), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
+
+### Fixed (#281; #303–#316; DEC-051, DEC-052) — Complete request saves, Redis ACL refusals before the first write, and isolation boundaries
+
+- **Admission credentials (#303).** `AdmissionCredentialCodec::encode()` enforces the `MAX_LENGTH = 4096` limit on the full signed token. An oversized token throws `RateLimiterException` with a fixed message that exposes no claims or secrets. Claim strings must be JSON-encodable UTF-8; a serialization failure throws `\JsonException`.
+- **Direct operations check the Redis ACL before the first write (#304, #312, #313, #314, #316).** On Redis 7+, the direct (non-request) operations below read and validate their required state first, then derive their actual ordered write plan. They check every planned command with `redis.acl_check_cmd` and execute that same plan:
+  - admission reservation `reserveAdmission()` and outcome `applyAdmissionOutcome()`, alongside the existing `claimAdmissionPermitWithOutcome()`;
+  - the non-rotating `addDistinctBounded*` snapshot, `addDeviceCapPairAt()`, `commitBoundedObservationGroup()` and `commitDeviceCapPlans()`;
+  - hard-block publication: `blockWithCycleTracking()` and `blockWithPunishmentLifecycleTrackingAt()`;
+  - DISTINCT/WATCH correlation mutations and their rotated variants;
+  - the direct state mutations: score increment, snapshot-fenced write, replace/set, budget increment/seed, block set, probe lease, and lifecycle mutate/claim.
+- **How an actual-write-plan refusal looks.** When this preflight finds a planned write command the account may not run, the operation answers a native `NOPERM <operation>: the account may not run <COMMAND> (plan step <n> of <m>)` server error before any write or expiry change. It names only the command and its position, never a key or a value. It is not a `BackendFailureException`, so it causes no retry, failure signal, circuit report or fallback consumption. It reaches the Host as the executor raises server errors (DEC-018).
+  - Other ACL refusals keep their earlier behavior: a refused `EVAL` or key pattern still fails at `EVAL` (`NOPERM`), and a refused read fails inside Lua (`ERR`). These carry no plan position.
+  - Only the **write** commands of the branch actually taken need permission. `EVAL`, key access and the read commands an operation uses are still required. `docs/FAILURE_SEMANTICS.md` documents each operation's contract, and §2.8 lists what each admission operation needs.
+  - `applyAdmissionOutcome()` is not idempotent.
+  - Inside `transactRequest()`, an operation the request holds back skips this direct check, and DEC-042 checks the final request save instead. `claimAdmissionPermitWithOutcome()` is never held back: it runs as its own atomic command, with its own preflight, even during a request, and its committed effects remain when the evaluation after it is rejected or recalculated (DEC-036, DEC-051 item 9).
+  - This is not a rollback for other Redis runtime errors. The DEC-043 cleanup of created keys after a non-ACL expiry error keeps its bounded scope.
+- **Returned native fields (#316).** Score replacement checks the previous value and `updatedAt` it returns against the calling PHP worker's native integer range, and an active Current budget increment checks the returned `epochStart` the same way. Both checks run before any write. An unrepresentable field raises the existing `RateLimiterException` (`Malformed score value.`, `Malformed score updatedAt.` or `Malformed budget epochStart.`) without writing. These messages do not mean that valid Redis data is corrupt. No clamping, DTO widening or fallback is introduced, and the refusal itself causes no retry. In a held request the refused operation contributes no mutation. A proven conflict keeps the existing bounded re-evaluation, and a callback that catches the refusal and continues can still save its other valid held work.
+- **Complete request saves (#308, #310; DEC-051, superseding DEC-037).** `transactRequest()` saves only when every read the evaluation needed is provable and unchanged.
+  - Catching an overlay step's error no longer lets the request save its other changes when that step left its reads unprovable. Unless a backend failure was observed (next item), a normal callback return throws that first error, without verification, retry or save.
+  - A backend failure that the transaction recorded during the evaluation prevents verification, re-evaluation and the save, even when the callback catches it. A normal return throws the first recorded backend failure, and a later callback error is thrown unchanged. A connection failure handled by `isHealthy()` (`PING`) is not recorded by the transaction and keeps its failed-health-check meaning.
+  - Without such a failure, a thrown callback error permits the bounded re-evaluation only when verification proves a conflict in trusted held state. When verification is reached, only the integer or string `0` proves a conflict and only `1` or `'1'` means unchanged. Any other reply, including booleans and floats, throws `RateLimiterException('Malformed request verify response.')` without retry. An executor error during verification propagates unchanged and takes precedence over the callback error.
+  - The unknown outcome after a lost save reply is unchanged, and no rollback is promised for other Redis errors. `docs/FAILURE_SEMANTICS.md` §2.6.1 states the full precedence.
+- **Request save plan validation (#311).** Before its first write, the request save validates the whole held plan. Sorted-set scores must be full decimal or scientific values or explicit infinities; NaN, overflow and underflow to zero are refused. Every hash field must appear exactly once. A refusal is the existing `request commit: malformed plan for <key>` server error with nothing written. It is not a conflict or a backend failure.
+- **Isolation and ownership (#306, #307).**
+  - A cloned root `RedisFullCapabilityStore` is an independent store: it does not inherit the original's E1 view, active request state, observed backend failure or request-bound admission helpers. A cloned E1 view stays bound to its root. Sharing one executor does not make two stores one transaction.
+  - While a Host provider lookup runs on an owned resource, re-entry through any other resource of the same owner is refused (DEC-041) until the lookup ends.
+- **Pending-permit release (#305).** When the previous outer key secret derives the same pending-permit key as the current one (for example, identical secrets), an accepted outcome now releases the slot once instead of failing on a duplicate key.
+- **WATCH identity (#315, DEC-052).** `incrementWatchFlagAcrossRotation()` with byte-identical Current and Previous keys performs exactly one ordinary WATCH increment, with the same caller time for the caller-time variant. It no longer counts the key twice; before, an active count of 1 became 2 but returned 3. Distinct keys keep the read-only Previous rotation contract.
+- **Documentation corrections (#305).** The Package Reference, `docs/KEY_STRATEGY.md`, `docs/DEVICE_FINGERPRINT.md`, `docs/POLICIES.md` and `docs/DECISION_MATRIX.md` now state the U/P lane key families, permit settlement under a closed fence, the previous generation of the K5 material and the status of #97/#100/#106 accurately. No runtime change.
+- Test-only (#308, #309): an E1/V1 parity test no longer compares an expiry derived from a live clock. No runtime change.
+
+### Documentation (DEC-053) — Consumer-first library quality and release integrity
+
+- Recorded DEC-053, the project's quality and release-integrity principle. It is not a runtime feature and does not change the license: `LICENSE` stays the Maatify Proprietary License and `composer.json` stays `proprietary`.
+
 ### Changed (#284, #281, DEC-048, DEC-049, DEC-050) — Breaking: Admission canonical `a1` framing, trust domain, durable revocation/config state, v2 credentials/permits, and closed-fence settlement (G3)
 
 - Added explicit optional trailing `admissionTrustDomain` and `#[\SensitiveParameter] admissionStateSecret` (minimum 32 bytes, `RateLimiterConfig::MIN_ADMISSION_STATE_SECRET_BYTES`) to `RateLimiterConfig`, required **only** when a policy declaring `PolicyCapabilityEnum::ADMISSION_RESERVATION` is registered. Non-opted consumers require zero Admission configuration and retain identical keys and behavior. Added unified `AdmissionCredentialCodec::fromConfig(RateLimiterConfig)` so the Host issuer and `RateLimiterBuilder` derive the exact same trust cohort from one `RateLimiterConfig`.
 - Replaced NUL-delimited Admission preimages (`A1`) and shared fence/epoch physical keys (`A2`) with canonical checked `u32be` length-prefixed framing (`AdmissionKeyDeriver`, `KeyPreimageFraming::encodeTuple()`), a closed 12-purpose scope/member registry (`AdmissionScopePurpose`), explicit physical Redis layout `:adm:a1:*`, framed two-field physical wrappers for scope/pending/config keys in `RedisAdmissionOperations`, and strictly separated `:adm:a1:fence:` vs `:adm:a1:epoch:` families backed by `readAdmissionFence`/`bumpAdmissionFence` and single-key `readBindingEpoch`/`bumpBindingEpoch` on `AdmissionReservationStoreInterface` (with overflow checked before the first write on both 32-bit and 64-bit PHP).
 - Moved account-wide `binding_epoch` (`A3`, `DEC-048` D4) and shared admission configuration `pcfg` (`DEC-049`, superseding `DEC-038`; `previousKey` removed from `AdmissionSharedConfigDTO`) onto the durable `admissionStateSecret`, ensuring revocations and registered pending-permit limits survive arbitrary outer `keySecret` rotations without intermediate requests, bumps, or reservations. Fleet fence remains outer-keyed (`current` else `previous`).
 - Upgraded `AdmissionCredentialCodec` to `v = 2` only (unconditionally rejecting legacy `v = 1` credentials and permits), binding credentials to `(cohort, env, trustDomain)` with explicit `account` + `subject` verification (`AdmissionCredentialDTO::$account`, `AdmissionCredentialVerdictEnum::WRONG_ACCOUNT`) and binding permits (`<= 512` bytes) via a keyed `permitContextCommitment` (`ctx`) and opaque derived `permitRecordId` (`a1.permit.<64hex>`) verified before any store claim or scoring, removing the `NO_SUBJECT = '-'` sentinel and eliminating raw identity storage in permit hashes.
-- Under `DEC-050` (D7, superseding `DEC-027`), explicit permit-bearing outcomes of a healthy opted policy continue to settle through permit verification/claim even after the fleet fence closes (so valid outstanding permits settle once within `D`/`G` while invalid/v1/foreign permits return `permit_*` and never score in S0); `checkOnly` and permit-less outcomes under a closed fence remain on S0.
+- Under `DEC-050` (D7, superseding `DEC-027`), explicit permit-bearing outcomes of a healthy opted policy continue to settle through permit verification/claim even after the fleet fence closes (so a valid outstanding permit settles once, and only before `D` (30 s), while invalid/v1/foreign permits return `permit_*` and never score in S0); `checkOnly` and permit-less outcomes under a closed fence remain on S0.
 - Preserved E1 account bytes (`e1:`, `DEC-046`), non-account `f1` bytes (`v1:`, `DEC-047`), simple fixed-window bytes (`v1:budget`), `LocalFallbackLimiter`, `DeviceIdentityResolver` / `FingerprintHasher`, admission budget constants, and atomic claim/request-overlay/ownership/ACL/expiry guarantees. Added runnable example `examples/admission-hardening.php` and extended `consumer-verification/verify.php` (CVH-7).
-- Breaking pre-Stable boundary: Admission storage (`:adm:a1:*`) and `v = 2` tokens start a fresh isolated scope; mixed pre-G3/post-G3 workers, live rollback, cross-version tokens, live migration, dual-read/dual-write, Redis data deletion, re-issuing from legacy claims, and reusing `admissionStateSecret` after persistence loss are unsupported. Release qualification (`1.0.0-rc.4` / Stable) remains gated by G4, `#185`, and `#180`; no rc.4 qualification is claimed.
+- Breaking pre-Stable boundary: Admission storage (`:adm:a1:*`) and `v = 2` tokens start a fresh isolated scope; mixed pre-G3/post-G3 workers, live rollback, cross-version tokens, live migration, dual-read/dual-write, Redis data deletion, re-issuing from legacy claims, and reusing `admissionStateSecret` after persistence loss are unsupported.
 
 ### Changed (#284, #281, DEC-047) — Breaking: Canonical `f1` framing for non-account keys and checked `u32be` bounds (G2)
 
 - Replaced colon-delimited preimages for K1–K3, correlation (`device_cap_ip`, `device_cap_account`, `churn`, `dilution`, distributed account devices/occurrences, watches, bridges, and confirmations), and adaptive IPv6 keys with checked `u32be` length-prefixed framing (`maatify.rate-limiter.non-account.f1\x00`), a closed 33-purpose internal registry (`NonAccountScopePurpose`), and a dedicated HMAC subkey domain (`maatify.rate-limiter.key-domain.non-account.f1`) under the existing physical `v1` root layout. Writer and operational reader share one immutable internal derivation implementation for K1–K3.
 - Introduced shared checked `u32be` framing (`KeyPreimageFraming`) rejecting lengths and tuple counts outside `0..4294967295` before `pack('N')`/HMAC on 64-bit and 32-bit PHP, reused across E1 (`DEC-046`), non-account `f1`, and consolidated simple fixed-window writer/reader derivation (`SimpleFixedWindowKeyDeriver`).
 - Preserved E1 account bytes (`e1:`), simple fixed-window bytes (`v1:budget`), single-field `credential_spray:subject:v1:` and fixed K1/watch wrappers, `LocalFallbackLimiter` (`DEC-011`/`DEC-015`), `DeviceIdentityResolver` / `FingerprintHasher`, policy thresholds, TTLs, caps, and Current/Previous rotation semantics.
-- Breaking pre-Stable boundary: affected non-account families and K1-dependent credential-spray wrappers/watches start a fresh isolated traffic space; existing traffic loses visibility of prior state in those families until old TTLs expire. Mixed workers, live rollback, cross-format block preservation, migration/dual-read/write layers, and Redis data deletion are unsupported. Remaining G3 Admission (`A1`–`A3`) and epoch/cohort blockers remain open on #281 and #284; no rc.4 qualification is claimed.
+- Breaking pre-Stable boundary: affected non-account families and K1-dependent credential-spray wrappers/watches start a fresh isolated traffic space; existing traffic loses visibility of prior state in those families until old TTLs expire. Mixed workers, live rollback, cross-format block preservation, migration/dual-read/write layers, and Redis data deletion are unsupported. Admission framing (`A1`–`A3`) and epoch/cohort are covered by the G3 entry above.
 
 ### Changed (#284, DEC-046) — Breaking: E1-only account composition
 
 - Removed V2 account derivation, KeyScopeEncodingEnum, withKeyScopeEncoding and injected derivation strategies. Existing E1 bytes/vectors, root plain-string methods, Set B/C scope, secret/material rotation and Redis request/ownership/ACL/expiry contracts remain.
 - Closed Pipeline composition: BudgetTracker/Gate use the exact validated account views; EphemeralBucket uses the root. Advanced callers provide evaluation/budget/nullable Gate/nullable Bucket clocks explicitly. Reader composition requires no unused correlation/mutation capability. Custom adapter semantics need conformance evidence.
-- Existing V2 traffic loses visibility of account blocks/scores/budgets/history and derivative identities on transfer. This is not a live migration, mixed-worker or rollback facility. Start new isolated traffic after capability/ACL setup. No Redis state or historical evidence is deleted. G2/G3 framing and epoch/cohort work remain outside G1 and block release separately.
+- Existing V2 traffic loses visibility of account blocks/scores/budgets/history and derivative identities on transfer. This is not a live migration, mixed-worker or rollback facility. Start new isolated traffic after capability/ACL setup. No Redis state or historical evidence is deleted. G2/G3 framing and epoch/cohort work are covered by the separate entries above.
 
 Historical opt-in implementation/acceptance remains recorded under DEC-044 and KEY_SCOPE_ENCODING_E1 §12; it does not qualify G1.
 
@@ -473,7 +509,7 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
   so the result equals the same request without K4 (DEC-029 P3). The level is unchanged. No DTO, interface or contract shape
   changes; the b2 path had no natural case in the 2,000 runs of step S. Tests: two in `PublicationDeferralTest`.
 
-### Fixed (#160, DEC-016 application note) — one authority for a legacy score's expiry
+### Fixed (#160, PR #171, #180; DEC-016 application note) — one authority for a legacy score's expiry
 - `RedisFullCapabilityStore::mutateGenerationBoundScore()`: a legacy generation-bound score (no stored `expiresAt`) is fenced by
   its value and `updatedAt` alone. The expiry is no longer derived a second time from the key's remaining life with the
   mutation's caller time and compared with the snapshot's. The first applied mutation writes the snapshot's `expiresAt` — the
@@ -511,7 +547,9 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
   8 per 100,000 set-creating calls on a directly built pipeline). A pipeline built by `RateLimiterBuilder` was already protected by
   `RequestScopedClock`.
 
-### Fixed (#153, #155; DEC-016 application note) — one time authority: the caller's clock
+### Fixed (#153, #155; PR #158; DEC-016 application note) — one time authority: the caller's clock
+- Consumers of the published `1.0.0-rc.3` reported this as #180. Together with the legacy-expiry fix above (PR #171), this is
+  the correction #180 asks to be in a published release. #180 stays open until a published release containing both is verified.
 - `RedisFullCapabilityStore` uses the caller's time for logical deadlines.
   Physical key lifetimes use the Redis clock, including when tracked by the
   request overlay or applied at commit. This removes the
@@ -529,8 +567,15 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
   generated score is judged by its logical `expiresAt` alone; the five physical-deadline consistency
   checks and the four physical caps are removed. `LIFECYCLE_MUTATE` rejects a non-positive stored
   generation, as the other lifecycle operations already did.
-- An expiry Redis cannot represent fails with `RateLimiterException('expiry not representable')`
-  and leaves no state behind. Redis judges it through `EXPIRE` / `PEXPIRE`, never `SET … EX`.
+- An expiry Redis cannot represent is refused with the server error `expiry not representable`. The Host receives it as
+  its executor raises server errors (DEC-018): a `RateLimiterException` from an executor that raises one, or the client's own
+  exception through a native bridge. In the direct scripts that apply `EXPIRE` / `PEXPIRE` / `PEXPIREAT` through the shared
+  expiry judge, the failing call deletes the keys it created. It does not restore a key it had already rewritten or deleted,
+  and the keyspace is evidenced as unchanged only for the measured states. This cleanup does not extend to other expiry
+  paths, such as WATCH `SET … EX`. Under DEC-043, the error is `NOPERM` only when a successful ACL check proves that the
+  account may not run the expiry command. An absent or failing check keeps `expiry not representable`. The actual-write-plan
+  preflight at the top of this section is a separate mechanism. Neither is a rollback for other Redis runtime errors. See
+  `docs/FAILURE_SEMANTICS.md` (LT-P2-12).
 - `RedisFullCapabilityStore` takes an optional trailing `?ClockInterface $clock` (default
   `SystemClock(UTC)`), used only when an existing method is called directly without a caller time.
 - Host duty, documented in `docs/FAILURE_SEMANTICS.md` §2.5 and `docs/guides/USAGE_GUIDE.md`: a fleet
