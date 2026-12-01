@@ -52,6 +52,16 @@ the store capabilities they require of every store a Host builds with, and what 
 3. **Exhaustion drops this one failure without an exception.** `reportFailure()` runs where the engine has already caught a
    `BackendFailureException`; an exception there would hide the failure mode. Every miss means another process recorded a failure
    in the same window, so a dropped failure delays the trip by at most that one failure.
+
+   **Clarification (2026-12-01, Owner-approved factual clarification in [#332 comment 7316100419](https://github.com/Maatify/php-rate-limiter/issues/332#issuecomment-7316100419), evidence in [#332](https://github.com/Maatify/php-rate-limiter/issues/332)):**
+   The original causal statement ("Every miss means another process recorded a failure in the same window...") and its trip-delay
+   estimate belong solely to the studied concurrent-failure-report scenario and are not a general guarantee. `saveIfVersion()`
+   returning `false` proves only a mismatch between the expected version and what was stored at comparison time; it does not prove
+   the cause of the state change, that another failure was recorded in the same rolling window, or a general bound on trip delay,
+   and this decision does not guarantee that every failure report is counted. The approved policy remains unchanged: at most
+   three total fenced attempts (`FAILURE_REPORT_ATTEMPTS = 3`), dropping the current report without an exception or transition
+   signal on exhaustion, emitting fenced transition signals only after an applied CAS save, and retaining the existing
+   `BackendFailureException` fallback (DEC-015) and build-time capability requirements.
 4. **The marker is written and its previous value returned in one atomic step.** `ScoreReplaceStoreInterface::replaceScore(key,
    value, ttl): ?RateLimitStateDTO` and its caller-time mirror `CallerTimeScoreReplaceStoreInterface::replaceScoreAt()` (DEC-016)
    write the score with a fresh TTL, as `set()` does, and return the state it replaced; the delta is decided from it. The previous
