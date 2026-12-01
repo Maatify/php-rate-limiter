@@ -36,7 +36,11 @@ bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -c '
     # The external fixture intentionally accepts any detached development ref from its path repository.
     php -v
     composer --version
-    echo "Effective CVH platform.php: $(composer config platform.php 2>/dev/null || echo '<unset>')"
+    if EFFECTIVE_CVH_PLATFORM="$(composer config platform.php 2>/dev/null)"; then
+        echo "FAIL: Effective CVH composer config platform.php is set to '$EFFECTIVE_CVH_PLATFORM'." >&2
+        exit 1
+    fi
+    echo "Effective CVH platform.php: <unset>"
     composer validate --strict --no-check-all
     composer update --no-interaction --prefer-dist --no-progress
     composer dump-autoload --optimize --strict-psr

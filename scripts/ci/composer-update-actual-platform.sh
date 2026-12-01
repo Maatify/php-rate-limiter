@@ -45,8 +45,7 @@ trap restore_composer_json EXIT
 
 composer config --unset platform.php
 
-EFFECTIVE_PLATFORM="$(composer config platform.php 2>/dev/null || true)"
-if [[ -n "$EFFECTIVE_PLATFORM" ]]; then
+if EFFECTIVE_PLATFORM="$(composer config platform.php 2>/dev/null)"; then
     echo "FAIL: Effective composer config platform.php is still set to '$EFFECTIVE_PLATFORM' (global or env override detected)." >&2
     exit 1
 fi
