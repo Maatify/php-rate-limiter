@@ -122,10 +122,14 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * #185 F-185-18 (DEC-031): the failure is appended to the state that was read and saved only while that state is
-     * still the stored one, so concurrent failures are all counted and the circuit trips at the threshold. A miss reads
-     * again; after FAILURE_REPORT_ATTEMPTS misses this one failure is dropped without an exception (every miss means
-     * another process recorded a failure in the same window). The open signals are emitted after the save succeeded.
+     * #185 F-185-18 (DEC-031): fenced failure-report path. Appends this failure to the rolling window and saves only
+     * while the stored version still matches what was read, preventing stale overwrites on applied saves rather than
+     * guaranteeing every concurrent failure report is persisted. Makes at most FAILURE_REPORT_ATTEMPTS (3) total
+     * attempts (re-reading on a miss if another attempt remains and returning if no longer CLOSED), computing an OPEN
+     * transition when TRIP_THRESHOLD is reached within TRIP_WINDOW. After 3 misses this report is dropped without an
+     * exception or transition signal (distinct from BackendFailureException, which reportFailure() catches to continue
+     * to the existing non-fenced/emergency fallback path). Transition signals for this fenced transition are emitted
+     * only after saveIfVersion() succeeds.
      */
     private function reportFailureFenced(CircuitBreakerStateCasStoreInterface $store, string $policyName): void
     {
