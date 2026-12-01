@@ -37,5 +37,6 @@ php_run=("$docker_bin" run --rm --platform linux/386 --network "$network" -v "$p
     -e REDIS_INTEGRATION_HOST="$redis_name" -e REDIS_INTEGRATION_PORT=6379 -e REDIS_INTEGRATION_SCRIPT_MODE="${REDIS_INTEGRATION_SCRIPT_MODE:-}" "$image")
 
 "${php_run[@]}" php -r 'if (PHP_INT_SIZE !== 4) { fwrite(STDERR, "Not a 32-bit PHP build.\n"); exit(1); } echo "PHP ", PHP_VERSION, " PHP_INT_SIZE=", PHP_INT_SIZE, PHP_EOL;'
+"${php_run[@]}" php /app/scripts/ci/check-php-runtime-security.php
 "$docker_bin" exec "$redis_name" redis-server --version
 "${php_run[@]}" php -d memory_limit=1G vendor/bin/phpunit "$@"

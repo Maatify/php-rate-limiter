@@ -1,0 +1,21 @@
+{
+    "standard_id": "std-php-runtime-security",
+    "standard_version": "1.0.0",
+    "adoption_commit": "028ae948ee1750d7ecb212991dd70049cd42d079",
+    "captured_at": "2026-12-01T21:45:00Z",
+    "branches": {
+        "8.6": {
+            "minimum_stable_patch": "8.6.0",
+            "released_at": "2026-11-19",
+            "active_support": true,
+            "official_sources": [
+                "https://www.php.net/releases/8.6/en.php",
+                "https://www.php.net/releases/index.php?json&version=8.6",
+                "https://www.php.net/ChangeLog-8.php#8.6.0",
+                "https://www.php.net/supported-versions.php"
+            ],
+            "source_tar_gz_sha256": "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1",
+            "notes": "PHP 8.6.0 Stable released 2026-11-19; absent from canonical numeric floor table in std-php-runtime-security@1.0.0 §2."
+        }
+    }
+}

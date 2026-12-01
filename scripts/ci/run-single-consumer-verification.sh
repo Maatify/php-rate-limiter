@@ -34,6 +34,8 @@ bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -c '
     cd "$1"
     echo "Consumer Verification Harness clean run #$2"
     # The external fixture intentionally accepts any detached development ref from its path repository.
+    php -v
+    composer --version
     composer validate --strict --no-check-all
     composer update --no-interaction --prefer-dist --no-progress
     composer dump-autoload --optimize --strict-psr
