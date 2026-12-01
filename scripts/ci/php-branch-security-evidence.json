@@ -4,6 +4,26 @@
     "adoption_commit": "028ae948ee1750d7ecb212991dd70049cd42d079",
     "captured_at": "2026-12-01T21:45:00Z",
     "branches": {
+        "8.4": {
+            "minor": "8.4",
+            "active_security_support": true,
+            "security_support_until": "2028-12-31",
+            "branch_advisory_conclusion": "Canonical floor 8.4.28 governed by std-php-runtime-security@1.0.0 §2; security support active through 2028-12-31 per php.net/supported-versions.php.",
+            "official_sources": [
+                "https://www.php.net/supported-versions.php",
+                "https://www.php.net/ChangeLog-8.php#8.4.28"
+            ]
+        },
+        "8.5": {
+            "minor": "8.5",
+            "active_security_support": true,
+            "security_support_until": "2029-12-31",
+            "branch_advisory_conclusion": "Canonical floor 8.5.13 governed by std-php-runtime-security@1.0.0 §2; security support active through 2029-12-31 per php.net/supported-versions.php.",
+            "official_sources": [
+                "https://www.php.net/supported-versions.php",
+                "https://www.php.net/ChangeLog-8.php#8.5.13"
+            ]
+        },
         "8.6": {
             "minor": "8.6",
             "minimum_stable_patch": "8.6.0",
@@ -11,8 +31,9 @@
                 "8.6.0"
             ],
             "released_at": "2026-11-19",
-            "active_support": true,
-            "branch_advisory_conclusion": "PHP 8.6.0 initial Stable release (2026-11-19); no open PHP 8.6.x security advisories as of capture.",
+            "active_security_support": true,
+            "security_support_until": "2030-12-31",
+            "branch_advisory_conclusion": "PHP 8.6.0 initial Stable release (2026-11-19) incorporates upstream security fixes published on 2026-11-19 per ChangeLog-8.php#8.6.0 and supported-versions.php (security support through 2030-12-31); no newer unpatched PHP 8.6.x advisories as of capture.",
             "official_sources": [
                 "https://www.php.net/releases/8.6/en.php",
                 "https://www.php.net/releases/index.php?json&version=8.6",

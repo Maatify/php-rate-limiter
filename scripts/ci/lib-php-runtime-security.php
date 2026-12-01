@@ -13,7 +13,13 @@ function evaluatePhpRuntimeSecurity(
     string $standardPath,
     string $manifestPath,
     string $evidencePath,
+    ?string $asOfDateUtc = null,
 ): array {
+    $effectiveDateUtc = $asOfDateUtc ?? gmdate('Y-m-d');
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $effectiveDateUtc) !== 1) {
+        return ['ok' => false, 'message' => "FAIL: Invalid UTC date '{$effectiveDateUtc}'."];
+    }
+
     $manifestText = @file_get_contents($manifestPath);
     if ($manifestText === false) {
         return ['ok' => false, 'message' => "FAIL: Unable to read adoption manifest at {$manifestPath}"];
@@ -87,26 +93,11 @@ function evaluatePhpRuntimeSecurity(
     }
     $minor = $vMatch[1];
 
-    if (isset($floors[$minor])) {
-        $floor = $floors[$minor];
-        if (version_compare($phpVersion, $floor, '<')) {
-            return [
-                'ok' => false,
-                'message' => "FAIL: PHP {$phpVersion} is below canonical security floor {$floor} (policy_commit={$adoptionCommit} std-php-runtime-security@{$standardVersion}).",
-            ];
-        }
-
-        return [
-            'ok' => true,
-            'message' => "PHP Runtime Security Guard PASS: interpreter={$phpVersion} minor={$minor} policy_commit={$adoptionCommit} standard=std-php-runtime-security@{$standardVersion} canonical_floor={$floor} outcome=PASS",
-        ];
-    }
-
     $evidenceRaw = @file_get_contents($evidencePath);
     if ($evidenceRaw === false) {
         return [
             'ok' => false,
-            'message' => "FAIL: PHP minor {$minor} ({$phpVersion}) has no canonical floor and branch evidence file is missing: {$evidencePath}",
+            'message' => "FAIL: Branch security lifecycle evidence file is missing: {$evidencePath}",
         ];
     }
 
@@ -138,7 +129,7 @@ function evaluatePhpRuntimeSecurity(
     if ($branch === null) {
         return [
             'ok' => false,
-            'message' => "FAIL: PHP minor {$minor} ({$phpVersion}) is neither in the canonical floor table nor covered by pinned branch-specific official evidence.",
+            'message' => "FAIL: PHP minor {$minor} ({$phpVersion}) has no pinned branch security lifecycle evidence (unadmitted/uncovered).",
         ];
     }
 
@@ -146,13 +137,20 @@ function evaluatePhpRuntimeSecurity(
         return ['ok' => false, 'message' => "FAIL: Branch evidence minor mismatch for {$minor}."];
     }
 
-    if (($branch['active_support'] ?? false) !== true) {
+    if (($branch['active_security_support'] ?? false) !== true) {
         return ['ok' => false, 'message' => "FAIL: PHP minor {$minor} ({$phpVersion}) is marked without active official security support."];
     }
 
-    $releasedAt = $branch['released_at'] ?? null;
-    if (!is_string($releasedAt) || preg_match('/^\d{4}-\d{2}-\d{2}$/', $releasedAt) !== 1) {
-        return ['ok' => false, 'message' => "FAIL: Branch evidence for {$minor} missing valid released_at date."];
+    $securitySupportUntil = $branch['security_support_until'] ?? null;
+    if (!is_string($securitySupportUntil) || preg_match('/^\d{4}-\d{2}-\d{2}$/', $securitySupportUntil) !== 1) {
+        return ['ok' => false, 'message' => "FAIL: Branch evidence for {$minor} missing valid security_support_until date."];
+    }
+
+    if ($effectiveDateUtc > $securitySupportUntil) {
+        return [
+            'ok' => false,
+            'message' => "FAIL: PHP minor {$minor} ({$phpVersion}) is EOL as of {$effectiveDateUtc} (security_support_until={$securitySupportUntil}).",
+        ];
     }
 
     $advisoryConclusion = $branch['branch_advisory_conclusion'] ?? null;
@@ -168,6 +166,26 @@ function evaluatePhpRuntimeSecurity(
         if (!is_string($src) || !str_starts_with($src, 'https://www.php.net/')) {
             return ['ok' => false, 'message' => "FAIL: Branch evidence for {$minor} contains non-official source URL."];
         }
+    }
+
+    if (isset($floors[$minor])) {
+        $floor = $floors[$minor];
+        if (version_compare($phpVersion, $floor, '<')) {
+            return [
+                'ok' => false,
+                'message' => "FAIL: PHP {$phpVersion} is below canonical security floor {$floor} (policy_commit={$adoptionCommit} std-php-runtime-security@{$standardVersion}).",
+            ];
+        }
+
+        return [
+            'ok' => true,
+            'message' => "PHP Runtime Security Guard PASS: interpreter={$phpVersion} minor={$minor} policy_commit={$adoptionCommit} standard=std-php-runtime-security@{$standardVersion} canonical_floor={$floor} security_support_until={$securitySupportUntil} as_of_utc={$effectiveDateUtc} outcome=PASS",
+        ];
+    }
+
+    $releasedAt = $branch['released_at'] ?? null;
+    if (!is_string($releasedAt) || preg_match('/^\d{4}-\d{2}-\d{2}$/', $releasedAt) !== 1) {
+        return ['ok' => false, 'message' => "FAIL: Branch evidence for {$minor} missing valid released_at date."];
     }
 
     $tarSha = $branch['source_tar_gz_sha256'] ?? null;
@@ -206,6 +224,6 @@ function evaluatePhpRuntimeSecurity(
 
     return [
         'ok' => true,
-        'message' => "PHP Runtime Security Guard PASS: interpreter={$phpVersion} minor={$minor} policy_commit={$adoptionCommit} standard=std-php-runtime-security@{$standardVersion} branch_min_stable={$minPatch} basis=official_php_net_branch_evidence captured_at={$capturedAt} sha256={$tarSha} outcome=PASS",
+        'message' => "PHP Runtime Security Guard PASS: interpreter={$phpVersion} minor={$minor} policy_commit={$adoptionCommit} standard=std-php-runtime-security@{$standardVersion} branch_min_stable={$minPatch} security_support_until={$securitySupportUntil} as_of_utc={$effectiveDateUtc} basis=official_php_net_branch_evidence captured_at={$capturedAt} sha256={$tarSha} outcome=PASS",
     ];
 }

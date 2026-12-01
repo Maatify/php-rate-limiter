@@ -23,7 +23,7 @@ use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitte
  */
 final class MarkerRaceSetup
 {
-    public const NAMESPACE = 'f185-17';
+    public const KEY_NAMESPACE = 'f185-17';
 
     public const NOW = 1_793_793_600;
 
@@ -38,7 +38,7 @@ final class MarkerRaceSetup
 
         return RateLimiterBuilder::fromFullCapabilityStore(
             new RateLimiterConfig('f185-17-key', 'f185-17-fingerprint', 'prod'),
-            new RedisFullCapabilityStore($executor, self::NAMESPACE),
+            new RedisFullCapabilityStore($executor, self::KEY_NAMESPACE),
             new RecordingFailureSignalEmitter(),
         )->withClock(new FixedClock('@' . $at))->withDeviceIdentityResolver($resolver)->build()->limit(
             new RateLimitContextDTO('198.51.100.61', 'Mozilla/5.0 Chrome/120.0', 'account-r2', null, null, false),

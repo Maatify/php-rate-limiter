@@ -67,6 +67,12 @@ function runComposerPhpBoundaryCheck(
         return ['ok' => false, 'results' => [], 'errors' => ["Unable to create temp directory {$baseTemp}"]];
     }
 
+    $isolatedHome = $baseTemp . '/composer-home';
+    $isolatedCache = $baseTemp . '/composer-cache';
+    if (!@mkdir($isolatedHome, 0o700, true) || !@mkdir($isolatedCache, 0o700, true)) {
+        return ['ok' => false, 'results' => [], 'errors' => ['Unable to create isolated Composer home/cache directories']];
+    }
+
     try {
         foreach ($cases as $virtualPhp => $expectedAccepted) {
             $caseDir = $baseTemp . '/' . str_replace('.', '_', $virtualPhp);
@@ -81,6 +87,9 @@ function runComposerPhpBoundaryCheck(
                 $probeManifest = [
                     'name' => 'maatify/boundary-probe',
                     'type' => 'library',
+                    'repositories' => [
+                        ['packagist.org' => false],
+                    ],
                     'require' => ['php' => $phpConstraint],
                     'config' => ['platform' => ['php' => $virtualPhp]],
                 ];
@@ -90,7 +99,13 @@ function runComposerPhpBoundaryCheck(
                 );
             }
 
-            $cmd = escapeshellarg($composerBin)
+            $envPrefix = 'COMPOSER_HOME=' . escapeshellarg($isolatedHome)
+                . ' COMPOSER_CACHE_DIR=' . escapeshellarg($isolatedCache)
+                . ' COMPOSER_DISABLE_NETWORK=1'
+                . ' COMPOSER_NO_INTERACTION=1'
+                . ' COMPOSER_NO_AUDIT=1'
+                . ' COMPOSER_HTACCESS_PROTECT=0';
+            $cmd = $envPrefix . ' ' . escapeshellarg($composerBin)
                 . ' update --no-interaction --no-plugins --no-scripts --dry-run --working-dir='
                 . escapeshellarg($caseDir)
                 . ' 2>&1';
