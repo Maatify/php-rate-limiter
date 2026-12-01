@@ -5,9 +5,14 @@
     "captured_at": "2026-12-01T21:45:00Z",
     "branches": {
         "8.6": {
+            "minor": "8.6",
             "minimum_stable_patch": "8.6.0",
+            "covered_patches": [
+                "8.6.0"
+            ],
             "released_at": "2026-11-19",
             "active_support": true,
+            "branch_advisory_conclusion": "PHP 8.6.0 initial Stable release (2026-11-19); no open PHP 8.6.x security advisories as of capture.",
             "official_sources": [
                 "https://www.php.net/releases/8.6/en.php",
                 "https://www.php.net/releases/index.php?json&version=8.6",

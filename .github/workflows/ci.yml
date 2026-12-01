@@ -67,7 +67,10 @@ jobs:
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check PHP Coding Style
-        run: composer format:check
+        run: |
+          set -euo pipefail
+          composer format:check
+          php scripts/ci/test-per-cs-pipe-controls.php
 
   php-syntax:
     name: PHP Syntax Check
@@ -147,8 +150,10 @@ jobs:
         run: php scripts/ci/check-php-runtime-security.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
+      - name: Run PHPStan on Resolved Graph
+        run: composer analyse
       - name: Run PHPUnit (all suites except the archive replays)
-        run: composer test:core
+        run: composer test:core -- --display-deprecations
       - name: Run the lane, lifecycle, cycle and reader-parity suites under the sole E1 account encoding (DEC-046)
         run: vendor/bin/phpunit tests/Unit/Admission/FamilyGuardsTest.php tests/Unit/Admission/FamilyLifecycleTest.php tests/Unit/Admission/FamilyCyclesTest.php tests/Unit/Admission/FamilyReaderParityTest.php
 
@@ -237,6 +242,8 @@ jobs:
       - name: Verify Autoload and Platform
         run: |
           set -euo pipefail
+          echo "Effective lowest platform.php: $(composer config platform.php)"
+          sha256sum composer.lock
           composer dump-autoload --optimize --strict-psr
           composer check-platform-reqs
           composer show --no-ansi
