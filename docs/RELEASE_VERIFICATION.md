@@ -1,6 +1,7 @@
 # Release and Published Artifact Verification Guide
 
 This document describes the repository-owned, maintained mechanisms for **Release Artifact Verification (RAV)** and **Published Artifact Verification (PAV)** for `maatify/php-rate-limiter`, satisfying:
+- `CI_WORKFLOW_STANDARD.md` §2.4 (Release SHA Qualification)
 - `CI_WORKFLOW_STANDARD.md` §2.5 (Release Artifact Verification)
 - `CI_WORKFLOW_STANDARD.md` §2.6 (Published Artifact Verification)
 - `CI_WORKFLOW_STANDARD.md` §2.7 (Immutable Published Version)
@@ -13,51 +14,60 @@ The tooling is target-agnostic. Examples use the placeholders `<target>` and `<c
 
 ## 1. Architectural Distinction & Lifecycle Stages
 
-Three separate verification mechanisms exist and none substitutes for another:
+Separate verification and authorization gates exist across the release lifecycle, and none substitutes for another:
 
 ```text
-[ Commit Candidate Selected ]
+[ Exact main Candidate SHA Selected for Target X ]
               │
               ▼
-   Stage A: Pre-Publication
-  ┌─────────────────────────────────────────────────────────────┐
-  │ Release Artifact Verification (RAV)                         │
-  │ • Qualifies the exact candidate SHA / tree for target X     │
-  │ • Reads immutable Git objects, not the mutable worktree     │
-  │ • Proves the real `git archive` carries all required content│
-  │ • Proves source-only governance from an immutable Decision  │
-  │ • Emits complete, schema-validated qualification evidence   │
-  └─────────────────────────────────────────────────────────────┘
+   Stage A: Pre-Publication Qualification (CI_WORKFLOW_STANDARD.md §§2.4–2.5)
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ 1. Full Applicable CI on exact main SHA                             │
+  │    • Includes pre-publication Consumer Verification Harness (CVH)   │
+  │      within applicable CI (CI_WORKFLOW_STANDARD.md §2.2)            │
+  │ 2. Release Artifact Verification (RAV) on same exact SHA & target X │
+  │    • Reads immutable Git objects, not the mutable worktree          │
+  │    • Proves the real `git archive` carries all required content     │
+  │    • Proves source-only governance from an immutable Decision       │
+  │    • Emits complete, schema-validated qualification evidence        │
+  │    • Does NOT consume GitHub CI, Lead acceptance, or Owner approval │
+  └─────────────────────────────────────────────────────────────────────┘
+              │
+              ▼
+   [ Release-Qualified SHA (exact main SHA + Full Applicable CI + RAV) ]
+              │
+              ▼
+   Mandatory Pre-Release Strict Lead Acceptance (AI_COLLABORATION_WORKFLOW_AR.md §13.1.2, DEC-053 item 4)
+   + Separate Owner Release Authorization
               │
       ( Tag & Publish )
               │
               ▼
-   Stage B: Post-Publication
-  ┌─────────────────────────────────────────────────────────────┐
-  │ Published Artifact Verification (PAV)                       │
-  │ • Rejects incomplete RAV evidence BEFORE any network work   │
-  │ • Resolves ONLY from the qualification-bound channel        │
-  │ • Runs Composer in a fully controlled, isolated environment │
-  │ • Proves exact resolved version and actual install mode     │
-  │ • Retains dist/source metadata (credentials redacted)       │
-  │ • Proves installed content equals the qualified manifest    │
-  └─────────────────────────────────────────────────────────────┘
+   Stage B: Post-Publication Integrity (CI_WORKFLOW_STANDARD.md §§2.6–2.7)
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ Published Artifact Verification (PAV)                               │
+  │ • Rejects incomplete RAV evidence BEFORE any network work           │
+  │ • Resolves ONLY from the qualification-bound channel                │
+  │ • Runs Composer in a fully controlled, isolated environment         │
+  │ • Proves exact resolved version and actual install mode             │
+  │ • Retains dist/source metadata (credentials redacted)               │
+  │ • Proves installed content equals the qualified manifest            │
+  └─────────────────────────────────────────────────────────────────────┘
               │
               ▼
-   Stage C: Compatibility Matrix
-  ┌─────────────────────────────────────────────────────────────┐
-  │ Consumer Verification Harness (CVH)                         │
-  │ • Multi-version PHP runtime matrix validation               │
-  └─────────────────────────────────────────────────────────────┘
+   Stage C: First-Stable Gate Sequence (LIBRARY_PRESENTATION_STANDARD.md §14.1, DEC-053 item 4)
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │ Required BEFORE First Stable Release ONLY (not repeated for later   │
+  │ Stable, minor, or patch releases):                                  │
+  │ • Published SemVer RC externally resolvable from approved channel   │
+  │ • Consumer Verification Harness (CVH) run on that published RC      │
+  │ • Real Host Validation in 2+ independent real projects/Hosts        │
+  └─────────────────────────────────────────────────────────────────────┘
 ```
 
-Stage C also exercises the admission opt-in through the public composition on real Redis
-(`consumer-verification/verify.php`, scenarios CVH-1 … CVH-6: the variant behind a closed fence
-decides as `login_protection`, the fence opened with the package method, the source capacity, a
-Host-minted credential and its revocation, the permit, and a Host that drops outcomes). Its result
-is the `admission` entry of the harness summary.
+Pre-publication CI and the published-RC CVH step both execute the maintained Consumer Verification Harness (`consumer-verification/verify.php`), which exercises the admission opt-in through the public composition on real Redis (scenarios CVH-1 … CVH-6: the variant behind a closed fence decides as `login_protection`, the fence opened with the package method, the source capacity, a Host-minted credential and its revocation, the permit, and a Host that drops outcomes). Its result is the `admission` entry of the harness summary.
 
-> **Meaning of PASS.** A qualifying RAV PASS means the exact candidate SHA is release-qualified under the complete applicable contract. A qualifying PAV PASS means the artifact actually delivered for the exact published version has been independently verified against that qualified evidence. Inspection and test fixtures can never produce a qualifying PASS (they report `INSPECTION_ONLY`). A caller-supplied command-line value is never evidence by itself. Everything is fail-closed.
+> **Meaning of PASS.** A qualifying **RAV PASS** (`ReleaseArtifactVerifier::verifyQualifying()`) means RAV's own exact-candidate/target artifact checks, `git archive` verification, source-only governance checks (when applicable), and durable schema-validated evidence persistence all passed. RAV PASS is a **necessary** gate, not by itself proof of full release qualification or authorization: **release-qualified SHA** requires **both Full Applicable CI and RAV PASS** on the same exact `main` SHA and target (`CI_WORKFLOW_STANDARD.md` §§2.4–2.5), and **Tag / Release / Publish** additionally require **Mandatory Pre-Release Strict Lead Acceptance** (`AI_COLLABORATION_WORKFLOW_AR.md` §13.1.2, `DEC-053` item 4) and **separate Owner release authorization**. A qualifying **PAV PASS** means the artifact actually delivered for the exact externally published version has been independently verified against that qualified RAV evidence (`CI_WORKFLOW_STANDARD.md` §2.6; distribution integrity evidence, distinct from runtime CVH and Publication State). Real Git fixture unit tests (such as `ReleaseArtifactQualificationTest` using `ReleaseRepositoryFixture`) can produce a genuine **fixture-scoped** persisted RAV PASS as test evidence for the gate, which is never actual package release qualification or authorization; explicit non-qualifying inspection paths (`is_qualifying=false` and `PublishedArtifactVerifier::inspectPreinstalledFixture()`) report `INSPECTION_ONLY`, and in-memory `verify()` calls without durable persistence are never release qualifications. A caller-supplied command-line value is never evidence by itself. Everything is fail-closed.
 
 ---
 
@@ -224,7 +234,7 @@ composer release:verify-artifact -- --target=<target> --candidate-sha=<candidate
 - `--output-evidence=<evidence-path>` is **mandatory**. Without it the command prints usage and exits `2`; it never verifies and never prints PASS.
 - The destination must be **outside the candidate repository** (not the root, `.git/`, any subdirectory, or a symlink into it) so persisting cannot dirty the qualified candidate. The parent directory must already exist and be writable, and the destination must **not already exist** (stale evidence is never overwritten). The destination is validated before any verification work.
 - Persistence is atomic and complete: JSON is encoded with fail-on-error semantics, written to a temporary file in the destination directory, byte-count checked, flushed and closed, re-read and decoded, then atomically renamed and re-read. The persisted JSON must equal the generated evidence and satisfy the canonical schema, and the candidate must still be clean at the candidate SHA. A failure at any step — unwritable or invalid destination, directory destination, short write, encoding or read-back failure, malformed or differing persisted data — is a **RAV FAIL with a non-zero exit** and leaves no final evidence file.
-- `ReleaseArtifactVerifier::verify()` is the in-memory engine used by unit tests. Its result is **not** a release qualification; only `verifyQualifying()` (used by the CLI) returns PASS, and only after persistence.
+- `ReleaseArtifactVerifier::verify()` is the in-memory engine: calling it with `is_qualifying: false` reports `INSPECTION_ONLY`, and even an in-memory `PASS` is **not** a qualifying lifecycle without durable persistence. Only `verifyQualifying()` (used by the CLI, and also exercised against temporary real-Git fixtures by unit tests such as `ReleaseArtifactQualificationTest`) returns `PASS` after durable persistence; a fixture-scoped `PASS` proves gate behavior in tests and is never actual package release qualification or authorization.
 
 ---
 
@@ -318,12 +328,12 @@ CI Workflow §2.6 requires the exact version, resolved source/dist identity, ins
 
 ## 4. Qualifying vs. Test-Only Boundaries
 
-| Capability | Qualifying | Test-only |
+| Capability | Qualifying (Actual Release) | Test-Only / Non-Qualifying |
 |---|---|---|
-| RAV | `ReleaseArtifactVerifier::verifyQualifying()` (the CLI): verification **plus** durable evidence persistence | in-memory `verify()` results and `is_qualifying=false` (`INSPECTION_ONLY`) |
-| PAV | `PublishedArtifactVerifier::verifyQualifying()` (the CLI): real isolated Composer resolution from the bound channel **plus** durable report persistence | in-memory `verify()` and `inspectPreinstalledFixture()` (always `INSPECTION_ONLY`) |
-| Repositories | only the qualification-bound approved channel | fixture/fake repositories exist only inside unit tests and never produce a PASS |
-| Evidence input | complete schema-valid RAV evidence | partial structures are used only against individual `evaluate*` methods |
+| RAV | `ReleaseArtifactVerifier::verifyQualifying()` (the CLI) on the exact `main` candidate SHA **plus** durable evidence persistence (combined with Full Applicable CI on that same SHA for release-SHA qualification; Tag/Publish still require strict Lead acceptance & Owner authorization) | In-memory `verify()` results (`is_qualifying=false` reports `INSPECTION_ONLY`; no durable persistence), and real-Git fixture unit tests (`ReleaseArtifactQualificationTest` + `ReleaseRepositoryFixture`) calling `verifyQualifying()` to produce a genuine **fixture-scoped** persisted `PASS` as gate test evidence (never actual package qualification) |
+| PAV | `PublishedArtifactVerifier::verifyQualifying()` (the CLI): real isolated Composer resolution from the bound channel **plus** durable report persistence | In-memory `verify()` and `inspectPreinstalledFixture()` (always `INSPECTION_ONLY`) |
+| Repositories | Only the qualification-bound approved channel (`https://repo.packagist.org` for `dist`, or the immutable Decision-bound HTTPS channel for `source-only`) | Temporary real-Git fixtures (`ReleaseRepositoryFixture`) in RAV unit tests can produce a **fixture-scoped** `PASS`; fake/preinstalled Composer fixtures in PAV unit tests are `INSPECTION_ONLY` and never produce a qualifying PAV `PASS` |
+| Evidence input | Complete schema-valid RAV evidence | Partial structures are used only against individual `evaluate*` methods |
 
 ---
 
@@ -332,4 +342,4 @@ CI Workflow §2.6 requires the exact version, resolved source/dist identity, ins
 1. **Maintained tools:** RAV and PAV are repository-owned tooling under `CI_WORKFLOW_STANDARD.md@5.0.0`; their behavior is covered by the unit suite under `tests/Unit/ReleaseVerification/`.
 2. **Deterministic & agnostic:** neither tool is hard-coded to a release version; both accept any valid SemVer target and candidate SHA.
 3. **Fail-closed:** qualifying commands have no skip flags.
-4. **Execution boundary:** having this tooling establishes conformance. Running RAV or PAV for an actual release occurs only during that release's own preparation and post-publication work units.
+4. **Execution boundary:** having this tooling (and passing unit tests, including fixture-scoped `verifyQualifying()` tests) establishes gate conformance only. Running RAV or PAV for an actual release occurs only during that release's own preparation and post-publication work units, and RAV alone never substitutes for Full Applicable CI on the exact `main` SHA, Mandatory Pre-Release Strict Lead Acceptance, Owner release authorization, or (before first Stable only) published-RC CVH and two independent real Host validations.
