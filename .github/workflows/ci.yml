@@ -153,7 +153,7 @@ jobs:
       - name: Run PHPStan on Resolved Graph
         run: composer analyse
       - name: Run PHPUnit (all suites except the archive replays)
-        run: composer test:core -- --display-deprecations
+        run: composer test:core -- --display-all-issues
       - name: Run the lane, lifecycle, cycle and reader-parity suites under the sole E1 account encoding (DEC-046)
         run: vendor/bin/phpunit tests/Unit/Admission/FamilyGuardsTest.php tests/Unit/Admission/FamilyLifecycleTest.php tests/Unit/Admission/FamilyCyclesTest.php tests/Unit/Admission/FamilyReaderParityTest.php
 
