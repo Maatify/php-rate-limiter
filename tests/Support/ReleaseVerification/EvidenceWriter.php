@@ -15,8 +15,10 @@ use JsonException;
  * candidate), does not already exist (stale evidence is never silently replaced), and
  * can be written completely. The payload is written to a temporary file in the same
  * directory, byte-count verified, flushed, re-read and JSON-decoded, and only then
- * atomically renamed to the final path, which is re-read once more. Any failure leaves
- * no final file.
+ * published exclusively to the final path via hard link (`link($temp, $final)`) followed
+ * by unlinking the temporary file, after which the final file is re-read once more. Any
+ * failure refuses to replace any pre-existing or concurrently created destination file and
+ * publishes no new evidence file.
  */
 final class EvidenceWriter
 {
@@ -126,11 +128,12 @@ final class EvidenceWriter
                 return $this->fail('Read-back verification of the temporary evidence file failed.');
             }
 
-            if (! rename($temp, $final)) {
+            if (! link($temp, $final)) {
                 unlink($temp);
 
-                return $this->fail('Evidence file could not be moved into its final destination.');
+                return $this->fail('Evidence file could not be published exclusively (destination already exists or link failed).');
             }
+            unlink($temp);
 
             if (file_get_contents($final) !== $payload) {
                 unlink($final);

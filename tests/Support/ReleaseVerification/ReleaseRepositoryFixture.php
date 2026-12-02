@@ -87,19 +87,67 @@ final class ReleaseRepositoryFixture
         $this->write('examples/basic.php', "<?php\n");
     }
 
-    /**
-     * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean).
-     */
-    public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z'): string
+    public function retainedArchivesDir(): string
     {
+        return $this->path . '-retained';
+    }
+
+    /**
+     * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean)
+     * and retains the collected mechanical.json + dual tar archives for exact binding.
+     */
+    public function semanticReviewFile(
+        string $target,
+        string $sha,
+        string $reviewedAt = '2026-01-01T00:00:00Z',
+        string $deliveryPolicy = 'dist',
+        ?string $sourceOnlyDecisionId = null,
+        ?string $sourceOnlyDecisionFile = null,
+        ?string $sourceOnlyCommit = null,
+    ): string {
+        $retainDir = $this->retainedArchivesDir();
+        ReleaseContract::removeTree($retainDir);
+        mkdir($retainDir, 0777, true);
+
+        $collected = (new ReleaseArtifactVerifier())->verify([
+            'target' => $target,
+            'candidate_sha' => $sha,
+            'repo_path' => $this->path,
+            'delivery_policy' => $deliveryPolicy,
+            'source_only_decision_id' => $sourceOnlyDecisionId,
+            'source_only_decision_file' => $sourceOnlyDecisionFile,
+            'source_only_commit' => $sourceOnlyCommit,
+            'is_qualifying' => false,
+            'retain_artifacts_dir' => $retainDir,
+        ]);
+        $mechanicalPath = $retainDir . '/mechanical.json';
+        file_put_contents($mechanicalPath, (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $collectionSha256 = (string) hash_file('sha256', $mechanicalPath);
+
+        $contentManifest = $collected['content_manifest'] ?? [];
+        $dist = $collected['distribution_evidence'] ?? [];
+        $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
+        $compArch = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
+
         $path = $this->path . '-semantic-review.json';
         file_put_contents($path, json_encode([
             'schema_version' => '1.0.0',
+            'package_name' => ReleaseContract::PACKAGE_NAME,
             'target' => $target,
             'candidate_sha' => $sha,
+            'candidate_tree_sha' => $collected['candidate_tree_sha'],
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => $reviewedAt,
+            'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
+            'collection_sha256' => $collectionSha256,
             'disposition' => 'APPROVED',
+            'reviewed_files' => $contentManifest,
+            'reviewed_archives' => [
+                'git_archive_sha256' => $gitArch['archive_sha256'] ?? str_repeat('0', 64),
+                'composer_archive_sha256' => $compArch['archive_sha256'] ?? str_repeat('0', 64),
+                'git_archive_hashes' => $gitArch['release_facing_hashes'] ?? $contentManifest,
+                'composer_archive_hashes' => $compArch['release_facing_hashes'] ?? $contentManifest,
+            ],
             'claims' => array_fill_keys(ReleaseContract::REQUIRED_SEMANTIC_CLAIMS, 'CONFIRMED'),
             'notes' => 'Test review.',
         ], JSON_PRETTY_PRINT));
@@ -111,6 +159,7 @@ final class ReleaseRepositoryFixture
     {
         @unlink($this->path . '-semantic-review.json');
         @unlink($this->path . '-evidence.json');
+        ReleaseContract::removeTree($this->retainedArchivesDir());
         $this->destroy();
     }
 

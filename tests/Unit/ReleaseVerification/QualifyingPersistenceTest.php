@@ -220,7 +220,7 @@ final class QualifyingPersistenceTest extends TestCase
         self::assertSame($candidate, $persisted['candidate_sha']);
         self::assertSame($result['candidate_tree_sha'], $persisted['candidate_tree_sha']);
         self::assertSame('PASS', $persisted['status']);
-        self::assertSame($dest, $result['evidence_path'] ?? null);
+        self::assertSame(realpath($dest), $result['evidence_path'] ?? null);
         self::assertSame('', $this->repo->git(['status', '--porcelain']), 'persisting must not dirty the candidate');
         self::assertSame([$this->basename($dest)], $this->listDir());
     }
@@ -277,7 +277,7 @@ final class QualifyingPersistenceTest extends TestCase
         $result = (new PublishedArtifactVerifier())->finalizePersistence($this->syntheticPavPass(), $dest, $this->repo->path);
 
         self::assertSame('PASS', $result['status']);
-        self::assertSame($dest, $result['report_path'] ?? null);
+        self::assertSame(realpath($dest), $result['report_path'] ?? null);
         $report = json_decode((string) file_get_contents($dest), true);
         self::assertIsArray($report);
         foreach (['status', 'package_name', 'target_version', 'qualified_sha', 'installation_mode', 'installed_path', 'composer_audit', 'delivery_evidence', 'verified_at', 'checks', 'failures'] as $key) {
@@ -356,6 +356,7 @@ final class QualifyingPersistenceTest extends TestCase
             '--candidate-sha=' . $candidate,
             '--repo-path=' . $this->repo->path,
             '--semantic-review-file=' . $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            '--reviewed-archives-dir=' . $this->repo->retainedArchivesDir(),
         ]);
 
         self::assertSame(2, $r['code']);
@@ -432,7 +433,7 @@ final class QualifyingPersistenceTest extends TestCase
     // ------------------------------------------------------------ helpers
 
     /**
-     * @return array{target: string, candidate_sha: string, repo_path: string, semantic_review_file: string}
+     * @return array{target: string, candidate_sha: string, repo_path: string, semantic_review_file: string, reviewed_archives_dir: string}
      */
     private function ravOptions(string $candidate): array
     {
@@ -441,6 +442,7 @@ final class QualifyingPersistenceTest extends TestCase
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
             'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
         ];
     }
 
@@ -454,6 +456,7 @@ final class QualifyingPersistenceTest extends TestCase
             '--candidate-sha=' . $candidate,
             '--repo-path=' . $this->repo->path,
             '--semantic-review-file=' . $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            '--reviewed-archives-dir=' . $this->repo->retainedArchivesDir(),
             '--output-evidence=' . $dest,
         ];
     }
@@ -470,6 +473,8 @@ final class QualifyingPersistenceTest extends TestCase
     /**
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -486,6 +491,8 @@ final class QualifyingPersistenceTest extends TestCase
     {
         return [
             'status' => 'PASS',
+            'fault_classification' => null,
+            'publication_state_disposition' => 'NO_AUTO_VERDICT',
             'package_name' => ReleaseContract::PACKAGE_NAME,
             'target_version' => self::TARGET,
             'qualified_sha' => str_repeat('a', 40),

@@ -22,7 +22,7 @@ final class ReleaseContract
     public const string LICENSE = 'proprietary';
 
     /** Canonical RAV qualification-evidence schema consumed by PAV. */
-    public const string EVIDENCE_SCHEMA_VERSION = '2.0.0';
+    public const string EVIDENCE_SCHEMA_VERSION = '3.0.0';
     public const string SEMANTIC_REVIEW_SCHEMA_VERSION = '1.0.0';
 
     /** @var list<string> */
@@ -50,11 +50,108 @@ final class ReleaseContract
         'readme.release_artifact_identity',
         'readme.exact_install_target',
         'readme.pre_publication_truth',
+        'presentation.time_scoping',
         'changelog.target_allocation',
         'changelog.undated_target_preparation',
         'changelog.no_unallocated_represented_changes',
         'security.lifecycle_support_semantics',
         'package_reference.consumer_identity_consistency',
+    ];
+
+    /**
+     * Authoritative LP §20.2 Release Presentation obligation mapping under
+     * CI_WORKFLOW_STANDARD.md §2.5.1 (single source of truth for RAV, Schema, and Fixtures).
+     *
+     * @var array<string, array{
+     *     scope: 'CENTRAL',
+     *     minimum_components: 'A'|'A+B'|'B',
+     *     mechanical_checks: list<string>,
+     *     semantic_claims: list<string>,
+     * }>
+     */
+    public const array RP_OBLIGATION_SPEC = [
+        'RP-MANIFEST' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['package_identity_and_manifest'],
+            'semantic_claims' => [],
+        ],
+        'RP-FILES' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['required_files', 'distribution_safety', 'candidate_archive_export'],
+            'semantic_claims' => [],
+        ],
+        'RP-DIST' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['candidate_archive_export', 'delivery_policy'],
+            'semantic_claims' => [],
+        ],
+        'RP-CL-STRUCT' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['changelog_target_allocation'],
+            'semantic_claims' => [],
+        ],
+        'RP-ID-TARGET' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['readme_artifact_identity', 'package_identity_and_manifest'],
+            'semantic_claims' => ['readme.release_artifact_identity', 'package_reference.consumer_identity_consistency'],
+        ],
+        'RP-INSTALL' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['readme_artifact_identity'],
+            'semantic_claims' => ['readme.exact_install_target'],
+        ],
+        'RP-SEC-LIFECYCLE' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['security_lifecycle'],
+            'semantic_claims' => ['security.lifecycle_support_semantics'],
+        ],
+        'RP-NO-FALSE-PUB' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => ['readme.pre_publication_truth'],
+        ],
+        'RP-TIME-SCOPE' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => ['presentation.time_scoping'],
+        ],
+        'RP-CL-SEMANTIC' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => [
+                'changelog.target_allocation',
+                'changelog.undated_target_preparation',
+                'changelog.no_unallocated_represented_changes',
+            ],
+        ],
+    ];
+
+    /**
+     * All mandatory mechanical checks that must be present and PASS in qualifying evidence.
+     *
+     * @var list<string>
+     */
+    public const array MANDATORY_MECHANICAL_CHECKS = [
+        'target_version_syntax',
+        'candidate_sha_and_git',
+        'package_identity_and_manifest',
+        'required_files',
+        'distribution_safety',
+        'candidate_archive_export',
+        'readme_artifact_identity',
+        'changelog_target_allocation',
+        'security_lifecycle',
+        'delivery_policy',
     ];
 
     public static function isSha(string $value): bool

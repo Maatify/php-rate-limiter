@@ -22,12 +22,42 @@ final class GitRepository
      */
     public function run(array $args, ?string $stdoutFile = null): array
     {
+        return ProcessRunner::run(['git', '-C', $this->path, ...$args], null, $this->controlledEnv(), $stdoutFile);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function controlledEnv(): array
+    {
         /** @var array<string, string> $env */
         $env = array_filter(getenv(), 'is_string');
+        foreach ([
+            'GIT_DIR',
+            'GIT_WORK_TREE',
+            'GIT_COMMON_DIR',
+            'GIT_INDEX_FILE',
+            'GIT_OBJECT_DIRECTORY',
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+            'GIT_NAMESPACE',
+            'GIT_REPLACE_REF_BASE',
+            'GIT_CONFIG_GLOBAL',
+            'GIT_CONFIG_SYSTEM',
+            'GIT_CONFIG_PARAMETERS',
+            'GIT_CONFIG_COUNT',
+            'XDG_CONFIG_HOME',
+            'XDG_CONFIG_DIRS',
+        ] as $gitOverride) {
+            unset($env[$gitOverride]);
+        }
+        $env['HOME'] = sys_get_temp_dir() . '/maatify-git-isolated-home';
         $env['LC_ALL'] = 'C';
         $env['GIT_TERMINAL_PROMPT'] = '0';
+        $env['GIT_NO_REPLACE_OBJECTS'] = '1';
+        $env['GIT_ATTR_NOSYSTEM'] = '1';
+        $env['GIT_CONFIG_NOSYSTEM'] = '1';
 
-        return ProcessRunner::run(['git', '-C', $this->path, ...$args], null, $env, $stdoutFile);
+        return $env;
     }
 
     public function isWorkTree(): bool
@@ -128,6 +158,8 @@ final class GitRepository
             ['git', '-C', $this->path, 'cat-file', '--batch'],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
             $pipes,
+            null,
+            $this->controlledEnv(),
         );
         $stdin = ProcessRunner::pipe($pipes, 0);
         $stdout = ProcessRunner::pipe($pipes, 1);

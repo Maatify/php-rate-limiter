@@ -223,6 +223,8 @@ final class ComposerAuditEvidenceTest extends TestCase
     /**
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -237,8 +239,8 @@ final class ComposerAuditEvidenceTest extends TestCase
      */
     private function verify(?PublishedArtifactVerifier $verifier = null): array
     {
-        $evidence = EvidenceFixtures::validDist(self::TARGET, self::SHA);
-        $evidence['content_manifest'] = ReleaseContract::buildManifest($this->fixture . '/vendor/maatify/php-rate-limiter');
+        $manifest = ReleaseContract::buildManifest($this->fixture . '/vendor/maatify/php-rate-limiter');
+        $evidence = EvidenceFixtures::withManifest(EvidenceFixtures::validDist(self::TARGET, self::SHA), $manifest);
 
         return ($verifier ?? new PublishedArtifactVerifier($this->fake))->verify(['qualification_evidence' => $evidence]);
     }

@@ -64,6 +64,8 @@ final class PublishedArtifactVerifier
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -113,6 +115,13 @@ final class PublishedArtifactVerifier
         $channel = self::text($evidence, 'approved_distribution_channel');
         /** @var array<string, string> $expectedContentManifest */
         $expectedContentManifest = $evidence['content_manifest'];
+        /** @var array<string, mixed> $distEvidence */
+        $distEvidence = is_array($evidence['distribution_evidence'] ?? null) ? $evidence['distribution_evidence'] : [];
+        $composerArchiveNode = is_array($distEvidence['composer_archive'] ?? null) ? $distEvidence['composer_archive'] : [];
+        /** @var array<string, string>|null $composerArchiveHashes */
+        $composerArchiveHashes = is_array($composerArchiveNode['release_facing_hashes'] ?? null)
+            ? $composerArchiveNode['release_facing_hashes']
+            : null;
         /** @var array<string, mixed>|null $sourceOnlyEvidence */
         $sourceOnlyEvidence = is_array($evidence['source_only_decision']) ? $evidence['source_only_decision'] : null;
         $audit['effective_repository'] = ReleaseContract::redactUrl($channel);
@@ -209,7 +218,10 @@ final class PublishedArtifactVerifier
 
             // 6. Installed artifact content
             if ($installedPath !== '') {
-                $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $expectedContentManifest);
+                $authoritativeManifest = ($observedMode === 'dist' && $composerArchiveHashes !== null)
+                    ? $composerArchiveHashes
+                    : $expectedContentManifest;
+                $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest);
                 foreach ($contentEval['checks'] as $key => $check) {
                     $checks[$key] = $check;
                     if ($check['status'] === 'FAIL') {
@@ -255,6 +267,8 @@ final class PublishedArtifactVerifier
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -300,6 +314,8 @@ final class PublishedArtifactVerifier
      *
      * @param array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -313,6 +329,8 @@ final class PublishedArtifactVerifier
      * } $result
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -350,6 +368,8 @@ final class PublishedArtifactVerifier
     /**
      * @param array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -363,6 +383,8 @@ final class PublishedArtifactVerifier
      * } $result
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -379,6 +401,7 @@ final class PublishedArtifactVerifier
     private function withPersistenceFailure(array $result, string $message): array
     {
         $result['status'] = 'FAIL';
+        $result['fault_classification'] = 'undetermined';
         $result['checks']['report_persistence'] = ['status' => 'FAIL', 'message' => $message];
         $result['failures'][] = $message;
 
@@ -1075,6 +1098,8 @@ final class PublishedArtifactVerifier
      * @param array<string, mixed> $deliveryEvidence
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -1099,8 +1124,12 @@ final class PublishedArtifactVerifier
         array $failures,
         array $deliveryEvidence,
     ): array {
+        $classification = $this->classifyOutcome($status, $package, $checks);
+
         return [
             'status' => $status,
+            'fault_classification' => $classification['fault_classification'],
+            'publication_state_disposition' => $classification['publication_state_disposition'],
             'package_name' => $package,
             'target_version' => $target,
             'qualified_sha' => $sha,
@@ -1111,6 +1140,67 @@ final class PublishedArtifactVerifier
             'verified_at' => gmdate('Y-m-d\TH:i:s\Z'),
             'checks' => $checks,
             'failures' => $failures,
+        ];
+    }
+
+    /**
+     * Classifies PAV failure cause strictly on evidence under CI_WORKFLOW_STANDARD.md §2.6:
+     * - Without independent corroborating channel/content proof, PAV retains all observed
+     *   symptoms and classifies `undetermined` for ordinary operator reconciliation.
+     * - `RE-VERIFY`: triggered only on credible contradiction of exact target package availability
+     *   (exact package boundary not found on bound channel, or coherent Composer metadata resolved
+     *   a different version for the exact package), never on generic 404s, similarly named packages,
+     *   missing/ambiguous metadata, or local/tool failures.
+     *
+     * @param array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}> $checks
+     * @return array{fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null, publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY'}
+     */
+    private function classifyOutcome(string $status, string $package, array $checks): array
+    {
+        if ($status === 'PASS') {
+            return [
+                'fault_classification' => null,
+                'publication_state_disposition' => 'NO_AUTO_VERDICT',
+            ];
+        }
+
+        $failed = [];
+        foreach ($checks as $name => $check) {
+            if ($check['status'] === 'FAIL') {
+                $failed[] = $name;
+            }
+        }
+
+        $resolutionMsg = $checks['composer_resolution']['message'] ?? '';
+        $pkgPattern = preg_quote($package, '/');
+        $exactPackageUnavailable = in_array('composer_resolution', $failed, true)
+            && preg_match('/(?:could not find package|the requested package|no matching package found for)\s+' . $pkgPattern . '(?=\s|:|$)/i', $resolutionMsg) === 1;
+
+        $coherentVersionMismatch = false;
+        if (in_array('resolved_version', $failed, true)) {
+            $rvDetails = is_array($checks['resolved_version']['details'] ?? null) ? $checks['resolved_version']['details'] : [];
+            $instPkg = is_string($rvDetails['installed_package'] ?? null) ? $rvDetails['installed_package'] : '';
+            $resVer = is_string($rvDetails['resolved_version'] ?? null) ? $rvDetails['resolved_version'] : '';
+            $lockVer = is_string($rvDetails['lock_version'] ?? null) ? $rvDetails['lock_version'] : null;
+            $reqVer = is_string($rvDetails['requested_version'] ?? null) ? $rvDetails['requested_version'] : '';
+            if (
+                $instPkg === $package
+                && $resVer !== ''
+                && $reqVer !== ''
+                && ($lockVer === null || ReleaseContract::normalizeVersion($lockVer) === ReleaseContract::normalizeVersion($resVer))
+                && ReleaseContract::normalizeVersion($resVer) !== ReleaseContract::normalizeVersion($reqVer)
+            ) {
+                $coherentVersionMismatch = true;
+            }
+        }
+
+        $disposition = ($exactPackageUnavailable || $coherentVersionMismatch)
+            ? 'RE-VERIFY'
+            : 'NO_AUTO_VERDICT';
+
+        return [
+            'fault_classification' => 'undetermined',
+            'publication_state_disposition' => $disposition,
         ];
     }
 
