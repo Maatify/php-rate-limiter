@@ -798,6 +798,62 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertSame('{"concurrent":"EXISTING"}', file_get_contents($final));
     }
 
+    public function testCliRejectsAliasedOutputEvidenceAndOutputJsonUpfrontInCollectAndQualifyModes(): void
+    {
+        $repo = new ReleaseRepositoryFixture();
+        try {
+            $repo->populateRelease('1.2.3');
+            $sha = $repo->commit('release');
+            $cli = dirname(__DIR__, 3) . '/scripts/release/verify-release-artifact.php';
+
+            // 1. Collect mode with aliased --output-evidence and --output-json (--format=json)
+            $collectDir = $this->tempDir . '/r8-alias-collect';
+            mkdir($collectDir, 0777, true);
+            $mechPath = $collectDir . '/mechanical.json';
+            $aliasedJson = $collectDir . '/./mechanical.json';
+
+            $collectProc = ProcessRunner::run([
+                PHP_BINARY,
+                $cli,
+                '--mode=collect',
+                '--target=1.2.3',
+                '--candidate-sha=' . $sha,
+                '--repo-path=' . $repo->path,
+                '--output-evidence=' . $mechPath,
+                '--output-json=' . $aliasedJson,
+                '--format=json',
+            ]);
+            self::assertSame(2, $collectProc['code'], $collectProc['output']);
+            self::assertFileDoesNotExist($mechPath);
+            self::assertFileDoesNotExist($collectDir . '/git-candidate.tar');
+            self::assertFileDoesNotExist($collectDir . '/composer-candidate.tar');
+
+            // 2. Qualify mode with aliased --output-evidence and --output-json
+            $reviewFile = $repo->semanticReviewFile('1.2.3', $sha);
+            $qualDir = $this->tempDir . '/r8-alias-qualify';
+            mkdir($qualDir, 0777, true);
+            $evPath = $qualDir . '/evidence.json';
+            $aliasedEvJson = $qualDir . '/./evidence.json';
+
+            $qualProc = ProcessRunner::run([
+                PHP_BINARY,
+                $cli,
+                '--target=1.2.3',
+                '--candidate-sha=' . $sha,
+                '--repo-path=' . $repo->path,
+                '--semantic-review-file=' . $reviewFile,
+                '--reviewed-archives-dir=' . $repo->retainedArchivesDir(),
+                '--output-evidence=' . $evPath,
+                '--output-json=' . $aliasedEvJson,
+                '--format=json',
+            ]);
+            self::assertSame(2, $qualProc['code'], $qualProc['output']);
+            self::assertFileDoesNotExist($evPath);
+        } finally {
+            $repo->cleanup();
+        }
+    }
+
     public function testTarParserRejectsLocalPaxSizeOverrideAndLoneZeroBlockTrailer(): void
     {
         $treeDir = $this->tempDir . '/r4-tar-tree';

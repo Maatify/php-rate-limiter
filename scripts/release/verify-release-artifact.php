@@ -93,8 +93,19 @@ $verifyOptions = [
 $repoRoot = (string) $verifyOptions['repo_path'];
 $writer = new EvidenceWriter();
 
-// The optional report destination is validated BEFORE verification so a bad path can never
-// leave valid evidence behind next to a failed command.
+// Validate BOTH destinations BEFORE verification so bad, duplicate, or aliased paths
+// can never leave valid evidence or retained tarballs behind next to a failed command.
+$evidenceDest = $writer->resolveDestination($evidenceDestination, $repoRoot);
+if ($evidenceDest['status'] === 'FAIL') {
+    fwrite(STDERR, $evidenceDest['message'] . "\n");
+    exit(2);
+}
+if ($mode === 'collect' && basename((string) $evidenceDest['path']) !== 'mechanical.json') {
+    fwrite(STDERR, "In collect mode, --output-evidence must end with /mechanical.json so the retained bundle matches --reviewed-archives-dir.\n");
+    exit(2);
+}
+
+$bundleDir = dirname((string) $evidenceDest['path']);
 if (isset($options['output-json'])) {
     $reportDestination = is_string($options['output-json'])
         ? $writer->resolveDestination($options['output-json'], $repoRoot)
@@ -103,41 +114,56 @@ if (isset($options['output-json'])) {
         fwrite(STDERR, $reportDestination['message'] . "\n");
         exit(2);
     }
+    $reportPath = (string) $reportDestination['path'];
+    if ($reportPath === (string) $evidenceDest['path']) {
+        fwrite(STDERR, "Refusing aliased or identical --output-evidence and --output-json destinations.\n");
+        exit(2);
+    }
+    if ($mode === 'collect' && in_array($reportPath, [$bundleDir . '/git-candidate.tar', $bundleDir . '/composer-candidate.tar'], true)) {
+        fwrite(STDERR, "Refusing --output-json destination that collides with retained collect tarballs.\n");
+        exit(2);
+    }
 }
 
+$retainedCreated = false;
+$evidenceCreatedPath = null;
 if ($mode === 'collect') {
-    $collectDest = $writer->resolveDestination($evidenceDestination, $repoRoot);
-    if ($collectDest['status'] === 'FAIL') {
-        fwrite(STDERR, $collectDest['message'] . "\n");
-        exit(2);
-    }
-    if (basename((string) $collectDest['path']) !== 'mechanical.json') {
-        fwrite(STDERR, "In collect mode, --output-evidence must end with /mechanical.json so the retained bundle matches --reviewed-archives-dir.\n");
-        exit(2);
-    }
-    $bundleDir = dirname((string) $collectDest['path']);
     $verifyOptions['retain_artifacts_dir'] = $bundleDir;
     $result = $verifier->verify($verifyOptions);
+    $retainedCreated = ($result['checks']['candidate_archive_export']['details']['retained_created'] ?? false) === true;
     $write = $writer->write($evidenceDestination, $result, $repoRoot);
     if ($write['status'] === 'FAIL') {
-        $retainedCreated = $result['checks']['candidate_archive_export']['details']['retained_created'] ?? false;
-        if ($retainedCreated === true) {
+        if ($retainedCreated) {
             @unlink($bundleDir . '/git-candidate.tar');
             @unlink($bundleDir . '/composer-candidate.tar');
         }
         fwrite(STDERR, $write['message'] . "\n");
         exit(1);
     }
+    $evidenceCreatedPath = $write['path'];
     $result['evidence_path'] = $write['path'];
 } else {
     $result = $verifier->verifyQualifying($verifyOptions, $evidenceDestination);
+    if ($result['status'] === 'PASS' && isset($result['evidence_path']) && is_string($result['evidence_path'])) {
+        $evidenceCreatedPath = $result['evidence_path'];
+    }
 }
 
+$reportWriteFailed = false;
 if (isset($options['output-json']) && is_string($options['output-json'])) {
     $reportWrite = (new EvidenceWriter())->write($options['output-json'], $result, $repoRoot);
     if ($reportWrite['status'] === 'FAIL') {
+        $reportWriteFailed = true;
         $result['status'] = 'FAIL';
         $result['failures'][] = $reportWrite['message'];
+        if ($evidenceCreatedPath !== null) {
+            @unlink($evidenceCreatedPath);
+            unset($result['evidence_path']);
+        }
+        if ($mode === 'collect' && $retainedCreated) {
+            @unlink($bundleDir . '/git-candidate.tar');
+            @unlink($bundleDir . '/composer-candidate.tar');
+        }
     }
 }
 
@@ -145,6 +171,9 @@ $format = isset($options['format']) ? strtolower((string) $options['format']) : 
 
 if ($format === 'json') {
     fwrite(STDOUT, (string) json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
+    if ($reportWriteFailed) {
+        exit(1);
+    }
     if ($mode === 'collect') {
         $mechanicalFailures = array_filter(
             $result['checks'],

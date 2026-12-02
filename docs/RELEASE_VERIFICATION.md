@@ -36,12 +36,18 @@ Separate verification and authorization gates exist across the release lifecycle
   │      within applicable CI (CI_WORKFLOW_STANDARD.md §2.2)             │
   │ 2. Release Artifact Verification (RAV) on same exact SHA & target X  │
   │    • Reads immutable Git objects, not the mutable worktree           │
-  │    • Proves the real `git archive` carries all required content      │
+  │    • Proves both `git archive` and `composer archive` (collected via │
+  │      `--mode=collect` into `mechanical.json` + dual tarballs and     │
+  │      consumed via `--reviewed-archives-dir`) preserve all required   │
+  │      content without forbidden or unexpected entries                 │
+  │    • Validates bound Lead semantic review (`semantic_review` + 9     │
+  │      claims + `collection_sha256` + `work_record_ref`) and maps all  │
+  │      10 LP §20.2 `RP-*` obligations + 10 `mechanical_checks`         │
   │    • When delivery_policy=source-only, proves prior Owner-approved   │
   │      source-only Decision from immutable Git objects (§2.6)          │
-  │    • Emits complete, schema-validated qualification evidence         │
-  │    • Does NOT consume GitHub CI, Strict Lead Acceptance, or the      │
-  │      separate Owner Release Authorization                            │
+  │    • Emits complete, schema-validated qualification evidence (3.0.0) │
+  │    • Does NOT consume GitHub CI, separate Strict Lead Acceptance,    │
+  │      or separate Owner Release Authorization                         │
   └──────────────────────────────────────────────────────────────────────┘
               │
               ▼
@@ -164,7 +170,7 @@ One canonical schema (`QualificationEvidenceSchema`) is produced by RAV and enfo
 | `approved_distribution_channel` | credential-free **HTTPS** URL; for `dist` must equal the package-approved channel |
 | `semantic_review` | schema `1.0.0`, matching `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `APPROVED`, `reviewer`, `work_record_ref`, `collection_sha256` (SHA-256 of `mechanical.json`, equal to `distribution_evidence.collection_sha256`), strict-UTC `reviewed_at <= qualification_started_at`, `reviewed_files === content_manifest`, `reviewed_archives` matching `git_archive` & `composer_archive` hashes, all 9 claims `CONFIRMED` |
 | `content_manifest` | SHA-256 of exactly the 10 required paths; no malformed/ambiguous paths, no missing or extra entries |
-| `distribution_evidence` | `collection_sha256` matching `semantic_review.collection_sha256`, plus both `git_archive` and `composer_archive` verified (`command`, `exit_code=0`, `archive_sha256`, `entry_count`, `unsupported_entry_types=[]`, `required_files_missing=[]`, `unexpected_entries=[]`, `forbidden_entries=[]`, `archive_content_matches_tree=true`, `release_facing_hashes === content_manifest`; lossless 512-byte USTAR/PAX parser rejects local PAX `size` framing overrides and incomplete `<2`-zero-block trailers before extraction and reconciles files, links, directories, and special entries), plus `.gitattributes` and `composer.json` `archive.exclude` impact |
+| `distribution_evidence` | `collection_sha256` matching `semantic_review.collection_sha256`, plus both `git_archive` and `composer_archive` verified (`command`, `exit_code=0`, `archive_format`, `archive_verified=true`, `archive_sha256`, `archive_entry_count`, `required_files_in_archive`, `unsupported_entry_types=[]`, `required_files_missing=[]`, `unexpected_entries=[]`, `forbidden_entries=[]`, `archive_content_matches_tree=true`, `release_facing_hashes === content_manifest`; lossless 512-byte USTAR/PAX parser rejects local PAX `size` framing overrides and incomplete `<2`-zero-block trailers before extraction and reconciles files, links, directories, and special entries), plus `.gitattributes` and `composer.json` `archive.exclude` impact |
 | `mechanical_checks` | retained mechanical check ledger containing all 10 `MANDATORY_MECHANICAL_CHECKS` (`target_version_syntax`, `candidate_sha_and_git`, `package_identity_and_manifest`, `required_files`, `distribution_safety`, `candidate_archive_export`, `readme_artifact_identity`, `changelog_target_allocation`, `security_lifecycle`, `delivery_policy`), each `status=PASS` with non-empty `message` |
 | `rp_obligations` | all 10 LP §20.2 `RP-*` identifiers (`scope=CENTRAL`, authoritative `minimum_components`, `mechanical_checks`, `semantic_claims`, `status=PASS`, confirmed claims & passing mechanical checks) |
 | `source_only_decision` | `null` for `dist`; complete immutable qualification-time evidence for `source-only` (§2.6) |
@@ -331,7 +337,7 @@ The Composer version and the effective install preference are **qualifying evide
 
 ### 3.4 Exact resolved-version proof
 
-The root constraint is not evidence. After installation PAV reads Composer-supported metadata (`vendor/composer/installed.json` and `composer.lock`) and requires: observed package name equals the qualified package, observed version equals the qualification target (a leading `v` is normalised), and `composer.lock` agrees. Missing, duplicated, mismatching or ambiguous metadata fails. Requested version, resolved version, lock version and installed package name are retained. The package's own `composer.json` (which intentionally has no static version) is never used.
+The root constraint is not evidence. After installation PAV reads Composer-supported observed metadata from `vendor/composer/installed.json` (required) and `composer.lock` when present (supporting): `installed.json` must expose a single entry whose package name equals the qualified package and whose observed version equals the qualification target (a leading `v` is normalised); when `composer.lock` is present, it must parse cleanly with a single matching package entry whose `version` agrees with the target (when `composer.lock` is absent, `lock_version` is recorded as `null`). Missing, duplicated, mismatching, or ambiguous `installed.json` metadata or contradictory `composer.lock` metadata fails. Requested version, resolved version, lock version, and installed package name are retained. The package's own `composer.json` (which intentionally has no static version) is never used.
 
 ### 3.5 Source-only historical chain
 
@@ -368,7 +374,7 @@ PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_
 CI Workflow §2.6 requires the exact version, resolved source/dist identity, installation mode, installed path/content evidence and result to be retained, so **the public qualifying PAV can report PASS only after its complete report has been persisted**:
 
 - `--output-json=<report-path>` is **mandatory** (usage failure, exit `2`, without it) and follows the same destination rules as §2.7: outside the repository tree, existing parent directory, not already existing, validated before any network work. Temporary isolated Composer roots are never the durable destination.
-- The persisted JSON is the complete result: `status`, package, target, qualified SHA, `installation_mode`, `installed_path`, `composer_audit` (version, effective channel, install preference, controlled environment), `delivery_evidence` (installation source, dist/source type/redacted URL/reference, resolved package/version/install path), every check (resolved version, installation mode, qualified reference, installed content, forbidden content), `failures` and `verified_at`. A FAIL result is persisted too, for retention.
+- The persisted JSON is the complete result: `status`, `fault_classification`, `publication_state_disposition`, `package_name`, `target_version`, `qualified_sha`, `installation_mode`, `installed_path`, `composer_audit` (version, effective channel, install preference, controlled environment), `delivery_evidence` (installation source, dist/source type/redacted URL/reference, resolved package/version/install path), every check (resolved version, installation mode, qualified reference, installed content, forbidden content), `failures` and `verified_at`. When PAV fails verification checks, the `FAIL` report is still durably persisted to `--output-json` with a non-zero exit; by contrast, a pre-persistence or persistence failure (bad/colliding destination, write or read-back failure) refuses to overwrite any pre-existing or concurrently created destination and publishes no new report to `--output-json`.
 - Write, read-back or comparison failure turns the result into **FAIL with a non-zero exit**; `OVERALL RESULT: PASS` is printed only after persistence succeeded.
 - `PublishedArtifactVerifier::verify()` is the in-memory engine (returning `PASS` or `FAIL` in memory without durable report persistence); the public qualifying lifecycle is `verifyQualifying()`, which returns `PASS` only after durable report persistence.
 
@@ -380,7 +386,7 @@ CI Workflow §2.6 requires the exact version, resolved source/dist identity, ins
 |---|---|---|
 | RAV | `ReleaseArtifactVerifier::verifyQualifying()` (the CLI) on the exact `main` candidate SHA **plus** durable evidence persistence (combined with Full Applicable CI on that same SHA for release-SHA qualification after Strict Lead Acceptance; Tag/Publish still require separate Owner release authorization) | In-memory `verify()` results (`PASS`/`FAIL` without durable persistence, or `INSPECTION_ONLY` when `is_qualifying=false`), and real-Git fixture unit tests (`ReleaseArtifactQualificationTest` + `ReleaseRepositoryFixture`) calling `verifyQualifying()` to produce a genuine **fixture-scoped** persisted `PASS` as gate test evidence (never actual package qualification) |
 | PAV | `PublishedArtifactVerifier::verifyQualifying()` (the CLI): real isolated Composer resolution from the bound channel **plus** durable report persistence | In-memory `verify()` (returns `PASS` or `FAIL` in memory without a durable qualifying report), and `inspectPreinstalledFixture()` (always returns `INSPECTION_ONLY`, never `PASS`) |
-| Repositories | Only the qualification-bound approved channel (`https://repo.packagist.org` for `dist`, or the immutable Decision-bound HTTPS channel for `source-only`) | Temporary real-Git fixtures (`ReleaseRepositoryFixture`) in RAV unit tests can produce a **fixture-scoped** `PASS`; fake/preinstalled Composer fixtures in PAV unit tests are `INSPECTION_ONLY` and never produce a qualifying PAV `PASS` |
+| Repositories | Only the qualification-bound approved channel (`https://repo.packagist.org` for `dist`, or the immutable Decision-bound HTTPS channel for `source-only`) | Temporary real-Git fixtures (`ReleaseRepositoryFixture`) in RAV unit tests can produce a **fixture-scoped** `PASS`; fake/preinstalled Composer fixtures in PAV unit tests (`ComposerAuditEvidenceTest`, etc.) call in-memory `PublishedArtifactVerifier::verify()` (returning `PASS`/`FAIL` as test evidence, never actual published-package qualification), while `inspectPreinstalledFixture()` always returns `INSPECTION_ONLY` |
 | Evidence input | Complete schema-valid RAV evidence required for actual qualifying PAV | Intentionally incomplete or malformed evidence is used in negative unit tests—both gate-level fail-before-Composer tests against full `PublishedArtifactVerifier::verify()` (e.g., `PublishedArtifactEvidenceTest::testIncompleteEvidenceFailsBeforeAnyComposerWork()`) and individual `evaluate*` methods |
 
 ---
