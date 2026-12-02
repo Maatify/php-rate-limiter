@@ -82,6 +82,10 @@ fwrite(STDOUT, sprintf(
     $result['qualified_sha'],
 ));
 fwrite(STDOUT, sprintf("  Observed installation mode: %s\n", $result['installation_mode']));
+if ($result['fault_classification'] !== null) {
+    fwrite(STDOUT, sprintf("  Fault classification: %s\n", $result['fault_classification']));
+}
+fwrite(STDOUT, sprintf("  Publication state disposition: %s\n", $result['publication_state_disposition']));
 if ($result['installed_path'] !== '') {
     fwrite(STDOUT, sprintf("  Installed package path: %s\n", $result['installed_path']));
 }

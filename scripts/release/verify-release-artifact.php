@@ -123,6 +123,9 @@ fwrite(STDOUT, sprintf("  Delivery policy: %s\n", $result['delivery_policy']));
 foreach ($result['checks'] as $name => $check) {
     fwrite(STDOUT, sprintf("  [%s] %s: %s\n", $check['status'], $name, $check['message']));
 }
+if (isset($result['rp_obligations']) && is_array($result['rp_obligations'])) {
+    fwrite(STDOUT, sprintf("  RP obligations mapped: %d\n", count($result['rp_obligations'])));
+}
 
 if ($result['status'] === 'PASS') {
     fwrite(STDOUT, sprintf("  Qualification evidence persisted: %s\n", $result['evidence_path'] ?? 'UNKNOWN'));

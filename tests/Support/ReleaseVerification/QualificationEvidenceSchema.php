@@ -32,6 +32,7 @@ final class QualificationEvidenceSchema
         'semantic_review',
         'content_manifest',
         'distribution_evidence',
+        'rp_obligations',
         'source_only_decision',
     ];
 
@@ -124,6 +125,7 @@ final class QualificationEvidenceSchema
         array_push($errors, ...self::validateSemanticReview($evidence['semantic_review'], $target, $candidate, $startedAt));
         array_push($errors, ...self::validateContentManifest($evidence['content_manifest']));
         array_push($errors, ...self::validateDistributionEvidence($evidence['distribution_evidence']));
+        array_push($errors, ...self::validateRpObligations($evidence['rp_obligations']));
 
         $decision = $evidence['source_only_decision'];
         if ($policy === 'dist') {
@@ -224,26 +226,87 @@ final class QualificationEvidenceSchema
             return ['distribution_evidence is absent or empty'];
         }
         $errors = [];
-        if (($dist['archive_format'] ?? null) !== 'git-archive' || ($dist['archive_verified'] ?? null) !== true) {
-            $errors[] = 'distribution_evidence does not prove a verified candidate git archive';
-        }
-        $count = $dist['required_files_in_archive'] ?? null;
-        if (! is_int($count) || $count < 1) {
-            $errors[] = 'distribution_evidence required_files_in_archive is missing';
-        }
-        if (($dist['required_files_missing'] ?? null) !== []) {
-            $errors[] = 'distribution_evidence reports required files missing from the archive';
-        }
-        if (($dist['archive_content_matches_tree'] ?? null) !== true) {
-            $errors[] = 'distribution_evidence does not prove archive content equals the candidate tree';
-        }
-        if (($dist['forbidden_entries'] ?? null) !== []) {
-            $errors[] = 'distribution_evidence reports forbidden archive entries';
+        foreach (['git_archive' => 'git-archive', 'composer_archive' => 'composer-archive'] as $key => $expectedFormat) {
+            $archive = $dist[$key] ?? null;
+            if (! is_array($archive)) {
+                $errors[] = sprintf('distribution_evidence.%s is absent or invalid', $key);
+                continue;
+            }
+            if (! is_string($archive['command'] ?? null) || trim($archive['command']) === '') {
+                $errors[] = sprintf('distribution_evidence.%s.command is missing', $key);
+            }
+            if (($archive['exit_code'] ?? null) !== 0) {
+                $errors[] = sprintf('distribution_evidence.%s.exit_code is not 0', $key);
+            }
+            if (($archive['archive_format'] ?? null) !== $expectedFormat || ($archive['archive_verified'] ?? null) !== true) {
+                $errors[] = sprintf('distribution_evidence.%s does not prove a verified %s', $key, $expectedFormat);
+            }
+            $sha256 = is_string($archive['archive_sha256'] ?? null) ? $archive['archive_sha256'] : '';
+            if (! ReleaseContract::isSha256($sha256)) {
+                $errors[] = sprintf('distribution_evidence.%s.archive_sha256 is invalid', $key);
+            }
+            $entryCount = $archive['archive_entry_count'] ?? null;
+            if (! is_int($entryCount) || $entryCount < 1) {
+                $errors[] = sprintf('distribution_evidence.%s.archive_entry_count is missing', $key);
+            }
+            if (($archive['unsupported_entry_types'] ?? null) !== []) {
+                $errors[] = sprintf('distribution_evidence.%s reports unsupported archive entry types', $key);
+            }
+            $count = $archive['required_files_in_archive'] ?? null;
+            if (! is_int($count) || $count < 1) {
+                $errors[] = sprintf('distribution_evidence.%s.required_files_in_archive is missing', $key);
+            }
+            if (($archive['required_files_missing'] ?? null) !== []) {
+                $errors[] = sprintf('distribution_evidence.%s reports required files missing from the archive', $key);
+            }
+            if (($archive['archive_content_matches_tree'] ?? null) !== true) {
+                $errors[] = sprintf('distribution_evidence.%s does not prove archive content equals the candidate tree', $key);
+            }
+            if (($archive['forbidden_entries'] ?? null) !== []) {
+                $errors[] = sprintf('distribution_evidence.%s reports forbidden archive entries', $key);
+            }
+            $hashes = $archive['release_facing_hashes'] ?? null;
+            if (! is_array($hashes) || $hashes === []) {
+                $errors[] = sprintf('distribution_evidence.%s.release_facing_hashes is absent or empty', $key);
+            } else {
+                foreach (self::validateContentManifest($hashes) as $hashError) {
+                    $errors[] = sprintf('distribution_evidence.%s.%s', $key, $hashError);
+                }
+            }
         }
         foreach (['composer_archive_exclude', 'gitattributes_export_ignore'] as $key) {
             $status = is_array($dist[$key] ?? null) ? ($dist[$key]['status'] ?? null) : null;
             if (! in_array($status, ['NOT_APPLICABLE', 'APPLIED_NO_REQUIRED_IMPACT'], true)) {
                 $errors[] = sprintf('distribution_evidence %s status is missing or reports required-content impact', $key);
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function validateRpObligations(mixed $obligations): array
+    {
+        if (! is_array($obligations) || $obligations === []) {
+            return ['rp_obligations is absent or empty'];
+        }
+        $errors = [];
+        foreach (ReleaseContract::RP_OBLIGATION_COMPONENTS as $id => $expectedComponents) {
+            $entry = $obligations[$id] ?? null;
+            if (! is_array($entry)) {
+                $errors[] = sprintf('rp_obligations missing "%s"', $id);
+                continue;
+            }
+            if (($entry['scope'] ?? null) !== 'CENTRAL') {
+                $errors[] = sprintf('rp_obligations.%s scope must be CENTRAL', $id);
+            }
+            if (($entry['minimum_components'] ?? null) !== $expectedComponents) {
+                $errors[] = sprintf('rp_obligations.%s minimum_components must be "%s"', $id, $expectedComponents);
+            }
+            if (($entry['status'] ?? null) !== 'PASS') {
+                $errors[] = sprintf('rp_obligations.%s status is not PASS', $id);
             }
         }
 

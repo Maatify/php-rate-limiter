@@ -376,7 +376,7 @@ final class ReleaseArtifactVerifierTest extends TestCase
         $details = $result['details'] ?? [];
         self::assertArrayHasKey('claims', $details);
         self::assertIsArray($details['claims']);
-        self::assertCount(8, $details['claims']);
+        self::assertCount(9, $details['claims']);
     }
 
     public function testBuildContentManifestProducesDeterministicSha256Hashes(): void
@@ -440,6 +440,7 @@ final class ReleaseArtifactVerifierTest extends TestCase
                 'readme.release_artifact_identity' => 'CONFIRMED',
                 'readme.exact_install_target' => 'CONFIRMED',
                 'readme.pre_publication_truth' => 'CONFIRMED',
+                'presentation.time_scoping' => 'CONFIRMED',
                 'changelog.target_allocation' => 'CONFIRMED',
                 'changelog.undated_target_preparation' => 'CONFIRMED',
                 'changelog.no_unallocated_represented_changes' => 'CONFIRMED',

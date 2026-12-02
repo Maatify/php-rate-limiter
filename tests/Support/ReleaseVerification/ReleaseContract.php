@@ -22,7 +22,7 @@ final class ReleaseContract
     public const string LICENSE = 'proprietary';
 
     /** Canonical RAV qualification-evidence schema consumed by PAV. */
-    public const string EVIDENCE_SCHEMA_VERSION = '2.0.0';
+    public const string EVIDENCE_SCHEMA_VERSION = '3.0.0';
     public const string SEMANTIC_REVIEW_SCHEMA_VERSION = '1.0.0';
 
     /** @var list<string> */
@@ -50,11 +50,31 @@ final class ReleaseContract
         'readme.release_artifact_identity',
         'readme.exact_install_target',
         'readme.pre_publication_truth',
+        'presentation.time_scoping',
         'changelog.target_allocation',
         'changelog.undated_target_preparation',
         'changelog.no_unallocated_represented_changes',
         'security.lifecycle_support_semantics',
         'package_reference.consumer_identity_consistency',
+    ];
+
+    /**
+     * All ten LP §20.2 Release Presentation obligation identifiers mapped to
+     * CI_WORKFLOW_STANDARD.md §2.5.1 minimum proof components.
+     *
+     * @var array<string, 'A'|'A+B'|'B'>
+     */
+    public const array RP_OBLIGATION_COMPONENTS = [
+        'RP-MANIFEST' => 'A',
+        'RP-FILES' => 'A',
+        'RP-DIST' => 'A',
+        'RP-CL-STRUCT' => 'A',
+        'RP-ID-TARGET' => 'A+B',
+        'RP-INSTALL' => 'A+B',
+        'RP-SEC-LIFECYCLE' => 'A+B',
+        'RP-NO-FALSE-PUB' => 'B',
+        'RP-TIME-SCOPE' => 'B',
+        'RP-CL-SEMANTIC' => 'B',
     ];
 
     public static function isSha(string $value): bool

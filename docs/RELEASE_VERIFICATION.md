@@ -90,7 +90,7 @@ Qualification is for the exact Git candidate commit and tree. RAV therefore:
 1. requires a real Git repository, a 40-hex candidate SHA that is a `commit` object, `HEAD == candidate`, and a **clean worktree and index**;
 2. resolves `<candidate-sha>^{tree}`;
 3. exports the candidate tree's blobs from Git objects into a private snapshot (raw object content: no attributes, filters, `export-ignore` or EOL conversion) and evaluates **every content check against that snapshot**;
-4. builds the content manifest from that snapshot, and proves distribution from the actual `git archive` of the candidate.
+4. builds the content manifest from that snapshot, and proves distribution from **both** the actual `git archive` and the actual `composer archive` of the candidate (with isolated controlled Composer environment and effective archive configuration).
 
 The clean checked-out worktree is still required, but no check reads a filesystem representation that could differ from the candidate object while claiming immutable candidate evidence.
 
@@ -101,18 +101,17 @@ The clean checked-out worktree is still required, but no check reads a filesyste
 3. **Package identity and Composer manifest** — name `maatify/php-rate-limiter`, license `proprietary`, no static `"version"`.
 4. **Required release-facing content** — `src`, `composer.json`, `README.md`, `LICENSE`, `CHANGELOG.md`, `SECURITY.md`, `RATE_LIMITER_PACKAGE_REFERENCE.md`, `docs/guides/USAGE_GUIDE.md`, `examples`, `llms.txt`.
 5. **Distribution safety** — no forbidden tracked artifacts: `.env`/`.env.*` (except `.env.example|dist|sample`), `auth.json`, `composer.lock`, `*.pem`, `*.key`, `*.swp`, `*.bak`, `*~`, `.DS_Store`, and `vendor/`, `.idea/`, `.vscode/`, `.phpunit.cache/`, `coverage/`.
-6. **Candidate archive verification (nested content)** — the real `git archive` is generated, extracted, and compared with the candidate tree **file by file**:
-   - every tracked file under a required path (for example `src/Nested/CriticalRuntimeFile.php`, not just `src/`) must be present in the archive with identical content, so nested omissions caused by `.gitattributes` `export-ignore` or other archive behavior fail;
-   - the effective impact of `composer.json` `archive.exclude` is evaluated (gitignore-style matching, last match wins, `!` re-includes, excluded directories exclude their files). If it removes any required file, RAV fails. If it is absent the evidence records `NOT_APPLICABLE`; `archive.exclude` is never added just to exercise the verifier;
-   - no forbidden entry may enter the archive. The archive and installed-artifact
+6. **Candidate dual-archive verification (nested content)** — both real `git archive` and real `composer archive` (in an isolated detached clone of the candidate SHA with controlled `COMPOSER_HOME`/`COMPOSER_CACHE_DIR`) are generated, inspected for entry types (rejecting symlinks/non-regular entries), extracted, and compared with the candidate tree **file by file**:
+   - every tracked file under a required path (for example `src/Nested/CriticalRuntimeFile.php`, not just `src/`) must be present in both archives with identical SHA-256 content and recorded `release_facing_hashes`, so omissions caused by `.gitattributes` `export-ignore` or `composer.json` `archive.exclude` fail;
+   - no forbidden entry may enter either archive. The archive and installed-artifact
      checks also reject generated investigation outputs covered by the VCS export
      rules in `.gitattributes`. Those files are kept in Git along with the
      study reports and maintained replay fixtures. The reports and fixtures
      can still be distributed.
 7. **README identity**, 8. **CHANGELOG undated exact-target heading and `[Unreleased]` boundary**, 9. **SECURITY pre-release lifecycle semantics** — structural checks on the candidate snapshot.
-10. **Canonical semantic review** — all 8 claims `CONFIRMED` for this exact target and candidate (see §2.5).
+10. **Canonical semantic review & LP §20.2 RP mapping** — all 9 required semantic claims `CONFIRMED` for this exact target and candidate, and all ten `RP-*` identifiers (`RP-MANIFEST`, `RP-FILES`, `RP-DIST`, `RP-CL-STRUCT` as `A`-only; `RP-ID-TARGET`, `RP-INSTALL`, `RP-SEC-LIFECYCLE` as `A+B`; `RP-NO-FALSE-PUB`, `RP-TIME-SCOPE`, `RP-CL-SEMANTIC` as `B`-only) mapped under `CI_WORKFLOW_STANDARD.md` §2.5.1.
 11. **Delivery policy** — `dist` (default) or `source-only` (see §2.6). Any other value fails.
-12. **Qualification-evidence schema** — the emitted evidence is validated against the same schema PAV enforces (see §2.4); a violation fails RAV.
+12. **Qualification-evidence schema (`3.0.0`)** — the emitted evidence is validated against the same schema PAV enforces (see §2.4); a violation fails RAV, and incomplete legacy (`2.0.0`) evidence is rejected.
 
 ### 2.3 CLI
 
@@ -319,9 +318,16 @@ The mode is proven from Composer's installed-package metadata (`installation-sou
 - If `dist` is not exposed, `source` is exposed and observed, the qualified policy is `source-only`, and the historical chain passes: allowed. Otherwise: FAIL.
 - The observed `dist`/`source` reference must equal the qualified candidate SHA. A tag string equal to a caller tag is not accepted.
 
-### 3.7 Content correspondence
+### 3.7 Content correspondence & fault classification
 
-The installed package is compared against the **complete** RAV content manifest (an incomplete or absent manifest fails): every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file. The installed-artifact check rejects sensitive and development material, the generated investigation outputs described in §2.2, and symbolic links. The installed `composer.json` must retain the proprietary license and omit a static version.
+When `dist` is installed, every installed release-facing path is compared against its hash in the qualified `composer_archive.release_facing_hashes`; when `source-only` is installed, required files are compared against the qualified `content_manifest` (Git tree blobs). Every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file, reject sensitive/development material, generated investigation outputs, and symbolic links, and retain the proprietary license without a static version in `composer.json`.
+
+On PAV `FAIL`, the cause is classified strictly on evidence (`fault_classification`):
+- `distribution_channel_fault`: channel/resolution/mode/reference failed while qualified content is intact (channel repair + re-PAV; no new release required).
+- `published_content_fault`: exact version/SHA resolved and installed, but installed content failed (requires a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7; never retagging).
+- `undetermined`: incomplete/invalid qualification evidence, metadata error, or mixed/unresolvable failure (remains `NOT PASS`).
+
+PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_VERDICT` by default); when PAV exposes credible evidence contradicting external availability (e.g., `composer_resolution` or `resolved_version` failure), it records `RE-VERIFY` to trigger re-verification under `LIBRARY_PRESENTATION_STANDARD.md` §8.1.2 without automatically declaring Published or Unpublished.
 
 ---
 
@@ -349,7 +355,7 @@ CI Workflow §2.6 requires the exact version, resolved source/dist identity, ins
 
 ## 5. Automation and CI Policy
 
-1. **Maintained tools:** RAV and PAV are repository-owned tooling under `CI_WORKFLOW_STANDARD.md@5.0.0`; their behavior is covered by the unit suite under `tests/Unit/ReleaseVerification/`.
+1. **Maintained tools:** RAV and PAV are repository-owned tooling under `CI_WORKFLOW_STANDARD.md@10.1.0` (`DEC-065`) and `TESTING_STANDARD.md@5.1.0`; their behavior is covered by the unit suite under `tests/Unit/ReleaseVerification/`.
 2. **Deterministic & agnostic:** neither tool is hard-coded to a release version; both accept any valid SemVer target and candidate SHA.
 3. **Fail-closed:** qualifying commands have no skip flags.
 4. **Execution boundary:** having this tooling (and passing unit tests, including fixture-scoped `verifyQualifying()` tests) establishes gate conformance only. Running RAV or PAV for an actual release occurs only during that release's own preparation and post-publication work units, and RAV alone never substitutes for Full Applicable CI on the exact `main` SHA, Mandatory Pre-Release Strict Lead Acceptance, Owner release authorization, or (before first Stable only) published-RC CVH and two independent real Host validations.

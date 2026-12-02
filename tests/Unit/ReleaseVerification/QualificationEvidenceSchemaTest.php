@@ -64,9 +64,12 @@ final class QualificationEvidenceSchemaTest extends TestCase
         yield 'bad hash' => ['not a SHA-256', ['content_manifest', 'README.md'], 'abc'];
         yield 'ambiguous path' => ['malformed/ambiguous path', ['content_manifest', 'src/../README.md'], str_repeat('a', 64)];
         yield 'missing distribution evidence' => ['distribution_evidence is absent', ['distribution_evidence'], []];
-        yield 'archive missing files' => ['required files missing', ['distribution_evidence', 'required_files_missing'], ['src/X.php']];
-        yield 'archive differs from tree' => ['archive content equals', ['distribution_evidence', 'archive_content_matches_tree'], false];
-        yield 'forbidden archive entries' => ['forbidden archive entries', ['distribution_evidence', 'forbidden_entries'], ['.env']];
+        yield 'git archive missing files' => ['required files missing', ['distribution_evidence', 'git_archive', 'required_files_missing'], ['src/X.php']];
+        yield 'git archive differs from tree' => ['archive content equals', ['distribution_evidence', 'git_archive', 'archive_content_matches_tree'], false];
+        yield 'git forbidden archive entries' => ['forbidden archive entries', ['distribution_evidence', 'git_archive', 'forbidden_entries'], ['.env']];
+        yield 'composer archive missing files' => ['required files missing', ['distribution_evidence', 'composer_archive', 'required_files_missing'], ['src/X.php']];
+        yield 'composer archive differs from tree' => ['archive content equals', ['distribution_evidence', 'composer_archive', 'archive_content_matches_tree'], false];
+        yield 'composer forbidden archive entries' => ['forbidden archive entries', ['distribution_evidence', 'composer_archive', 'forbidden_entries'], ['.env']];
         yield 'archive exclude hits required' => ['composer_archive_exclude status', ['distribution_evidence', 'composer_archive_exclude', 'status'], 'REQUIRED_CONTENT_IMPACTED'];
         yield 'dist carries a source-only decision' => ['must be null for the dist', ['source_only_decision'], ['decision_id' => 'DEC-1']];
         yield 'timestamps reversed' => ['qualified_at precedes', ['qualified_at'], '2020-01-01T00:00:00Z'];

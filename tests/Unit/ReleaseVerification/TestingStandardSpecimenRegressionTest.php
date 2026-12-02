@@ -482,6 +482,7 @@ PHP;
             'readme.release_artifact_identity' => 'CONFIRMED',
             'readme.exact_install_target' => 'CONFIRMED',
             'readme.pre_publication_truth' => 'CONFIRMED',
+            'presentation.time_scoping' => 'CONFIRMED',
             'changelog.target_allocation' => 'CONFIRMED',
             'changelog.undated_target_preparation' => 'CONFIRMED',
             'changelog.no_unallocated_represented_changes' => 'CONFIRMED',

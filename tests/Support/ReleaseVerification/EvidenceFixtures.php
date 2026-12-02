@@ -21,6 +21,32 @@ final class EvidenceFixtures
         }
         ksort($manifest);
 
+        $rpObligations = [];
+        foreach (ReleaseContract::RP_OBLIGATION_COMPONENTS as $id => $components) {
+            $rpObligations[$id] = [
+                'scope' => 'CENTRAL',
+                'minimum_components' => $components,
+                'status' => 'PASS',
+                'mechanical_checks' => $components === 'B' ? [] : ['candidate_archive_export'],
+                'semantic_claims' => $components === 'A' ? [] : ['readme.release_artifact_identity'],
+            ];
+        }
+
+        $archiveProof = static fn(string $format, string $cmd) => [
+            'command' => $cmd,
+            'exit_code' => 0,
+            'archive_format' => $format,
+            'archive_sha256' => hash('sha256', $format . ':' . $target . ':' . $sha),
+            'archive_verified' => true,
+            'archive_entry_count' => 12,
+            'unsupported_entry_types' => [],
+            'required_files_in_archive' => 11,
+            'required_files_missing' => [],
+            'archive_content_matches_tree' => true,
+            'forbidden_entries' => [],
+            'release_facing_hashes' => $manifest,
+        ];
+
         return [
             'schema_version' => ReleaseContract::EVIDENCE_SCHEMA_VERSION,
             'status' => 'PASS',
@@ -44,16 +70,12 @@ final class EvidenceFixtures
             ],
             'content_manifest' => $manifest,
             'distribution_evidence' => [
-                'archive_format' => 'git-archive',
-                'archive_verified' => true,
-                'archive_entry_count' => 12,
-                'required_files_in_archive' => 11,
-                'required_files_missing' => [],
-                'archive_content_matches_tree' => true,
-                'forbidden_entries' => [],
+                'git_archive' => $archiveProof('git-archive', 'git archive --format=tar ' . $sha),
+                'composer_archive' => $archiveProof('composer-archive', 'composer archive --format=tar --no-interaction'),
                 'gitattributes_export_ignore' => ['status' => 'NOT_APPLICABLE'],
                 'composer_archive_exclude' => ['status' => 'NOT_APPLICABLE', 'patterns' => []],
             ],
+            'rp_obligations' => $rpObligations,
             'source_only_decision' => null,
         ];
     }
@@ -94,6 +116,27 @@ final class EvidenceFixtures
             'candidate_sha' => $evidence['candidate_sha'],
             'qualification_started_at' => $evidence['qualification_started_at'],
         ];
+
+        return $evidence;
+    }
+
+    /**
+     * @param array<string, mixed> $evidence
+     * @param array<string, string> $manifest
+     * @param array<string, string>|null $composerHashesOverride
+     * @return array<string, mixed>
+     */
+    public static function withManifest(array $evidence, array $manifest, ?array $composerHashesOverride = null): array
+    {
+        $evidence['content_manifest'] = $manifest;
+        $dist = is_array($evidence['distribution_evidence'] ?? null) ? $evidence['distribution_evidence'] : [];
+        $git = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
+        $composer = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
+        $git['release_facing_hashes'] = $manifest;
+        $composer['release_facing_hashes'] = $composerHashesOverride ?? $manifest;
+        $dist['git_archive'] = $git;
+        $dist['composer_archive'] = $composer;
+        $evidence['distribution_evidence'] = $dist;
 
         return $evidence;
     }

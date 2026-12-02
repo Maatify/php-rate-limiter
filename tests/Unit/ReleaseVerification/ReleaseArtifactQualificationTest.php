@@ -106,7 +106,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
         $result = (new ReleaseArtifactVerifier())->evaluateCandidateArchiveExport($this->repo->path, $candidate);
 
         self::assertSame('FAIL', $result['status']);
-        self::assertStringContainsString('archive.exclude removes required file(s)', $result['message']);
+        self::assertStringContainsString('omits required release content file(s)', $result['message']);
         self::assertStringContainsString('src/Nested/CriticalRuntimeFile.php', $result['message']);
     }
 
@@ -135,9 +135,15 @@ final class ReleaseArtifactQualificationTest extends TestCase
         $result = (new ReleaseArtifactVerifier())->evaluateCandidateArchiveExport($this->repo->path, $candidate);
 
         self::assertSame('PASS', $result['status'], $result['message']);
-        $details = $result['details'] ?? [];
-        self::assertGreaterThanOrEqual(10, $details['required_files_in_archive'] ?? 0);
-        self::assertSame([], $details['required_files_missing'] ?? null);
+        $details = is_array($result['details'] ?? null) ? $result['details'] : [];
+        $gitArchive = $details['git_archive'] ?? null;
+        $composerArchive = $details['composer_archive'] ?? null;
+        self::assertIsArray($gitArchive);
+        self::assertIsArray($composerArchive);
+        self::assertGreaterThanOrEqual(10, $gitArchive['required_files_in_archive'] ?? 0);
+        self::assertSame([], $gitArchive['required_files_missing'] ?? null);
+        self::assertGreaterThanOrEqual(10, $composerArchive['required_files_in_archive'] ?? 0);
+        self::assertSame([], $composerArchive['required_files_missing'] ?? null);
     }
 
     public function testFailsWhenForbiddenTrackedArtifactEntersArchive(): void
@@ -156,7 +162,10 @@ final class ReleaseArtifactQualificationTest extends TestCase
         $verifier = new ReleaseArtifactVerifier();
         $baseline = $verifier->evaluateCandidateArchiveExport($this->repo->path, $this->repo->commit('release'));
         self::assertSame('PASS', $baseline['status'], $baseline['message']);
-        $baselineCount = $baseline['details']['archive_entry_count'] ?? null;
+        $baselineDetails = is_array($baseline['details'] ?? null) ? $baseline['details'] : [];
+        $baselineGit = $baselineDetails['git_archive'] ?? null;
+        self::assertIsArray($baselineGit);
+        $baselineCount = $baselineGit['archive_entry_count'] ?? null;
         self::assertIsInt($baselineCount);
 
         $outputs = [
@@ -187,7 +196,10 @@ final class ReleaseArtifactQualificationTest extends TestCase
         $withOutputs = $this->repo->commit('record study and task outputs');
         $result = $verifier->evaluateCandidateArchiveExport($this->repo->path, $withOutputs);
         self::assertSame('FAIL', $result['status']);
-        $forbidden = $result['details']['forbidden'] ?? null;
+        $failDetails = is_array($result['details'] ?? null) ? $result['details'] : [];
+        $failGit = $failDetails['git_archive'] ?? null;
+        self::assertIsArray($failGit);
+        $forbidden = $failGit['forbidden_entries'] ?? null;
         self::assertIsArray($forbidden);
         self::assertEqualsCanonicalizing($outputs, $forbidden);
 
@@ -198,8 +210,14 @@ final class ReleaseArtifactQualificationTest extends TestCase
         $result = $verifier->evaluateCandidateArchiveExport($this->repo->path, $candidate);
 
         self::assertSame('PASS', $result['status'], $result['message']);
-        self::assertSame($baselineCount + 3, $result['details']['archive_entry_count'] ?? null);
-        self::assertSame([], $result['details']['forbidden_entries'] ?? null);
+        $passDetails = is_array($result['details'] ?? null) ? $result['details'] : [];
+        $passGit = $passDetails['git_archive'] ?? null;
+        $passComposer = $passDetails['composer_archive'] ?? null;
+        self::assertIsArray($passGit);
+        self::assertIsArray($passComposer);
+        self::assertSame($baselineCount + 3, $passGit['archive_entry_count'] ?? null);
+        self::assertSame([], $passGit['forbidden_entries'] ?? null);
+        self::assertSame([], $passComposer['forbidden_entries'] ?? null);
     }
 
     // ---------------------------------------------------------------- source-only: immutable proof

@@ -64,6 +64,8 @@ final class PublishedArtifactVerifier
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -113,6 +115,13 @@ final class PublishedArtifactVerifier
         $channel = self::text($evidence, 'approved_distribution_channel');
         /** @var array<string, string> $expectedContentManifest */
         $expectedContentManifest = $evidence['content_manifest'];
+        /** @var array<string, mixed> $distEvidence */
+        $distEvidence = is_array($evidence['distribution_evidence'] ?? null) ? $evidence['distribution_evidence'] : [];
+        $composerArchiveNode = is_array($distEvidence['composer_archive'] ?? null) ? $distEvidence['composer_archive'] : [];
+        /** @var array<string, string>|null $composerArchiveHashes */
+        $composerArchiveHashes = is_array($composerArchiveNode['release_facing_hashes'] ?? null)
+            ? $composerArchiveNode['release_facing_hashes']
+            : null;
         /** @var array<string, mixed>|null $sourceOnlyEvidence */
         $sourceOnlyEvidence = is_array($evidence['source_only_decision']) ? $evidence['source_only_decision'] : null;
         $audit['effective_repository'] = ReleaseContract::redactUrl($channel);
@@ -209,7 +218,10 @@ final class PublishedArtifactVerifier
 
             // 6. Installed artifact content
             if ($installedPath !== '') {
-                $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $expectedContentManifest);
+                $authoritativeManifest = ($observedMode === 'dist' && $composerArchiveHashes !== null)
+                    ? $composerArchiveHashes
+                    : $expectedContentManifest;
+                $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest);
                 foreach ($contentEval['checks'] as $key => $check) {
                     $checks[$key] = $check;
                     if ($check['status'] === 'FAIL') {
@@ -255,6 +267,8 @@ final class PublishedArtifactVerifier
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -300,6 +314,8 @@ final class PublishedArtifactVerifier
      *
      * @param array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -313,6 +329,8 @@ final class PublishedArtifactVerifier
      * } $result
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -350,6 +368,8 @@ final class PublishedArtifactVerifier
     /**
      * @param array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -363,6 +383,8 @@ final class PublishedArtifactVerifier
      * } $result
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -379,6 +401,7 @@ final class PublishedArtifactVerifier
     private function withPersistenceFailure(array $result, string $message): array
     {
         $result['status'] = 'FAIL';
+        $result['fault_classification'] = 'undetermined';
         $result['checks']['report_persistence'] = ['status' => 'FAIL', 'message' => $message];
         $result['failures'][] = $message;
 
@@ -1075,6 +1098,8 @@ final class PublishedArtifactVerifier
      * @param array<string, mixed> $deliveryEvidence
      * @return array{
      *     status: 'PASS'|'FAIL',
+     *     fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null,
+     *     publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY',
      *     package_name: string,
      *     target_version: string,
      *     qualified_sha: string,
@@ -1099,8 +1124,12 @@ final class PublishedArtifactVerifier
         array $failures,
         array $deliveryEvidence,
     ): array {
+        $classification = $this->classifyOutcome($status, $checks);
+
         return [
             'status' => $status,
+            'fault_classification' => $classification['fault_classification'],
+            'publication_state_disposition' => $classification['publication_state_disposition'],
             'package_name' => $package,
             'target_version' => $target,
             'qualified_sha' => $sha,
@@ -1111,6 +1140,58 @@ final class PublishedArtifactVerifier
             'verified_at' => gmdate('Y-m-d\TH:i:s\Z'),
             'checks' => $checks,
             'failures' => $failures,
+        ];
+    }
+
+    /**
+     * Classifies PAV failure cause strictly on evidence under CI_WORKFLOW_STANDARD.md §2.6:
+     * - distribution_channel_fault: channel/resolution/mode failed while qualified content is intact
+     * - published_content_fault: exact version/SHA resolved and installed, but installed content failed
+     * - undetermined: missing/invalid qualification evidence, metadata error, or unresolvable cause
+     *
+     * @param array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}> $checks
+     * @return array{fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null, publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY'}
+     */
+    private function classifyOutcome(string $status, array $checks): array
+    {
+        if ($status === 'PASS') {
+            return [
+                'fault_classification' => null,
+                'publication_state_disposition' => 'NO_AUTO_VERDICT',
+            ];
+        }
+
+        $failed = [];
+        foreach ($checks as $name => $check) {
+            if ($check['status'] === 'FAIL') {
+                $failed[] = $name;
+            }
+        }
+
+        $availabilityContradiction = in_array('composer_resolution', $failed, true) || in_array('resolved_version', $failed, true);
+        $disposition = $availabilityContradiction ? 'RE-VERIFY' : 'NO_AUTO_VERDICT';
+
+        $undeterminedKeys = ['qualification_evidence', 'source_only_decision', 'installed_metadata', 'report_persistence'];
+        $channelKeys = ['approved_channel', 'composer_version_audit', 'composer_config_audit', 'composer_resolution', 'resolved_version', 'installation_mode', 'qualified_reference'];
+        $contentKeys = ['installed_path_exists', 'installed_required_files', 'installed_forbidden_content', 'installed_composer_manifest', 'installed_readme_identity', 'content_manifest_correspondence'];
+
+        $hasUndetermined = array_intersect($failed, $undeterminedKeys) !== [];
+        $hasChannel = array_intersect($failed, $channelKeys) !== [];
+        $hasContent = array_intersect($failed, $contentKeys) !== [];
+
+        if ($hasUndetermined || $failed === [] || ($hasChannel && $hasContent)) {
+            $fault = 'undetermined';
+        } elseif ($hasContent) {
+            $fault = 'published_content_fault';
+        } elseif ($hasChannel) {
+            $fault = 'distribution_channel_fault';
+        } else {
+            $fault = 'undetermined';
+        }
+
+        return [
+            'fault_classification' => $fault,
+            'publication_state_disposition' => $disposition,
         ];
     }
 
