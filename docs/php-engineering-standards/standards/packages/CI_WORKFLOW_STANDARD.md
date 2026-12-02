@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-ci-workflow`
-- **Standard Version:** `10.0.0`
+- **Standard Version:** `10.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This document outlines the standard CI workflow architecture for reusable Composer artifacts in the Maatify ecosystem. It applies to standalone Composer packages and to an extractable Base Module Artifact Root when the check or service verifies that artifact as a reusable Package. It ensures a consistent, high-quality testing and static analysis baseline without coupling repository-specific values to this Standard.
@@ -80,9 +80,9 @@ This Standard owns qualification and CI evidence only. Tag and Release consumpti
 
 Before it becomes release-qualified or Tag/Release/Publish authorization is granted, the candidate release SHA for exact SemVer target `X` MUST pass **Release Artifact Verification** on that same SHA and target, in addition to Full Applicable CI. This gate is distinct from Full Applicable CI and from the runtime Consumer Verification Harness. It proves that the immutable package tree intended for distribution already satisfies the release-artifact presentation and Composer-distribution contracts owned by `LIBRARY_PRESENTATION_STANDARD.md` and `COMPOSER_PACKAGE_STANDARD.md`.
 
-The repository MUST provide a local command or command sequence with CI-equivalent verification semantics, documented and invoked through maintained repository-owned tooling. CI MUST record the exact target version, artifact SHA, command/gate outcome, and the semantic review evidence required by §2.5.5. The verification MUST cover every release presentation obligation identified in [LIBRARY_PRESENTATION_STANDARD.md §20.2](LIBRARY_PRESENTATION_STANDARD.md#202-release-presentation-obligation-identifiers) under the proof modes in §2.5.1. This Standard does not restate those obligations. As part of `RP-FILES` and `RP-DIST`, it MUST also cover:
+The repository MUST provide a local command or command sequence with CI-equivalent verification semantics, documented and invoked through maintained repository-owned tooling. CI records the exact target version, artifact SHA, and automated command/gate outcome. The ordinary qualification/work record binds that result and the Lead's judgment to the same retained evidence; CI is not required to transport or record the Lead's acceptance. The verification MUST cover every release presentation obligation identified in [LIBRARY_PRESENTATION_STANDARD.md §20.2](LIBRARY_PRESENTATION_STANDARD.md#202-release-presentation-obligation-identifiers) under §2.5.1. This Standard does not restate those obligations. As part of `RP-FILES` and `RP-DIST`, it MUST also cover:
 
-- actual VCS/archive distribution behavior, including `composer.json` archive rules and `.gitattributes` export behavior where present, for both archives under §2.5.4; and
+- actual VCS/archive distribution behavior, including `composer.json` archive rules and `.gitattributes` export behavior where present, for both archives under §2.5.2; and
 - evidence that exclusions do not omit required artifact files or include prohibited secrets/development artifacts.
 
 When source-only canonical delivery is intended for exact target `X`, Release Artifact Verification MUST, before qualification, verify the applicable package-specific source-only Decision Record required by [COMPOSER_PACKAGE_STANDARD.md §26.1](COMPOSER_PACKAGE_STANDARD.md#261-source-only-canonical-consumer-delivery): it exists, is `ACTIVE` and indexed at the qualification boundary, Owner-approved, applies to the exact package, approved Composer channel/repository, and target/version scope, explicitly declares source-only intentional canonical delivery, and its approval/effective state predates the start of Release Artifact Verification and this target's qualification boundary. The retained immutable qualification evidence MUST identify the Decision ID, record path and immutable record reference (commit or equivalent), Decision and Index state at qualification, Owner approval/effective evidence, package identity, channel, version/applicability scope, qualification target, and candidate/release-qualified SHA. Missing, ambiguous, or late evidence MUST fail Release Artifact Verification; the target MUST NOT become release-qualified under a source-only delivery assumption. This pre-publication check verifies the existing policy/architecture declaration and applicable distribution contract; it MUST NOT claim to prove post-publication repository metadata or installation mode.
@@ -91,103 +91,35 @@ Before Tag/Release/Publish authorization for target `X`, the source-only declara
 
 A failed or incomplete check MUST block release qualification. Any content change to the release candidate after verification creates a new SHA and requires the applicable full verification and Release Artifact Verification on that exact SHA.
 
-#### 2.5.1 Proof Modes
+#### 2.5.1 Verification and Acceptance
 
-Each obligation requires a set of proof components:
+Release Artifact Verification MUST cover every applicable `RP-…` obligation in [LIBRARY_PRESENTATION_STANDARD.md §20.2](LIBRARY_PRESENTATION_STANDARD.md#202-release-presentation-obligation-identifiers). Its minimum proof components are:
 
-- **`A` (mechanical) component:** a deterministic check of a fact with a closed, declared syntactic carrier.
-- **`B` (semantic) component:** review of meaning in context, following the semantic review principles of `DOCUMENTATION_LIFECYCLE_STANDARD_AR.md`, with evidence recorded under §2.5.5. Keyword or regex searches alone MUST NOT prove a claim whose truth depends on document context.
-
-A mode names the required set: `A` is {A}, `A+B` is {A, B}, and `B` is {B}. In `A+B`, the `A` component checks the declared literal contract. It cannot prove the absence of a violation, so it never yields a final PASS for the obligation on its own.
-
-The minimum proof mode for each obligation is:
-
-| Identifier | Minimum mode |
+| Identifier | Minimum components |
 |---|---|
-| `RP-MANIFEST`, `RP-FILES`, `RP-DIST`, `RP-CL-STRUCT` | `A` |
-| `RP-ID-TARGET`, `RP-INSTALL`, `RP-SEC-LIFECYCLE` | `A+B` |
-| `RP-NO-FALSE-PUB`, `RP-TIME-SCOPE`, `RP-CL-SEMANTIC` | `B` |
+| `RP-MANIFEST`, `RP-FILES`, `RP-DIST`, `RP-CL-STRUCT` | `A` (mechanical) |
+| `RP-ID-TARGET`, `RP-INSTALL`, `RP-SEC-LIFECYCLE` | `A+B` (mechanical and semantic) |
+| `RP-NO-FALSE-PUB`, `RP-TIME-SCOPE`, `RP-CL-SEMANTIC` | `B` (semantic) |
 
-A package verification profile MAY add a component, for example from `B` to `A+B`. It MUST include every component of the minimum mode. Replacing a component is not raising a mode: `A` to `B`, or `A+B` to `B`, removes the `A` component and is rejected. The verifier MUST take the minimum modes from this Standard, not from the profile.
+The tool establishes required `A` facts deterministically; the Lead judges meaning in context for required `B` components. No semantic verdict is required for an `A`-only obligation. Missing, contradictory, mismatched, incomplete, or failing required mechanical evidence fails verification; semantic review cannot offset a mechanical failure. Keyword or regex searches alone MUST NOT establish contextual meaning.
 
-The release gate result is:
+The verifier and its maintained documentation MUST make coverage and results for every applicable obligation reviewable. Existing commands, configuration, documentation, and work records MAY be used; a package verification profile or separate profile file is not required. Literal values and target identity MAY be derived from trusted existing inputs instead of copied into per-release settings. `CENTRAL` results report conformance to this Standard. `LOCAL-POLICY` results remain separate, MUST NOT redefine or weaken central obligations, and block release only as provided by the package's applicable decision.
 
-```text
-any required A component FAILS, is missing, or is inconclusive   → FAIL
-every required A component passes, and any required B evidence
-  is missing, ambiguous, mismatched, or not PASS                 → NOT QUALIFIED
-every required A component passes and every required B verdict
-  is PASS                                                        → RAV PASS
-```
+#### 2.5.2 CHANGELOG and Archives
 
-Semantic review MUST NOT override an `A` failure. No conditional PASS exists. Text that an `A` component does not recognize MUST NOT count as a PASS for an `A+B` obligation; the `B` component judges it. This Standard does not require a general shell, Markdown, or natural-language parser.
+The existing CHANGELOG contract in [LIBRARY_PRESENTATION_STANDARD.md §15](LIBRARY_PRESENTATION_STANDARD.md#15-changelog-presentation-standard) MUST be checked for exact target `X`, correct allocation, and absence of a premature publication date. The mechanical `RP-CL-STRUCT` check establishes that the exact undated target section is present in its required position and unique. The Lead reviews `RP-CL-SEMANTIC` allocation and the whole document's meaning, including apparent headings in examples; code examples MUST NOT be rejected solely for their form. A regex alone MUST NOT decide semantic correctness.
 
-#### 2.5.2 Package Verification Profile
+As part of `RP-FILES` and `RP-DIST`, verification MUST check both `git archive` and `composer archive` for the exact SHA, including required files, prohibited secrets or development artifacts, and byte correspondence of release-facing files to the release-qualified tree. Exclusions MUST NOT omit required files or include prohibited content.
 
-Every package declares a verification profile for Release Artifact Verification, because every obligation with an `A` component needs a declared carrier:
+#### 2.5.3 Lead Acceptance Evidence
 
-- The profile is a version-controlled file in the candidate tree, at a path declared in the Package Reference, so it is bound to the exact SHA.
-- It maps every identifier in [LIBRARY_PRESENTATION_STANDARD.md §20.2](LIBRARY_PRESENTATION_STANDARD.md#202-release-presentation-obligation-identifiers) exactly once to its mode and evidence. It MAY mark an identifier not applicable only under an applicability condition stated in that Standard. The mark cites the condition and its evidence, and the `B` component reviews it.
-- It declares literal blocks, such as the exact target install block and any approved historical install block, and literal lines for the qualification state. The `A` component checks that each declared block or line appears byte-for-byte, and exactly once, in its file.
-- The verifier MUST FAIL when an identifier is missing, unknown, or mapped more than once; when a mode is unknown or lacks a component of the minimum mode; when the profile declares an exemption; or when the profile records a result. The profile declares evidence. It never certifies that an obligation is satisfied.
+The Lead MUST review the complete raw release-facing files and relevant verification evidence, determine semantic results for applicable `B` components, and verify Publication State and supported-line claims against their authoritative sources. No semantic verdict is required for an `A`-only obligation. The Lead records acceptance in the ordinary work record for the exact package, target `X`, and candidate SHA, with enough information to identify reviewed files and archives, their hashes, applicable semantic verdicts, verification results, and the specific acceptance evidence. Existing evidence MAY be referenced instead of copied. A separate record, required format, transport channel, credential, reviewer-designation Decision Record, or technical proof of reviewer identity or authority is not required.
 
-The `B` component reviews each release-facing document in full, from the raw archive bytes, not only the parts that an `A` component recognized. It judges unrecognized contextual text, historical examples, and content that rendering would hide.
+RAV MUST NOT pass until required mechanical checks have passed and the Lead has completed the semantic review and recorded acceptance. The Lead MUST NOT represent automated CI as having performed that judgment. The Lead reviews the actual evidence and its binding to the candidate, including required files, archive hashes, exact target/SHA, and publication/support state. Evidence for another candidate MUST NOT be substituted or reused. Missing, conflicting, changed, or mismatched evidence prevents qualification. Suspected tampering or loss of trust is handled under existing repository governance and security procedures; no reviewer-specific control system is introduced.
 
-The profile defines how an obligation is proven. It MUST NOT change the obligation. When the profile conflicts with the Library Presentation Standard, that Standard prevails and the release is NOT QUALIFIED. Semantic review covers the profile itself, including its completeness and its consistency with the qualification state. A profile change since the previous qualification requires explicit review of that change.
+Owner Release Authorization remains separate and follows qualification. The Owner's usual authorization for the exact qualified target and SHA applies to the retained qualification evidence, which binds acceptance to its immutable evidence reference (including exact SHA or content hashes as already recorded). It does not replace, complete, or cure missing acceptance evidence. No additional reviewer appointment, approval step, or hash-approval step is added.
 
-Results are recorded in two channels. `CENTRAL` reports conformance to the Standards. `LOCAL-POLICY` reports package-only constraints, such as a lexical rule that rejects prose naming Composer and the package together. A `LOCAL-POLICY` rule MUST NOT veto central correctness: its failure is never reported as central non-conformance and never changes the `CENTRAL` result. A `LOCAL-POLICY` failure blocks the package's release only when a package Decision Record says so. In that case, both results are reported: the release is blocked by local policy while `CENTRAL` stays conformant.
-
-#### 2.5.3 CHANGELOG Proof Rule
-
-- **`RP-CL-STRUCT` (`A`):** the profile declares the deterministic position of the target section, such as the first release heading after `## [Unreleased]`. The check confirms that the line at that position is exactly `## [X]`, without a date. A missing, dated, or misplaced line FAILS.
-- **`RP-CL-SEMANTIC` (`B`):** review covers the actual release headings across the whole document, including content that rendering would hide. No other heading for `X` may be presented as a release section, dated or duplicated, and allocation must be correct. Code examples are judged by meaning and MUST NOT be rejected for their form.
-
-#### 2.5.4 Release Archives
-
-The archive checks run on both the `git archive` and the `composer archive` of the exact SHA. A byte difference between the release-qualified tree and either archive for a release-facing file FAILS `RP-DIST`.
-
-#### 2.5.5 Semantic Review Record
-
-Every required `B` verdict is recorded in one Semantic Review Record for the exact SHA and target. The record states:
-
-- the package, exact target `X`, the full candidate SHA, and the qualification state (lifecycle, Published versions, and supported lines at qualification), with the source evidence for each element;
-- the profile path and blob;
-- for each reviewed file, its path, its blob in the tree, and its raw hash in each archive;
-- the review method: reading the raw archive bytes, without relying on renderer sanitization (a rendered view MAY supplement it);
-- a `PASS` or `FAIL` verdict for each identifier, with location and reason; and
-- the reviewer identity and the time of review.
-
-A record that lacks a required field, or carries an invalid one, is not valid. The qualification state is verified independently of the record. Each listed Published version is supported by Publication State evidence at qualification under [LIBRARY_PRESENTATION_STANDARD.md §14](LIBRARY_PRESENTATION_STANDARD.md#14-first-stable-release-lifecycle-and-security-presentation-states), and each supported line by the published support policy. A difference between the record's qualification state or sources and the independently established state means the release is NOT QUALIFIED, even when every hash matches.
-
-The record MUST demonstrate five properties, and the verifier MUST check each one fail-closed, using the method that the Decision Record declares for that property under §2.5.6. A property without a declared, working method is not proven.
-
-| Property | Requirement |
-|---|---|
-| Authenticity | The record is shown to come from the designated reviewer, and the authentication covers the exact record bytes. |
-| Integrity | The hash recorded in the qualification evidence is computed from the record actually retrieved through the declared method, and those bytes are the bytes the authentication covers. |
-| Authority | The reviewer holds acceptance authority under §2.5.6. |
-| Binding | Every required field is present and valid. Every SHA, target, blob, and archive hash matches the recomputed values, and the qualification state and its sources match the independently verified state. |
-| Non-substitution | Within a qualification attempt, exactly one valid record exists for the SHA and target at the time of Release Artifact Verification, and the qualification evidence records its hash. A record invalidated under §2.5.6 is kept as history and is not counted as valid. |
-
-These properties are complete when Release Artifact Verification finishes. Owner Release Authorization does not complete them. The authorization pins the release-qualified SHA and the hash of the accepted record as an additional guard. If the authorization does not match the qualification evidence, the tag MUST NOT be created. A record made for any other SHA or target, or any later record, is not the accepted record of that attempt. Replacing the accepted record of an existing qualification is not allowed. A new qualification attempt after a documented invalidation creates new qualification evidence and keeps the earlier evidence. The record is retained outside the candidate tree, because storing it inside would change the SHA it reviews.
-
-The Standard requires these properties, not a particular mechanism. A signed annotated Git tag is one acceptable mechanism. A repository protection setting alone does not prove non-substitution.
-
-#### 2.5.6 Reviewer Authority and Independence
-
-- **Authority.** The reviewer is designated by a Decision Record in the package repository. The record names reviewer identities, the acceptance role under `AI_COLLABORATION_WORKFLOW_AR.md`, and the scope of packages and targets. For each of the five properties in §2.5.5, it declares the method that proves it, including the authentication mechanism and the credential each reviewer uses (for example, a signing key fingerprint). It is valid only when its `Decision Authority` cites Owner approval evidence independent of its author, and it reached `main` through an Owner-authorized merge.
-- **Timing.** The Decision Record is `ACTIVE` and indexed in the first parent of the candidate SHA on `main`. Changes in the candidate commit itself do not apply to its own qualification. A candidate without a first parent is NOT QUALIFIED.
-- **Independence.** The reviewed change is every change to release-facing files, the profile, and the verifier since the previous release-qualified SHA. For a first release, it is the changes prepared for target `X`. The reviewer MUST NOT be an author, co-author, or declared executor of the pull requests and pre-integration commits in that change. Squash metadata alone does not prove independence. If the reviewed change cannot be linked to its pull requests, the release is NOT QUALIFIED. Contributions to unrelated parts of the package do not affect independence.
-- **Later changes.** An ordinary later change, such as credential rotation or supersession of the Decision Record, does not invalidate earlier qualification evidence.
-- **Compromise.** A credential revoked because of compromise is recorded in a Decision Record that states the reason and the compromise window. When the window covers the time of review, or is unknown:
-  - **Before Publication**, including a compromise found between Owner Release Authorization and Publication: the record is invalid, the qualification is void, the release is NOT QUALIFIED, and any authorization that pins the record is void. The invalid record and the earlier evidence are kept, not replaced. Recovery is a new Release Artifact Verification attempt:
-    - **Same SHA:** it requires a review by another reviewer or credential that the Decision Record in the candidate's original first parent designates and that the compromise does not affect. A successful attempt creates new qualification evidence and needs a new Owner Release Authorization that pins the new record. If no such reviewer or credential exists in that first parent, same-SHA recovery is NOT QUALIFIED. A later designation or credential rotation does not authorize that SHA.
-    - **New SHA:** when recovery needs a changed authority base, a new candidate SHA on `main` goes through full applicable qualification.
-    - **Existing tag:** a tag created before Publication is not moved or recreated to fix evidence. Continuing to Publication keeps its exact SHA and needs a new valid authorization, subject to the existing release controls.
-  - **After Publication**: the compromise is a security incident escalated to the Owner. The published content and its Published Artifact Verification result are reviewed. The version is not re-qualified retroactively, and its tag is not moved. Any needed correction is a new exact release under §2.7.
-
-
-#### Historical Artifact Checks After Publication
+#### 2.5.4 Historical Artifact Checks After Publication
 
 After external Publication has been established, a repository MAY retain an archive check for the published exact version as a historical artifact check, including in the change that reconciles live default-branch documentation. Label the check as historical. Bind its CI and local invocation to the existing release tag, the independently recorded release-qualified SHA, the exact target, and the verifier contract applicable at qualification. Verify that the tag resolves to that SHA and that the verifier runs against the same checked-out SHA. A wrong or missing tag, wrong SHA, or checkout mismatch MUST fail before the verifier runs. Running the verifier from the pinned checkout is one implementation of this contract.
 
@@ -247,7 +179,7 @@ The actual installed package path MUST be checked for the complete applicable re
 
 This check is distribution identity/content evidence. It is not runtime Consumer Verification and MUST NOT replace, weaken, or be counted as the Testing Standard's Consumer Verification Harness. The repository MUST document and maintain a local invocation with equivalent semantics; a post-publication CI/manual gate MAY run that invocation and MUST retain exact version, resolved source/dist identity, installation mode, installed path/content evidence, and result. Publication integrity MUST remain NOT PASS when the runtime Harness passes but the installed artifact fails this check.
 
-Published Artifact Verification consumes the retained Release Artifact Verification evidence as immutable input: the release-qualified SHA, the target, the raw hashes of release-facing files in each archive, and the hash of the accepted Semantic Review Record. Missing or inconsistent input means publication integrity is NOT PASS. When `dist` is installed, every installed release-facing file MUST match its hash in the qualified `composer archive`. Under the source-only exception, every required file MUST match its blob in the release-qualified tree. When they match, the release presentation obligations are satisfied by reference to Release Artifact Verification. PAV does not perform a new semantic review, does not evaluate the live default-branch state, and does not re-qualify the version.
+Published Artifact Verification consumes the retained Release Artifact Verification evidence as immutable input: the release-qualified SHA, the target, the hashes of release-facing files in each archive, and the existing Lead acceptance evidence. Missing or inconsistent input means publication integrity is NOT PASS. When `dist` is installed, every installed release-facing file MUST match its hash in the qualified `composer archive`. Under the source-only exception, every required file MUST match its blob in the release-qualified tree. When they match, the release presentation obligations are satisfied by reference to Release Artifact Verification. PAV does not perform a new semantic review, does not evaluate the live default-branch state, and does not re-qualify the version.
 
 When PAV is NOT PASS, the cause is recorded. A distribution-channel fault, such as metadata, a cache, a mirror, or repository configuration, with the qualified content intact, is corrected in the channel and PAV is repeated, without a new release. A fault in the published immutable content requires a new exact release under §2.7. While the cause is undetermined, the result remains NOT PASS.
 
@@ -666,14 +598,18 @@ Any applicable reusable Composer artifact in the Maatify ecosystem MUST verify t
 * [ ] every applicable required gate has a documented local invocation with the same verification contract as its CI invocation
 * [ ] a required Consumer Verification Harness runs as a fail-closed gate, preserves clean-state repeatability, and is included in the stable aggregate gate when relevant
 * [ ] meaningful integration boundaries run the full applicable verification set, while reduced runs still include every check tied directly to a changed contract
-* [ ] Release Artifact Verification passes on the exact SHA and target before release qualification, with local/CI-equivalent invocation, the §2.5.1 minimum proof modes for every `RP-…` identifier, both archives, and one accepted Semantic Review Record with its five properties
-* [ ] the mandatory package verification profile maps every identifier exactly once, removes or replaces no required component, declares no exemption, records no result, and keeps `LOCAL-POLICY` results separate from `CENTRAL` results
-* [ ] the reviewer is designated by an Owner-approved, `ACTIVE` Decision Record in the candidate's first parent and is independent of the reviewed change; Owner Release Authorization pins the SHA and the accepted-record hash
+* [ ] Release Artifact Verification passes on the exact SHA and target before release qualification, with local/CI-equivalent invocation, reviewable coverage of every applicable `RP-…` identifier, both archives, and recorded Lead acceptance
+* [ ] the Lead directly reviewed the applicable release-facing content and evidence, recorded required `B` semantic verdicts and acceptance bound to the exact candidate evidence, and Owner Release Authorization applies to the exact qualified SHA
 * [ ] Any retained historical archive check is tied to its existing tag, exact qualified SHA and verifier contract, with fail-closed reference guards and local parity; required integration and new release qualification use their respective exact SHAs
 * [ ] Published Artifact Verification uses an isolated clean Composer environment, proves actual source/dist installation mode, inspects the actual delivered artifact and complete required-file set, compares installed release-facing files with the qualified archive or tree hashes, and records whether a failure is a channel fault or a content fault, and retains exact identity/reference/content evidence independently of the Consumer Verification Harness
 * [ ] an already-published exact version is never retagged or silently replaced as a content correction
 
 ## 20. Version History
+
+### `10.1.0`
+
+- Issue #231 removes the mandatory verification profile and reviewer-proof mechanisms while retaining exact-target qualification, the minimum mechanical/semantic coverage, archive checks, ordinary Lead acceptance, and PAV integrity. Prior-compliant implementations remain compliant: `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Owner-confirmed protected baseline: `10.0.0`, artifact blob `52ffc7124f6f0244e0ca7f2e64d7781ac84ab78a` at snapshot `028ae948ee1750d7ecb212991dd70049cd42d079`; resulting candidate `10.1.0`. This records the Owner's baseline direction and does not assert an unavailable Completed VALID Adoption or formal Freeze record. No Owner Version Finalization, release, or consumer Upgrade is claimed.
 
 ### `10.0.0`
 

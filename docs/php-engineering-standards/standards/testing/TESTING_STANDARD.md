@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-testing`
-- **Standard Version:** `5.0.0`
+- **Standard Version:** `5.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This document establishes the canonical, repository-wide Testing Standard for the Maatify ecosystem. Its primary purpose is to protect implemented behavior from regressions and unintended damage during future development.
@@ -138,7 +138,7 @@ A fixed regression MUST be accompanied by a test capable of detecting recurrence
 
 #### Release Verification Regression Fixtures
 
-A RAV or PAV regression test that simulates a release-qualified archive MUST use deterministic, test-owned inputs representing the target's qualification state. The test MUST run locally independently of live release documentation, network access, and the presence of a local release tag. Keep reused fixture properties in one test-owned source. Apply the applicable release presentation contract to the simulated artifact and retain the relevant required-file, byte/hash, installation-evidence, and cleanup checks of the verifier under test. CI reference, actual historical archive checks, and real PAV remain governed by `std-ci-workflow` §§2.5 and 2.6.
+RAV regression coverage tests pre-publication qualification: required-file and archive integrity, exact package/target/SHA correspondence, and completeness and correspondence of retained acceptance evidence. PAV regression coverage tests post-publication consumption: exact published version, installation mode, package/reference/hash correspondence, and correct classification of channel versus content faults. PAV consumes qualified evidence and MUST NOT repeat semantic Lead review. Keep the gates' fixtures and failure responsibilities distinct; neither gate inherits the other's checks. Tests MUST use deterministic, test-owned inputs for qualification state and MUST run locally without live release documentation, network access, or a local release tag. Keep reused fixture properties in one test-owned source. Retain applicable byte/hash, installation-evidence, and cleanup checks. CI reference, historical archive checks, and real PAV remain governed by `std-ci-workflow` §§2.5–2.6.
 
 ##### Qualified Archive Fixture Example
 
@@ -152,69 +152,7 @@ return [
 ];
 ```
 
-The release gate reaches RAV PASS for the qualified presentation. Test the following mutations independently and make each installed specimen byte-identical to its matching reference. The gate must not reach RAV PASS for any of them: either a mechanical check fails it, or recorded semantic review gives it a FAIL verdict, as `std-ci-workflow` §2.5.1 defines.
-
-| Mutated file | Evidence of an invalid qualification state |
-| --- | --- |
-| README | The package or version identity is wrong, or an install command requests the wrong exact target, including a competing command alongside the correct one. |
-| CHANGELOG | The target heading contains a publication date, including a dated duplicate after an undated heading. |
-| SECURITY | The text asserts that a support line is already available for the unpublished target. |
-
-##### Required Specimen Classes
-
-A Release Artifact Verification regression suite MUST cover the classes below that apply to Release Artifact Verification. A Published Artifact Verification regression suite MUST cover the Published Artifact Verification classes. A suite is not required to cover the other gate's classes. Inputs are deterministic and test-owned. Each class states the expected gate result under `std-ci-workflow` §2.5–2.6. Authority, independence, qualification-state, and record inputs, such as a Decision Record, contributor data, Publication State evidence, or a review record, are test-owned fixtures. The classes do not require any particular mechanism or tool.
-
-**Accepted (RAV PASS):**
-
-- the qualified presentation above;
-- a first Stable artifact with a declared, dated historical install block for an earlier published RC;
-- a new target while a supported line exists, where `SECURITY.md` keeps the supported line and presents the target only as the artifact lifecycle;
-- a CHANGELOG that keeps the dates of Published versions, and a code example that resembles a target heading, judged by its meaning;
-- a package `LOCAL-POLICY` failure only, which leaves the `CENTRAL` result conformant. When a package Decision Record makes that rule blocking, the release is reported as blocked by local policy, with `CENTRAL` still conformant;
-- a genuinely dynamic Publication State display under `std-library-presentation` §8.1.2, resolved from an authoritative source, with the artifact identity fixed at `X`;
-- a first release whose Owner-approved reviewer designation is `ACTIVE` and indexed in the candidate's first parent itself, for example merged in commit `C1` when the candidate is `C2` with first parent `C1`; and
-- a reviewer who contributed only to parts of the package outside the reviewed change.
-
-**Mechanical FAIL (semantic review cannot override):**
-
-- the declared CHANGELOG carrier line for `X` is missing, dated, or misplaced;
-- a release-facing file differs in bytes between the release-qualified tree and either archive; and
-- a verification profile omits an identifier, maps one twice, uses an unknown mode, replaces a required component (for example `A` to `B`), declares an exemption, or records a result;
-- a declared install block that appears twice byte-for-byte, or not byte-for-byte; and
-- a required `A` component whose evidence is missing or inconclusive.
-
-**NOT QUALIFIED:**
-
-- a competing install target in a form the mechanical check does not recognize, both without a review record and with a FAIL verdict;
-- an install block that the profile does not declare;
-- a dynamic display that can fall back to a false static identity, or that presents an earlier version as the identity of `X`;
-- a Semantic Review Record that covers only the parts an `A` component recognized, instead of each document in full;
-- a Semantic Review Record whose hashes all match but whose Published versions or supported lines differ from the independently verified qualification state;
-- a Semantic Review Record whose retrieved bytes differ from the bytes its authentication covers or from its recorded hash;
-- a release heading for `X` outside the declared carrier, dated or duplicated;
-- support claimed for the unpublished target, including an RC presented as supported next to an existing line;
-- a false publication claim before Publication;
-- a profile changed since the previous qualification without review of the change;
-- a missing review record, a record for another SHA or target, a mismatched hash, more than one valid record at Release Artifact Verification, or a record whose declared mechanism does not prove authenticity or integrity;
-- a reviewer designation without Owner approval evidence or an Owner-authorized merge, a designation added in the candidate commit itself, a designation that is not `ACTIVE` and indexed in the first parent (including one active only in an earlier commit and superseded there), a credential not bound to the designated reviewer, or a package or target outside the designation's scope;
-- a reviewer who authored, co-authored, or executed the reviewed change, including pre-squash commits, or a reviewed change that cannot be linked to its pull requests; and
-- a reviewer credential revoked for compromise before Publication, where the compromise window covers the review or is unknown, including a compromise found between Owner Release Authorization and Publication, which voids that authorization.
-
-**Authorization and history:**
-
-- an Owner Release Authorization that pins a record hash different from the accepted record blocks the tag;
-- an ordinary credential rotation or Decision Record supersession after qualification leaves the earlier qualification valid;
-- after a pre-Publication compromise, a new attempt on the same SHA by an unaffected reviewer designated in the original first parent reaches RAV PASS with new qualification evidence and needs a new authorization that pins the new record. The invalid record is kept and not counted as valid;
-- after a pre-Publication compromise with no unaffected designated reviewer in the original first parent, same-SHA recovery is NOT QUALIFIED, and a later designation does not authorize that SHA;
-- a tag created before Publication is not moved or recreated to fix evidence;
-- a compromise found after Publication is escalated to the Owner, and the published content and Published Artifact Verification result are reviewed, without re-qualification or moving the tag; and
-- historical pins and Published versions are not re-qualified. No Release Artifact Verification runs for them, which is not a RAV PASS.
-
-**Published Artifact Verification:**
-
-- installed release-facing files that match the qualified hashes PASS without a new semantic review, and a later change to the live default branch does not affect the result;
-- a mismatch is NOT PASS. A channel fault is corrected and PAV repeated, a content fault requires a new exact release, and an undetermined cause stays NOT PASS; and
-- a source-only installation under a qualification-time decision is compared with the release-qualified tree blobs, and a late decision or a fallback from a failed `dist` is NOT PASS.
+Coverage MUST include applicable cases for missing or prohibited files, byte/hash or package/target/SHA mismatch, incomplete or failing acceptance evidence, incorrect publication or support claims, distribution failure, and unauthorized source fallback. Tests MUST assert completeness and correspondence of evidence, not simulate or prescribe human judgment. They MUST NOT impose reviewer identity, credential, designation, or profile-file mechanisms. Do not add test volume solely to mirror wording changes. Preserve other independent applicable Testing Standard obligations.
 
 ### 4.6. Internal-Only Refactors
 If an internal refactor does not create or change externally observable behavior, and existing E2E/system coverage already protects the behavior, that existing coverage MAY be sufficient. The rule is about behavioral protection, not test-count inflation. You are NOT required to write a new E2E test for every trivial internal change.
@@ -235,6 +173,7 @@ Host architecture verification and behavioral Regression/System/E2E verification
 
 ---
 
+
 ## 5. Completion and Readiness Semantics
 
 Implementation completion REQUIRES the appropriate combination of testing layers.
@@ -250,6 +189,11 @@ Where the feature depends on a real workflow or integration chain, appropriate s
 For artifacts covered by Section 3.4, completion and readiness also require the Consumer Verification Harness evidence defined there.
 
 ## 6. Version History
+
+### `5.1.0`
+
+- Issue #231 removes reviewer-proof and profile-specific regression specimens while retaining tests for verifier-established integrity failures, evidence completeness, and correspondence. Suites compliant with the prior requirements remain compliant: `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Owner-confirmed protected baseline: `5.0.0`, artifact blob `f2ab8669841fccbbc2bc05c7eb9a077dee0d2120` at snapshot `028ae948ee1750d7ecb212991dd70049cd42d079`; resulting candidate `5.1.0`. This records the Owner's baseline direction and does not assert an unavailable Completed VALID Adoption or formal Freeze record. No Owner Version Finalization, release, or consumer Upgrade is claimed.
 
 ### `5.0.0`
 
