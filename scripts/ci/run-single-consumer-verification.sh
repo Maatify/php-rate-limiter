@@ -34,12 +34,16 @@ bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -c '
     cd "$1"
     echo "Consumer Verification Harness clean run #$2"
     # The external fixture intentionally accepts any detached development ref from its path repository.
+    php -v
+    composer --version
+    bash "$4/scripts/ci/assert-effective-platform-unset.sh" "."
     composer validate --strict --no-check-all
     composer update --no-interaction --prefer-dist --no-progress
     composer dump-autoload --optimize --strict-psr
     composer check-platform-reqs
+    sha256sum composer.lock || shasum -a 256 composer.lock
     composer show maatify/php-rate-limiter
     php "$3"
-' _ "$consumer_root" "$run_number" "$verification_script"
+' _ "$consumer_root" "$run_number" "$verification_script" "$package_root"
 
 echo "Consumer Verification Harness clean run #$run_number finished at $(date -u +%FT%TZ)"

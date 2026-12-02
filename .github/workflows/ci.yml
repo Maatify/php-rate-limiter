@@ -43,8 +43,12 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
       - name: Composer Validate
         run: composer validate --strict
+      - name: Verify PHP Security Guard & Technical Boundary
+        run: php scripts/ci/test-php-security-and-boundary.php
 
   coding-style:
     name: PHP Coding Style (PER 3.1)
@@ -58,12 +62,15 @@ jobs:
         with:
           php-version: '8.5'
           coverage: none
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Platform
-        run: composer check-platform-reqs
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check PHP Coding Style
-        run: composer format:check
+        run: |
+          set -euo pipefail
+          composer format:check
+          php scripts/ci/test-per-cs-pipe-controls.php
 
   php-syntax:
     name: PHP Syntax Check
@@ -77,6 +84,8 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
       - name: Check Syntax
         run: bash scripts/ci/check-php-syntax.sh
 
@@ -92,10 +101,10 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Autoload
-        run: composer dump-autoload --optimize --strict-psr
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check README Examples
         run: bash scripts/ci/check-readme-examples.sh
       - name: Smoke Run Standalone Examples
@@ -113,13 +122,10 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Autoload and Platform
-        run: |
-          set -euo pipefail
-          composer dump-autoload --optimize --strict-psr
-          composer check-platform-reqs
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run PHPStan
         run: composer analyse
 
@@ -130,7 +136,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        php: ['8.4', '8.5', '8.6']
     steps:
       - name: Checkout Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -140,15 +146,14 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           extensions: redis
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Autoload and Platform
-        run: |
-          set -euo pipefail
-          composer dump-autoload --optimize --strict-psr
-          composer check-platform-reqs
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
+      - name: Run PHPStan on Resolved Graph
+        run: composer analyse
       - name: Run PHPUnit (all suites except the archive replays)
-        run: composer test:core
+        run: composer test:core -- --display-all-issues
       - name: Run the lane, lifecycle, cycle and reader-parity suites under the sole E1 account encoding (DEC-046)
         run: vendor/bin/phpunit tests/Unit/Admission/FamilyGuardsTest.php tests/Unit/Admission/FamilyLifecycleTest.php tests/Unit/Admission/FamilyCyclesTest.php tests/Unit/Admission/FamilyReaderParityTest.php
 
@@ -159,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        php: ['8.4', '8.5', '8.6']
     steps:
       - name: Checkout Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -169,13 +174,10 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           extensions: redis
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Autoload and Platform
-        run: |
-          set -euo pipefail
-          composer dump-autoload --optimize --strict-psr
-          composer check-platform-reqs
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run the Archive Replay Group
         run: composer test:archive
 
@@ -192,13 +194,10 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Autoload and Platform
-        run: |
-          set -euo pipefail
-          composer dump-autoload --optimize --strict-psr
-          composer check-platform-reqs
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run Integration Tests
         run: composer test:integration
 
@@ -216,8 +215,10 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
+      - name: Verify PHP Runtime Security Floor (Host)
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run the 32-bit group on PHP_INT_SIZE 4 with an isolated Redis
         run: bash scripts/ci/run-phpunit-32bit.sh --group php32
 
@@ -234,13 +235,18 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Install Lowest Dependencies
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Lowest Dependencies (Technical Minimum 8.4.0)
         run: composer update --prefer-lowest --prefer-stable --no-interaction --prefer-dist --no-progress
       - name: Verify Autoload and Platform
         run: |
           set -euo pipefail
+          echo "Effective lowest platform.php: $(composer config platform.php)"
+          sha256sum composer.lock
           composer dump-autoload --optimize --strict-psr
           composer check-platform-reqs
+          composer show --no-ansi
       - name: Run PHPStan
         run: composer analyse
       - name: Run PHPUnit (all suites except the archive replays)
@@ -263,13 +269,12 @@ jobs:
           php-version: '8.4'
           coverage: none
           tools: composer:2.10.3
-      - name: Install Dependencies
-        run: composer update --no-interaction --prefer-dist --no-progress
-      - name: Verify Platform and Audit
-        run: |
-          set -euo pipefail
-          composer check-platform-reqs
-          composer audit --no-interaction --abandoned=fail
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
+      - name: Install Dependencies (Actual Platform)
+        run: bash scripts/ci/composer-update-actual-platform.sh
+      - name: Audit Dependencies
+        run: composer audit --no-interaction --abandoned=fail
 
   consumer-verification:
     name: Consumer Verification Harness
@@ -284,6 +289,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
+      - name: Verify PHP Runtime Security Floor
+        run: php scripts/ci/check-php-runtime-security.php
       - name: Run Consumer Verification Harness
         run: bash scripts/ci/run-consumer-verification.sh
 

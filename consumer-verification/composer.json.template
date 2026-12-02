@@ -23,9 +23,6 @@
     },
     "config": {
         "allow-plugins": false,
-        "platform": {
-            "php": "8.4.0"
-        },
         "sort-packages": true
     },
     "minimum-stability": "dev",

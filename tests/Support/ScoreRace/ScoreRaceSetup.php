@@ -21,7 +21,7 @@ use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitte
  */
 final class ScoreRaceSetup
 {
-    public const NAMESPACE = 'f185-08';
+    public const KEY_NAMESPACE = 'f185-08';
 
     public const NOW = '2026-11-04 12:00:00';
 
@@ -31,7 +31,7 @@ final class ScoreRaceSetup
     {
         return RateLimiterBuilder::fromFullCapabilityStore(
             new RateLimiterConfig('f185-08-key', 'f185-08-fingerprint', 'prod'),
-            new RedisFullCapabilityStore($executor, self::NAMESPACE),
+            new RedisFullCapabilityStore($executor, self::KEY_NAMESPACE),
             new RecordingFailureSignalEmitter(),
         )->withClock(new FixedClock($at))->build();
     }

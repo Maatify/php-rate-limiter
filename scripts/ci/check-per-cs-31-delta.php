@@ -615,12 +615,48 @@ final class PerCs31DeltaVerifier
             }
         }
 
-        $operand = self::previousMeaningful($tokens, $firstPipe - 1);
-        if ($operand === null) {
-            return '';
+        $depth = 0;
+        $statementStart = null;
+        for ($index = $firstPipe - 1; $index >= 0; $index--) {
+            $token = $tokens[$index];
+            $id = $token['id'];
+            if (in_array($id, [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                continue;
+            }
+            if (in_array($id, [T_OPEN_TAG, T_OPEN_TAG_WITH_ECHO], true)) {
+                break;
+            }
+            $text = $token['text'];
+            if ($text === ')' || $text === ']' || $text === '}') {
+                if ($text === '}' && $depth === 0) {
+                    break;
+                }
+                $depth++;
+                continue;
+            }
+            if ($text === '(' || $text === '[' || $text === '{') {
+                if ($depth === 0) {
+                    break;
+                }
+                $depth--;
+                continue;
+            }
+            if ($depth === 0 && in_array($text, [';', ',', '=>'], true)) {
+                break;
+            }
+            if ($depth === 0) {
+                $statementStart = $index;
+            }
         }
 
-        return self::leadingIndent($source, $tokens[$operand]['offset']);
+        if ($statementStart === null) {
+            $statementStart = self::previousMeaningful($tokens, $firstPipe - 1);
+            if ($statementStart === null) {
+                return '';
+            }
+        }
+
+        return self::leadingIndent($source, $tokens[$statementStart]['offset']);
     }
 
     private static function oneIndentDeeper(string $baseIndent): string

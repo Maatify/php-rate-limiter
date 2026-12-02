@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-php-coding-style`
-- **Standard Version:** `1.0.1`
+- **Standard Version:** `1.0.3`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 ## 1. Purpose and Canonical Ownership
@@ -92,6 +92,47 @@ Disabling, overriding, or weakening a rule inherited from the selected base rule
 Such an override is valid only when every displaced normative obligation remains mechanically verified elsewhere in the repository-owned verification surface without conflict or coverage gap.
 
 A successful tool exit status does not establish compliance when the configured verification surface omits part of the normative baseline.
+
+For example, a repository can demonstrate the existing replacement coverage by running representative conforming and nonconforming fixtures through the same composed verification command and rule configuration used in CI. Those outcomes provide evidence that the combined command accepts conforming input and rejects violations of the affected obligation. Where a rule interprets comments, representative fixtures may include Unicode or quoting cases. Any fixture-specific review records are test inputs for the existing rule configuration. A shared versioned suite is one optional source of evidence.
+
+**Example of verifying a repair to pipe placement and indentation**
+
+Consider a formatter and a supplemental checker that together verify [operator placement in PER Coding Style 3.1 §6.4](https://www.php-fig.org/per/coding-style/#64-operators-placement). A checker that inspects only the whitespace next to `|>` can miss a line break inside a block comment. This can cause it to accept a pipe placed after the comment on a continuation line.
+
+**Nonconforming placement**
+
+```php
+$result = $source /* Normalize the value.
+    End of note. */ |> trim(...);
+```
+
+**Conforming placement**
+
+```php
+$result = $source /* Normalize the value.
+    End of note. */
+    |> trim(...);
+```
+
+A checker can also miscalculate the continuation indent if it uses the last line of a multiline left operand as its reference. In the conforming fixture, the pipe is indented once relative to the start of the statement.
+
+**Conforming indentation**
+
+```php
+$result = $provider
+    ->value()
+    |> trim(...);
+```
+
+**Nonconforming indentation**
+
+```php
+$result = $provider
+    ->value()
+        |> trim(...);
+```
+
+Each snippet can be syntax-checked in a separate PHP file on a PHP version that supports `|>`. In this example, the earlier revision accepted the nonconforming placement and rejected the conforming indentation. A repository can reproduce those outcomes on that revision, then run all four fixtures separately through the composed command and rule configuration used in CI on the repaired revision. The expected results are rejection of both nonconforming fixtures for the applicable rule and acceptance of both conforming fixtures. If the affected checker also runs independently, running the relevant fixtures through that entry point can provide additional evidence.
 
 When a tool limitation or preset behavior conflicts with the canonical coding-style contract, this Standard remains authoritative. The repository MUST resolve the source shape, tool configuration, or verifier composition without silently weakening normative coverage.
 
