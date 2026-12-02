@@ -14,7 +14,7 @@ use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseRepositoryFixtu
 use PHPUnit\Framework\TestCase;
 
 /**
- * Discriminating controls for DEC-065 and R1 findings F338-01..F338-06
+ * Discriminating controls for DEC-065 and R1/R2 findings F338-01..F338-06
  * (CI_WORKFLOW_STANDARD.md@10.1.0 §§2.5-2.7, TESTING_STANDARD.md@5.1.0 §4.5,
  * LIBRARY_PRESENTATION_STANDARD.md@7.0.1 §20.2).
  */
@@ -51,6 +51,7 @@ final class Dec065RavPavRegressionTest extends TestCase
                 'candidate_sha' => $sha,
                 'repo_path' => $repo->path,
                 'semantic_review_file' => $reviewFile,
+                'reviewed_archives_dir' => $repo->retainedArchivesDir(),
             ], $evidenceOut);
 
             self::assertSame('PASS', $result['status'], implode("\n", $result['failures']));
@@ -71,6 +72,10 @@ final class Dec065RavPavRegressionTest extends TestCase
             self::assertTrue(ReleaseContract::isSha256(is_string($compArch['archive_sha256'] ?? null) ? $compArch['archive_sha256'] : ''));
             self::assertSame($ev['content_manifest'] ?? null, $compArch['release_facing_hashes'] ?? null);
 
+            $mech = $ev['mechanical_checks'] ?? null;
+            self::assertIsArray($mech);
+            self::assertSame('PASS', is_array($mech['candidate_archive_export'] ?? null) ? ($mech['candidate_archive_export']['status'] ?? null) : null);
+
             $rp = $ev['rp_obligations'] ?? null;
             self::assertIsArray($rp);
             self::assertCount(10, $rp);
@@ -88,7 +93,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         }
     }
 
-    public function testCollectModeRetainsDualArchivesAndMechanicalEvidenceWithoutQualifying(): void
+    public function testCollectModeRetainsDualArchivesRefusesCollisionAndQualifiesViaRetainedDir(): void
     {
         $repo = new ReleaseRepositoryFixture();
         try {
@@ -116,11 +121,24 @@ final class Dec065RavPavRegressionTest extends TestCase
             self::assertFileExists($collectDir . '/git-candidate.tar');
             self::assertFileExists($collectDir . '/composer-candidate.tar');
 
+            // Collision: a second collect into the same dir with a new JSON name must FAIL rather than overwrite tarballs
+            $collisionProc = ProcessRunner::run([
+                PHP_BINARY,
+                $cli,
+                '--mode=collect',
+                '--target=1.2.3',
+                '--candidate-sha=' . $sha,
+                '--repo-path=' . $repo->path,
+                '--output-evidence=' . $collectDir . '/mechanical-2.json',
+                '--format=json',
+            ]);
+            self::assertNotSame(0, $collisionProc['code']);
+            self::assertStringContainsString('Refusing to overwrite', $collisionProc['output']);
+
             $collected = json_decode((string) file_get_contents($mechanicalJson), true);
             self::assertIsArray($collected);
             self::assertSame('INSPECTION_ONLY', $collected['status'] ?? null);
 
-            // Bind Lead semantic review to the exact retained collect artifacts and qualify
             $dist = is_array($collected['distribution_evidence'] ?? null) ? $collected['distribution_evidence'] : [];
             $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
             $compArch = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
@@ -168,7 +186,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         }
     }
 
-    public function testQualifyingRavRejectsUnboundOrMismatchedSemanticReview(): void
+    public function testQualifyingRavRejectsUnboundOrMismatchedSemanticReviewIncludingComposerSha(): void
     {
         $repo = new ReleaseRepositoryFixture();
         try {
@@ -178,7 +196,7 @@ final class Dec065RavPavRegressionTest extends TestCase
             $review = json_decode((string) file_get_contents($reviewPath), true);
             self::assertIsArray($review);
 
-            // Missing work_record_ref and mismatched reviewed_files must fail RAV
+            // Missing work_record_ref
             unset($review['work_record_ref']);
             $badReview1 = $this->tempDir . '/bad-review-1.json';
             file_put_contents($badReview1, (string) json_encode($review, JSON_THROW_ON_ERROR));
@@ -187,14 +205,16 @@ final class Dec065RavPavRegressionTest extends TestCase
                 'candidate_sha' => $sha,
                 'repo_path' => $repo->path,
                 'semantic_review_file' => $badReview1,
+                'reviewed_archives_dir' => $repo->retainedArchivesDir(),
             ]);
             self::assertSame('FAIL', $res1['status']);
             self::assertSame('FAIL', $res1['checks']['semantic_review']['status']);
 
+            // Mismatched composer_archive_sha256 (unconditional, even without strict flag)
             $review2 = json_decode((string) file_get_contents($reviewPath), true);
             self::assertIsArray($review2);
             $revArchives = is_array($review2['reviewed_archives'] ?? null) ? $review2['reviewed_archives'] : [];
-            $revArchives['git_archive_sha256'] = str_repeat('0', 64);
+            $revArchives['composer_archive_sha256'] = str_repeat('0', 64);
             $review2['reviewed_archives'] = $revArchives;
             $badReview2 = $this->tempDir . '/bad-review-2.json';
             file_put_contents($badReview2, (string) json_encode($review2, JSON_THROW_ON_ERROR));
@@ -203,9 +223,10 @@ final class Dec065RavPavRegressionTest extends TestCase
                 'candidate_sha' => $sha,
                 'repo_path' => $repo->path,
                 'semantic_review_file' => $badReview2,
+                'reviewed_archives_dir' => $repo->retainedArchivesDir(),
             ]);
             self::assertSame('FAIL', $res2['status']);
-            self::assertStringContainsString('git_archive_sha256', $res2['checks']['semantic_review']['message']);
+            self::assertStringContainsString('composer_archive_sha256', $res2['checks']['semantic_review']['message']);
         } finally {
             $repo->cleanup();
         }
@@ -240,7 +261,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         }
     }
 
-    public function testSchemaRejectsContradictoryArchiveHashMapsAndWrongRpMapping(): void
+    public function testSchemaRejectsContradictoryArchiveHashesMissingMechanicalLedgerAndComposerShaMismatch(): void
     {
         $ev1 = EvidenceFixtures::validDist('1.2.3');
         $dist = is_array($ev1['distribution_evidence'] ?? null) ? $ev1['distribution_evidence'] : [];
@@ -255,23 +276,34 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertNotSame([], $errors1);
         self::assertStringContainsString('contradicts content_manifest', implode(' | ', $errors1));
 
+        // Missing/failing referenced mechanical check in mechanical_checks
         $ev2 = EvidenceFixtures::validDist('1.2.3');
-        $rp = is_array($ev2['rp_obligations'] ?? null) ? $ev2['rp_obligations'] : [];
-        $rpManifest = is_array($rp['RP-MANIFEST'] ?? null) ? $rp['RP-MANIFEST'] : [];
-        $rpManifest['mechanical_checks'] = ['wrong_check'];
-        $rp['RP-MANIFEST'] = $rpManifest;
-        $ev2['rp_obligations'] = $rp;
+        $mech = is_array($ev2['mechanical_checks'] ?? null) ? $ev2['mechanical_checks'] : [];
+        $mech['package_identity_and_manifest'] = ['status' => 'FAIL', 'message' => 'bad'];
+        $ev2['mechanical_checks'] = $mech;
 
         $errors2 = QualificationEvidenceSchema::validate($ev2);
         self::assertNotSame([], $errors2);
-        self::assertStringContainsString('mechanical_checks do not match authoritative mapping', implode(' | ', $errors2));
+        self::assertStringContainsString('missing or non-PASS mechanical check "package_identity_and_manifest"', implode(' | ', $errors2));
+
+        // Contradictory reviewed composer_archive_sha256 in schema
+        $ev3 = EvidenceFixtures::validDist('1.2.3');
+        $rev = is_array($ev3['semantic_review'] ?? null) ? $ev3['semantic_review'] : [];
+        $revArch = is_array($rev['reviewed_archives'] ?? null) ? $rev['reviewed_archives'] : [];
+        $revArch['composer_archive_sha256'] = str_repeat('0', 64);
+        $rev['reviewed_archives'] = $revArch;
+        $ev3['semantic_review'] = $rev;
+
+        $errors3 = QualificationEvidenceSchema::validate($ev3);
+        self::assertNotSame([], $errors3);
+        self::assertStringContainsString('composer_archive_sha256 does not match', implode(' | ', $errors3));
     }
 
     public function testIncompleteLegacySchema200EvidenceIsRejectedBeforePav(): void
     {
         $legacy = EvidenceFixtures::validDist('1.2.3');
         $legacy['schema_version'] = '2.0.0';
-        unset($legacy['rp_obligations']);
+        unset($legacy['rp_obligations'], $legacy['mechanical_checks']);
 
         self::assertNotSame([], QualificationEvidenceSchema::validate($legacy));
 
@@ -308,14 +340,14 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertFileDoesNotExist($marker, 'Composer must not run when qualification evidence is contradictory');
     }
 
-    public function testPavFaultClassificationSeparatesChannelContentAndUndetermined(): void
+    public function testPavFaultClassificationIsConservativeAndEvidenceDriven(): void
     {
         $sha = str_repeat('a', 40);
         $fixture = $this->buildInstalledFixture('1.2.3', $sha);
         $actualManifest = ReleaseContract::buildManifest($fixture . '/vendor/maatify/php-rate-limiter');
         $coherentEvidence = EvidenceFixtures::withManifest(EvidenceFixtures::validDist('1.2.3', $sha), $actualManifest);
 
-        // 1. Local tool failure -> undetermined, NO_AUTO_VERDICT (never channel fault!)
+        // 1. Local tool failure -> undetermined, NO_AUTO_VERDICT
         $missingBinResult = (new PublishedArtifactVerifier($this->tempDir . '/missing-composer'))->verify([
             'qualification_evidence' => $coherentEvidence,
         ]);
@@ -323,61 +355,111 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertSame('undetermined', $missingBinResult['fault_classification']);
         self::assertSame('NO_AUTO_VERDICT', $missingBinResult['publication_state_disposition']);
 
-        // 2. Installed byte mismatch WITHOUT independent immutable-content confirmation -> undetermined
+        // 2. Installed byte mismatch without independent corroboration -> remains undetermined (never guessed!)
         $tamperedFixture = $this->buildInstalledFixture('1.2.3', $sha);
         file_put_contents($tamperedFixture . '/vendor/maatify/php-rate-limiter/README.md', "Tampered\ncomposer require maatify/php-rate-limiter:1.2.3\n");
         $fakeOk = $this->buildFakeComposer($tamperedFixture, 'ok');
-        $unestablishedMismatch = (new PublishedArtifactVerifier($fakeOk))->verify([
+        $mismatchResult = (new PublishedArtifactVerifier($fakeOk))->verify([
             'qualification_evidence' => $coherentEvidence,
         ]);
-        self::assertSame('FAIL', $unestablishedMismatch['status']);
-        self::assertSame('undetermined', $unestablishedMismatch['fault_classification']);
-        self::assertSame('NO_AUTO_VERDICT', $unestablishedMismatch['publication_state_disposition']);
+        self::assertSame('FAIL', $mismatchResult['status']);
+        self::assertSame('undetermined', $mismatchResult['fault_classification']);
+        self::assertSame('NO_AUTO_VERDICT', $mismatchResult['publication_state_disposition']);
 
-        // 3. Installed byte mismatch WITH independent immutable-content confirmation -> published_content_fault
-        $confirmedMismatch = (new PublishedArtifactVerifier($fakeOk))->verify([
-            'qualification_evidence' => $coherentEvidence,
-            'immutable_content_confirmed' => true,
-        ]);
-        self::assertSame('FAIL', $confirmedMismatch['status']);
-        self::assertSame('published_content_fault', $confirmedMismatch['fault_classification']);
-        self::assertSame('NO_AUTO_VERDICT', $confirmedMismatch['publication_state_disposition']);
-
-        // 4. Credible availability contradiction ("Could not find package") -> distribution_channel_fault + RE-VERIFY
-        $fakeNotFound = $this->buildFakeComposer($fixture, 'resolve-fail');
+        // 3. Exact-package availability contradiction -> RE-VERIFY, but still undetermined (not guessed channel fault)
+        $fakeNotFound = $this->buildFakeComposer($fixture, 'resolve-exact-not-found');
         $notFoundResult = (new PublishedArtifactVerifier($fakeNotFound))->verify([
             'qualification_evidence' => $coherentEvidence,
         ]);
         self::assertSame('FAIL', $notFoundResult['status']);
-        self::assertSame('distribution_channel_fault', $notFoundResult['fault_classification']);
+        self::assertSame('undetermined', $notFoundResult['fault_classification']);
         self::assertSame('RE-VERIFY', $notFoundResult['publication_state_disposition']);
+
+        // 4. Generic 404 / unrelated dependency error -> NO_AUTO_VERDICT, undetermined
+        $fakeGeneric404 = $this->buildFakeComposer($fixture, 'resolve-generic-404');
+        $generic404Result = (new PublishedArtifactVerifier($fakeGeneric404))->verify([
+            'qualification_evidence' => $coherentEvidence,
+        ]);
+        self::assertSame('FAIL', $generic404Result['status']);
+        self::assertSame('undetermined', $generic404Result['fault_classification']);
+        self::assertSame('NO_AUTO_VERDICT', $generic404Result['publication_state_disposition']);
+
+        // 5. Proven channel fallback (dist exposed, source installed) with intact content -> distribution_channel_fault
+        $fallbackFixture = $this->buildInstalledFixture('1.2.3', $sha, 'source');
+        $fakeFallback = $this->buildFakeComposer($fallbackFixture, 'ok');
+        $fallbackResult = (new PublishedArtifactVerifier($fakeFallback))->verify([
+            'qualification_evidence' => $coherentEvidence,
+        ]);
+        self::assertSame('FAIL', $fallbackResult['status']);
+        self::assertSame('distribution_channel_fault', $fallbackResult['fault_classification']);
+        self::assertSame('NO_AUTO_VERDICT', $fallbackResult['publication_state_disposition']);
     }
 
-    public function testRavRejectsDuplicateTarEntriesSymlinkAndUnexpectedExtraFileInRequiredDir(): void
+    public function testRavLosslesslyRejectsDuplicatesSymlinksUnexpectedOutsideFilesAndChangedNonRequiredBytes(): void
     {
         $treeDir = $this->tempDir . '/tree';
-        $srcDir = $treeDir . '/src';
-        mkdir($srcDir, 0777, true);
+        mkdir($treeDir . '/src', 0777, true);
+        mkdir($treeDir . '/docs', 0777, true);
         file_put_contents($treeDir . '/composer.json', '{"name":"maatify/php-rate-limiter","license":"proprietary"}');
-        file_put_contents($srcDir . '/A.php', "<?php\n");
-
-        // Case 1: archive contains an unexpected extra file inside src/
-        $archiveSrc = $this->tempDir . '/arch-src';
-        mkdir($archiveSrc . '/src', 0777, true);
-        copy($treeDir . '/composer.json', $archiveSrc . '/composer.json');
-        copy($srcDir . '/A.php', $archiveSrc . '/src/A.php');
-        file_put_contents($archiveSrc . '/src/UnexpectedExtra.php', "<?php\n// extra\n");
-        $extraTar = $this->tempDir . '/extra.tar';
-        ProcessRunner::run(['tar', '-cf', $extraTar, '-C', $archiveSrc, 'composer.json', 'src']);
+        file_put_contents($treeDir . '/src/A.php', "<?php\n");
+        file_put_contents($treeDir . '/docs/NOTE.md', "Original note\n");
 
         $verifier = new ReleaseArtifactVerifier();
-        $extractExtra = $this->tempDir . '/extract-extra';
-        mkdir($extractExtra, 0777, true);
-        $extraInspect = $verifier->inspectTarArchive($extraTar, $extractExtra, $treeDir, ['composer.json', 'src/A.php'], 'test archive', 'git-archive', 'tar', 0);
-        self::assertNotSame([], $extraInspect['problems']);
-        self::assertStringContainsString('src/UnexpectedExtra.php', implode(' ', $extraInspect['problems']));
 
-        // Case 2: archive contains a symlink -> rejected BEFORE extraction (extract dir remains empty)
+        // 1. Unexpected extra file OUTSIDE required paths (extra/Injected.txt) -> FAIL
+        $archOutside = $this->tempDir . '/arch-outside';
+        mkdir($archOutside . '/src', 0777, true);
+        mkdir($archOutside . '/docs', 0777, true);
+        mkdir($archOutside . '/extra', 0777, true);
+        copy($treeDir . '/composer.json', $archOutside . '/composer.json');
+        copy($treeDir . '/src/A.php', $archOutside . '/src/A.php');
+        copy($treeDir . '/docs/NOTE.md', $archOutside . '/docs/NOTE.md');
+        file_put_contents($archOutside . '/extra/Injected.txt', "unexpected\n");
+        $outsideTar = $this->tempDir . '/outside.tar';
+        ProcessRunner::run(['tar', '-cf', $outsideTar, '-C', $archOutside, 'composer.json', 'src', 'docs', 'extra']);
+
+        $extract1 = $this->tempDir . '/ex1';
+        mkdir($extract1, 0777, true);
+        $resOutside = $verifier->inspectTarArchive($outsideTar, $extract1, $treeDir, ['composer.json', 'src/A.php'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resOutside['problems']);
+        self::assertStringContainsString('extra/Injected.txt', implode(' ', $resOutside['problems']));
+
+        // 2. Changed included non-required file bytes (docs/NOTE.md) -> FAIL
+        $archChanged = $this->tempDir . '/arch-changed';
+        mkdir($archChanged . '/src', 0777, true);
+        mkdir($archChanged . '/docs', 0777, true);
+        copy($treeDir . '/composer.json', $archChanged . '/composer.json');
+        copy($treeDir . '/src/A.php', $archChanged . '/src/A.php');
+        file_put_contents($archChanged . '/docs/NOTE.md', "Drifted note\n");
+        $changedTar = $this->tempDir . '/changed.tar';
+        ProcessRunner::run(['tar', '-cf', $changedTar, '-C', $archChanged, 'composer.json', 'src', 'docs']);
+
+        $extract2 = $this->tempDir . '/ex2';
+        mkdir($extract2, 0777, true);
+        $resChanged = $verifier->inspectTarArchive($changedTar, $extract2, $treeDir, ['composer.json', 'src/A.php'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resChanged['problems']);
+        self::assertStringContainsString('docs/NOTE.md', implode(' ', $resChanged['problems']));
+
+        // 3. Actual duplicate tar entry -> rejected BEFORE extraction
+        $part1 = $this->tempDir . '/part1.tar';
+        $part2 = $this->tempDir . '/part2.tar';
+        $dupTar = $this->tempDir . '/dup.tar';
+        ProcessRunner::run(['tar', '-cf', $part1, '-C', $treeDir, 'composer.json', 'src']);
+        ProcessRunner::run(['tar', '-cf', $part2, '-C', $treeDir, 'composer.json']);
+        // Concatenate tar archives (strip trailing 1024-byte EOF zero blocks from part1)
+        $p1Bytes = (string) file_get_contents($part1);
+        $p1Trimmed = rtrim($p1Bytes, "\0");
+        $p1AlignedLen = (int) (ceil(strlen($p1Trimmed) / 512) * 512);
+        file_put_contents($dupTar, str_pad($p1Trimmed, $p1AlignedLen, "\0") . (string) file_get_contents($part2));
+
+        $extract3 = $this->tempDir . '/ex3';
+        mkdir($extract3, 0777, true);
+        $resDup = $verifier->inspectTarArchive($dupTar, $extract3, $treeDir, ['composer.json', 'src/A.php'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resDup['problems']);
+        self::assertStringContainsString('duplicate entry', implode(' ', $resDup['problems']));
+        self::assertFileDoesNotExist($extract3 . '/composer.json', 'Duplicate tar must never be extracted');
+
+        // 4. Symlink entry -> rejected BEFORE extraction
         $symSrc = $this->tempDir . '/sym-src';
         mkdir($symSrc . '/src', 0777, true);
         copy($treeDir . '/composer.json', $symSrc . '/composer.json');
@@ -385,12 +467,12 @@ final class Dec065RavPavRegressionTest extends TestCase
         $symTar = $this->tempDir . '/sym.tar';
         ProcessRunner::run(['tar', '-cf', $symTar, '-C', $symSrc, 'composer.json', 'src']);
 
-        $extractSym = $this->tempDir . '/extract-sym';
-        mkdir($extractSym, 0777, true);
-        $symInspect = $verifier->inspectTarArchive($symTar, $extractSym, $treeDir, ['composer.json', 'src/A.php'], 'test archive', 'git-archive', 'tar', 0);
-        self::assertNotSame([], $symInspect['problems']);
-        self::assertStringContainsString('unsupported entry type', implode(' ', $symInspect['problems']));
-        self::assertFileDoesNotExist($extractSym . '/src/evil-link', 'Symlink archive must never be extracted');
+        $extract4 = $this->tempDir . '/ex4';
+        mkdir($extract4, 0777, true);
+        $resSym = $verifier->inspectTarArchive($symTar, $extract4, $treeDir, ['composer.json', 'src/A.php'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resSym['problems']);
+        self::assertStringContainsString('unsupported entry type', implode(' ', $resSym['problems']));
+        self::assertFileDoesNotExist($extract4 . '/src/evil-link', 'Symlink tar must never be extracted');
     }
 
     public function testRpClStructEnforcesUniquenessAndPositionWithoutMixingBAndRpInstallRequiresExactCommand(): void
@@ -399,31 +481,27 @@ final class Dec065RavPavRegressionTest extends TestCase
         $dir = $this->tempDir . '/rp-checks';
         mkdir($dir, 0777, true);
 
-        // Duplicate ## [1.2.3] -> FAIL
         file_put_contents($dir . '/CHANGELOG.md', "## [Unreleased]\n\n## [1.2.3]\n- A\n\n## [1.2.3]\n- B\n");
         $dup = $verifier->evaluateChangelogAllocation($dir, '1.2.3');
         self::assertSame('FAIL', $dup['status']);
         self::assertStringContainsString('duplicate', $dup['message']);
 
-        // Out of order (below 1.0.0) -> FAIL
         file_put_contents($dir . '/CHANGELOG.md', "## [Unreleased]\n\n## [1.0.0]\n- Old\n\n## [1.2.3]\n- New\n");
         $order = $verifier->evaluateChangelogAllocation($dir, '1.2.3');
         self::assertSame('FAIL', $order['status']);
         self::assertStringContainsString('top release position', $order['message']);
 
-        // Without [Unreleased] and without B flag -> RP-CL-STRUCT (A-only) PASSES!
         file_put_contents($dir . '/CHANGELOG.md', "## [1.2.3]\n- New\n\n## [1.0.0]\n- Old\n");
         $noUnreleased = $verifier->evaluateChangelogAllocation($dir, '1.2.3', false);
         self::assertSame('PASS', $noUnreleased['status']);
 
-        // README mentioning 1.2.3 in prose but showing only 1.0.0 install command -> FAIL (RP-INSTALL A)
         file_put_contents($dir . '/README.md', "# Target 1.2.3\n\n```bash\ncomposer require maatify/php-rate-limiter:1.0.0\n```\n");
         $badReadme = $verifier->evaluateReadmeIdentity($dir, '1.2.3');
         self::assertSame('FAIL', $badReadme['status']);
         self::assertStringContainsString('exact installation command', $badReadme['message']);
     }
 
-    private function buildInstalledFixture(string $target, string $sha): string
+    private function buildInstalledFixture(string $target, string $sha, string $installSource = 'dist'): string
     {
         $fixture = $this->tempDir . '/fixture-' . bin2hex(random_bytes(4));
         $pkg = $fixture . '/vendor/maatify/php-rate-limiter';
@@ -439,7 +517,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         file_put_contents($fixture . '/vendor/composer/installed.json', (string) json_encode(['packages' => [[
             'name' => 'maatify/php-rate-limiter',
             'version' => $target,
-            'installation-source' => 'dist',
+            'installation-source' => $installSource,
             'install-path' => '../maatify/php-rate-limiter',
             'dist' => $dist,
         ]]]));
@@ -465,14 +543,18 @@ final class Dec065RavPavRegressionTest extends TestCase
               --version) echo "Composer version 2.10.3 2026-08-27 13:34:23" ;;
               config) echo "dist" ;;
               update)
-                if [ "%s" = "resolve-fail" ]; then
-                  echo "Could not find package maatify/php-rate-limiter"
+                if [ "%s" = "resolve-exact-not-found" ]; then
+                  echo "Could not find package maatify/php-rate-limiter at version 1.2.3"
+                  exit 2
+                fi
+                if [ "%s" = "resolve-generic-404" ]; then
+                  echo "The https://repo.example.test/p2/other/dep.json file could not be downloaded (HTTP/2 404)"
                   exit 2
                 fi
                 cp -R "%s/." "$PWD/" ;;
             esac
             exit 0
-            BASH, $touchLine, $updateMode, $fixture));
+            BASH, $touchLine, $updateMode, $updateMode, $fixture));
         chmod($bin, 0755);
 
         return $bin;

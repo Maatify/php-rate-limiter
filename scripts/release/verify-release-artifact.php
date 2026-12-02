@@ -27,6 +27,7 @@ $options = getopt('', [
 
 $mode = isset($options['mode']) ? strtolower(trim((string) $options['mode'])) : 'qualify';
 $semanticReviewFile = $options['semantic-review-file'] ?? $options['semantic-review-record'] ?? null;
+$reviewedArchivesDir = $options['reviewed-archives-dir'] ?? null;
 $evidenceDestination = $options['output-evidence'] ?? null;
 $needsSemantic = $mode !== 'collect';
 
@@ -34,7 +35,7 @@ if (
     isset($options['help'])
     || ! in_array($mode, ['collect', 'qualify'], true)
     || ! isset($options['target'], $options['candidate-sha'])
-    || ($needsSemantic && ! is_string($semanticReviewFile))
+    || ($needsSemantic && (! is_string($semanticReviewFile) || ! is_string($reviewedArchivesDir) || trim($reviewedArchivesDir) === ''))
     || ! is_string($evidenceDestination)
     || trim($evidenceDestination) === ''
 ) {
@@ -43,7 +44,7 @@ Usage:
   Collect (pre-acceptance):
     php scripts/release/verify-release-artifact.php --mode=collect --target=<SemVer> --candidate-sha=<SHA> --output-evidence=<mechanical-json-path> [options]
   Qualify (post-Lead-acceptance):
-    php scripts/release/verify-release-artifact.php --target=<SemVer> --candidate-sha=<SHA> --semantic-review-file=<path> --output-evidence=<evidence-path> [--reviewed-archives-dir=<dir>] [options]
+    php scripts/release/verify-release-artifact.php --target=<SemVer> --candidate-sha=<SHA> --semantic-review-file=<path> --reviewed-archives-dir=<dir> --output-evidence=<evidence-path> [options]
 
 Pre-publication Release Artifact Verification (CI Workflow Standard §2.5, §2.7; Composer Package Standard §26).
 
@@ -60,7 +61,7 @@ Required arguments:
 
 Options:
   --mode=<collect|qualify>        Execution mode (default: qualify)
-  --reviewed-archives-dir=<dir>   Optional directory containing retained git-candidate.tar and composer-candidate.tar
+  --reviewed-archives-dir=<dir>   Directory containing retained mechanical.json, git-candidate.tar, and composer-candidate.tar (required in qualify mode)
   --repo-path=<path>              Repository root path (default: current directory)
   --delivery-policy=<mode>        Intended delivery policy (dist or source-only, default: dist)
   --source-only-decision-id=<id>  Decision ID when delivery policy is source-only (e.g. DEC-019)

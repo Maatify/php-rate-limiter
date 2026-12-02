@@ -46,6 +46,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
             'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
         ], $out);
 
         self::assertSame('PASS', $result['status'], implode("\n", $result['failures']));
@@ -75,6 +76,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
             'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
         ]);
 
         self::assertSame('FAIL', $result['status']);
@@ -248,6 +250,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
             'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
             'delivery_policy' => 'source-only',
             'source_only_decision_id' => self::ID,
             'source_only_decision_file' => Fx::decisionPath(self::ID),

@@ -56,6 +56,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('PASS', $result['status']);
@@ -89,6 +90,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $rejectedFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
         self::assertSame('FAIL', $rejectedResult['status']);
         self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
@@ -114,6 +116,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('FAIL', $result['status']);
@@ -138,6 +141,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('FAIL', $result['status']);
@@ -162,6 +166,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('PASS', $result['status']);
@@ -184,6 +189,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('PASS', $result['status']);
@@ -203,6 +209,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('FAIL', $result['status']);
@@ -227,6 +234,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('FAIL', $result['status']);
@@ -260,6 +268,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $rejectedFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
         self::assertSame('FAIL', $rejectedResult['status']);
         self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
@@ -286,6 +295,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('PASS', $result['status']);
@@ -308,6 +318,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
 
         self::assertSame('PASS', $result['status']);
@@ -321,6 +332,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
+            'reviewed_archives_dir' => $this->tempDir . '/retained',
         ]);
         self::assertSame('PASS', $ravResult['status']);
         $qualifiedSha = $this->headSha;
@@ -493,12 +505,17 @@ PHP;
         foreach ($rejectedClaims as $claimKey) {
             $claims[$claimKey] = 'REJECTED';
         }
+        $retainDir = $dir . '/retained';
+        ReleaseContract::removeTree($retainDir);
+        mkdir($retainDir, 0777, true);
         $collected = (new ReleaseArtifactVerifier())->verify([
             'target' => $target,
             'candidate_sha' => $sha,
             'repo_path' => $this->repoDir,
             'is_qualifying' => false,
+            'retain_artifacts_dir' => $retainDir,
         ]);
+        file_put_contents($retainDir . '/mechanical.json', (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
         $contentManifest = $collected['content_manifest'] ?? [];
         $dist = $collected['distribution_evidence'] ?? [];
         $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];

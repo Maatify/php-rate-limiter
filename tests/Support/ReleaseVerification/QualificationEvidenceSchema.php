@@ -33,6 +33,7 @@ final class QualificationEvidenceSchema
         'content_manifest',
         'distribution_evidence',
         'rp_obligations',
+        'mechanical_checks',
         'source_only_decision',
     ];
 
@@ -126,11 +127,12 @@ final class QualificationEvidenceSchema
         $contentManifest = is_array($evidence['content_manifest']) ? $evidence['content_manifest'] : [];
         $distEvidence = is_array($evidence['distribution_evidence']) ? $evidence['distribution_evidence'] : [];
         $review = is_array($evidence['semantic_review']) ? $evidence['semantic_review'] : [];
+        $mechanicalChecks = is_array($evidence['mechanical_checks']) ? $evidence['mechanical_checks'] : [];
 
         array_push($errors, ...self::validateContentManifest($evidence['content_manifest']));
         array_push($errors, ...self::validateDistributionEvidence($evidence['distribution_evidence'], $contentManifest));
         array_push($errors, ...self::validateSemanticReview($evidence['semantic_review'], $target, $candidate, $treeSha, $startedAt, $contentManifest, $distEvidence));
-        array_push($errors, ...self::validateRpObligations($evidence['rp_obligations'], $review));
+        array_push($errors, ...self::validateRpObligations($evidence['rp_obligations'], $review, $mechanicalChecks));
 
         $decision = $evidence['source_only_decision'];
         if ($policy === 'dist') {
@@ -211,8 +213,8 @@ final class QualificationEvidenceSchema
             if (! ReleaseContract::isSha256($gitSha) || $gitSha !== ($gitArch['archive_sha256'] ?? '')) {
                 $errors[] = 'semantic_review reviewed_archives.git_archive_sha256 does not match distribution_evidence.git_archive.archive_sha256';
             }
-            if (! ReleaseContract::isSha256($compSha)) {
-                $errors[] = 'semantic_review reviewed_archives.composer_archive_sha256 is invalid';
+            if (! ReleaseContract::isSha256($compSha) || $compSha !== ($compArch['archive_sha256'] ?? '')) {
+                $errors[] = 'semantic_review reviewed_archives.composer_archive_sha256 does not match distribution_evidence.composer_archive.archive_sha256';
             }
             if (($reviewedArchives['git_archive_hashes'] ?? null) !== ($gitArch['release_facing_hashes'] ?? null)) {
                 $errors[] = 'semantic_review reviewed_archives.git_archive_hashes does not match distribution_evidence.git_archive.release_facing_hashes';
@@ -341,12 +343,16 @@ final class QualificationEvidenceSchema
 
     /**
      * @param array<mixed> $review
+     * @param array<mixed> $mechanicalChecks
      * @return list<string>
      */
-    private static function validateRpObligations(mixed $obligations, array $review): array
+    private static function validateRpObligations(mixed $obligations, array $review, array $mechanicalChecks): array
     {
         if (! is_array($obligations) || $obligations === []) {
             return ['rp_obligations is absent or empty'];
+        }
+        if ($mechanicalChecks === []) {
+            return ['mechanical_checks is absent or empty'];
         }
         $claims = is_array($review['claims'] ?? null) ? $review['claims'] : [];
         $errors = [];
@@ -370,6 +376,12 @@ final class QualificationEvidenceSchema
             }
             if (($entry['status'] ?? null) !== 'PASS') {
                 $errors[] = sprintf('rp_obligations.%s status is not PASS', $id);
+            }
+            foreach ($spec['mechanical_checks'] as $checkKey) {
+                $checkNode = $mechanicalChecks[$checkKey] ?? null;
+                if (! is_array($checkNode) || ($checkNode['status'] ?? null) !== 'PASS' || ! is_string($checkNode['message'] ?? null) || trim($checkNode['message']) === '') {
+                    $errors[] = sprintf('rp_obligations.%s references missing or non-PASS mechanical check "%s"', $id, $checkKey);
+                }
             }
             foreach ($spec['semantic_claims'] as $claimKey) {
                 if (($claims[$claimKey] ?? null) !== 'CONFIRMED') {

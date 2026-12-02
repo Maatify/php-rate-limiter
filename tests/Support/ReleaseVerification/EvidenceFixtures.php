@@ -22,6 +22,7 @@ final class EvidenceFixtures
         ksort($manifest);
 
         $rpObligations = [];
+        $mechanicalChecks = [];
         foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $rpObligations[$id] = [
                 'scope' => $spec['scope'],
@@ -30,6 +31,12 @@ final class EvidenceFixtures
                 'mechanical_checks' => $spec['mechanical_checks'],
                 'semantic_claims' => $spec['semantic_claims'],
             ];
+            foreach ($spec['mechanical_checks'] as $checkKey) {
+                $mechanicalChecks[$checkKey] = [
+                    'status' => 'PASS',
+                    'message' => 'Verified ' . $checkKey . '.',
+                ];
+            }
         }
 
         $gitArchiveSha256 = hash('sha256', 'git-archive:' . $target . ':' . $sha);
@@ -91,6 +98,7 @@ final class EvidenceFixtures
                 'composer_archive_exclude' => ['status' => 'NOT_APPLICABLE', 'patterns' => []],
             ],
             'rp_obligations' => $rpObligations,
+            'mechanical_checks' => $mechanicalChecks,
             'source_only_decision' => null,
         ];
     }

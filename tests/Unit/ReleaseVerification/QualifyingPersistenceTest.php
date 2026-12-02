@@ -356,6 +356,7 @@ final class QualifyingPersistenceTest extends TestCase
             '--candidate-sha=' . $candidate,
             '--repo-path=' . $this->repo->path,
             '--semantic-review-file=' . $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            '--reviewed-archives-dir=' . $this->repo->retainedArchivesDir(),
         ]);
 
         self::assertSame(2, $r['code']);
@@ -432,7 +433,7 @@ final class QualifyingPersistenceTest extends TestCase
     // ------------------------------------------------------------ helpers
 
     /**
-     * @return array{target: string, candidate_sha: string, repo_path: string, semantic_review_file: string}
+     * @return array{target: string, candidate_sha: string, repo_path: string, semantic_review_file: string, reviewed_archives_dir: string}
      */
     private function ravOptions(string $candidate): array
     {
@@ -441,6 +442,7 @@ final class QualifyingPersistenceTest extends TestCase
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
             'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
         ];
     }
 
@@ -454,6 +456,7 @@ final class QualifyingPersistenceTest extends TestCase
             '--candidate-sha=' . $candidate,
             '--repo-path=' . $this->repo->path,
             '--semantic-review-file=' . $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            '--reviewed-archives-dir=' . $this->repo->retainedArchivesDir(),
             '--output-evidence=' . $dest,
         ];
     }

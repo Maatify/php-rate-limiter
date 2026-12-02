@@ -159,7 +159,6 @@ final class ReleaseArtifactVerifier
                 $candidateTreeSha,
                 $contentManifest,
                 $archiveDetails,
-                is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '',
             );
             $ledger->record('semantic_review', $semanticReviewResult);
             $semanticDetails = $semanticReviewResult['details'] ?? [];
@@ -202,6 +201,16 @@ final class ReleaseArtifactVerifier
         $qualificationEvidence = null;
         if ($ledger->failures() === []) {
             $policyDetails = $policyCheck['details'] ?? null;
+            $mechanicalChecks = [];
+            foreach ($ledger->checks() as $checkKey => $checkResult) {
+                if ($checkKey === 'semantic_review' || $checkKey === 'qualification_evidence_schema') {
+                    continue;
+                }
+                $mechanicalChecks[$checkKey] = [
+                    'status' => $checkResult['status'],
+                    'message' => $checkResult['message'],
+                ];
+            }
             $qualificationEvidence = [
                 'schema_version' => ReleaseContract::EVIDENCE_SCHEMA_VERSION,
                 'status' => 'PASS',
@@ -219,6 +228,7 @@ final class ReleaseArtifactVerifier
                 'content_manifest' => $contentManifest,
                 'distribution_evidence' => $archiveDetails,
                 'rp_obligations' => $rpObligations,
+                'mechanical_checks' => $mechanicalChecks,
                 'source_only_decision' => is_array($policyDetails) ? $policyDetails : null,
             ];
 
@@ -681,14 +691,32 @@ final class ReleaseArtifactVerifier
             }
 
             if ($reviewedArchivesDir !== null) {
-                $gitTar = rtrim($reviewedArchivesDir, '/') . '/git-candidate.tar';
-                $composerTar = rtrim($reviewedArchivesDir, '/') . '/composer-candidate.tar';
-                if (! is_file($gitTar) || ! is_file($composerTar)) {
-                    return ['status' => 'FAIL', 'message' => sprintf('Retained reviewed archives not found in "%s".', $reviewedArchivesDir)];
+                $dirTrimmed = rtrim($reviewedArchivesDir, '/');
+                $gitTar = $dirTrimmed . '/git-candidate.tar';
+                $composerTar = $dirTrimmed . '/composer-candidate.tar';
+                $collectionFile = $dirTrimmed . '/mechanical.json';
+                if (! is_file($gitTar) || ! is_file($composerTar) || ! is_file($collectionFile)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Retained reviewed archives and mechanical.json not found in "%s".', $reviewedArchivesDir)];
                 }
-                $gitCommand = 'retained:git-candidate.tar';
+                $collection = json_decode((string) file_get_contents($collectionFile), true);
+                $colDist = is_array($collection) && is_array($collection['distribution_evidence'] ?? null) ? $collection['distribution_evidence'] : [];
+                $colGit = is_array($colDist['git_archive'] ?? null) ? $colDist['git_archive'] : [];
+                $colComp = is_array($colDist['composer_archive'] ?? null) ? $colDist['composer_archive'] : [];
+                if (
+                    ! is_array($collection)
+                    || ($collection['candidate_sha'] ?? null) !== $candidateSha
+                    || ($colGit['exit_code'] ?? null) !== 0
+                    || ($colComp['exit_code'] ?? null) !== 0
+                    || ! is_string($colGit['command'] ?? null)
+                    || ! is_string($colComp['command'] ?? null)
+                    || ($colGit['archive_sha256'] ?? null) !== hash_file('sha256', $gitTar)
+                    || ($colComp['archive_sha256'] ?? null) !== hash_file('sha256', $composerTar)
+                ) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Retained collection provenance in "%s" is invalid or does not match candidate/tarballs.', $reviewedArchivesDir)];
+                }
+                $gitCommand = $colGit['command'];
                 $gitCode = 0;
-                $composerCommand = 'retained:composer-candidate.tar';
+                $composerCommand = $colComp['command'];
                 $composerCode = 0;
             } else {
                 $gitTar = $work . '/git-candidate.tar';
@@ -760,11 +788,27 @@ final class ReleaseArtifactVerifier
             $composerInspect = $this->inspectTarArchive($composerTar, $work . '/extract-composer', $treeDir, $requiredFiles, 'composer archive', 'composer-archive', $composerCommand, $composerCode);
 
             if ($retainArtifactsDir !== null) {
-                if (! is_dir($retainArtifactsDir)) {
-                    mkdir($retainArtifactsDir, 0777, true);
+                $destDir = rtrim($retainArtifactsDir, '/');
+                if (! is_dir($destDir) && ! mkdir($destDir, 0777, true) && ! is_dir($destDir)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Unable to create retain_artifacts_dir "%s".', $destDir)];
                 }
-                copy($gitTar, rtrim($retainArtifactsDir, '/') . '/git-candidate.tar');
-                copy($composerTar, rtrim($retainArtifactsDir, '/') . '/composer-candidate.tar');
+                $destGit = $destDir . '/git-candidate.tar';
+                $destComp = $destDir . '/composer-candidate.tar';
+                if (file_exists($destGit) || file_exists($destComp)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Refusing to overwrite existing retained archive(s) in "%s".', $destDir)];
+                }
+                if (! copy($gitTar, $destGit) || ! copy($composerTar, $destComp)) {
+                    @unlink($destGit);
+                    @unlink($destComp);
+
+                    return ['status' => 'FAIL', 'message' => sprintf('Failed to copy retained archives into "%s".', $destDir)];
+                }
+                if (hash_file('sha256', $destGit) !== hash_file('sha256', $gitTar) || hash_file('sha256', $destComp) !== hash_file('sha256', $composerTar)) {
+                    @unlink($destGit);
+                    @unlink($destComp);
+
+                    return ['status' => 'FAIL', 'message' => sprintf('Retained archive readback SHA-256 mismatch in "%s".', $destDir)];
+                }
             }
 
             $attributes = is_file($treeDir . '/.gitattributes') ? (string) file_get_contents($treeDir . '/.gitattributes') : '';
@@ -824,11 +868,10 @@ final class ReleaseArtifactVerifier
         string $command,
         int $exitCode,
     ): array {
-        $listing = ProcessRunner::run(['tar', '-tf', $tarPath]);
-        $verboseListing = ProcessRunner::run(['tar', '-tvf', $tarPath]);
-        if ($listing['code'] !== 0 || $verboseListing['code'] !== 0) {
+        $parsed = $this->parseTarEntriesLosslessly($tarPath);
+        if ($parsed['error'] !== null) {
             return [
-                'problems' => [sprintf('Unable to list %s (%s)', $label, $tarPath)],
+                'problems' => [sprintf('Unable to parse %s losslessly: %s', $label, $parsed['error'])],
                 'details' => [
                     'command' => $command,
                     'exit_code' => $exitCode,
@@ -838,31 +881,25 @@ final class ReleaseArtifactVerifier
             ];
         }
 
-        // 1. Pre-extraction safety inspection (entry types, path safety, duplicates, forbidden paths)
+        // 1. Pre-extraction lossless safety inspection (entry types, path safety, duplicates, prefix conflicts, forbidden paths)
         $unsupportedTypes = [];
-        foreach (explode("\n", $verboseListing['output']) as $rawLine) {
-            if ($rawLine === '') {
-                continue;
-            }
-            $typeChar = $rawLine[0];
-            if ($typeChar !== '-' && $typeChar !== 'd') {
-                $unsupportedTypes[] = trim($rawLine);
-            }
-        }
-
         $unsafePaths = [];
         $duplicateEntries = [];
+        $prefixConflicts = [];
         $seenEntries = [];
+        $entryKind = []; // path => 'file'|'dir'
         $archiveFiles = [];
         $forbidden = [];
 
-        foreach (explode("\n", $listing['output']) as $rawEntry) {
-            if ($rawEntry === '') {
+        foreach ($parsed['entries'] as $entry) {
+            $rawName = $entry['path'];
+            $typeFlag = $entry['typeflag'];
+            if ($typeFlag !== '0' && $typeFlag !== "\0" && $typeFlag !== '5') {
+                $unsupportedTypes[] = sprintf('%s (type=%s)', $rawName, $typeFlag);
                 continue;
             }
-            // Strip only a single leading "./" without trimming whitespace
-            $normalized = str_starts_with($rawEntry, './') ? substr($rawEntry, 2) : $rawEntry;
-            $isDir = str_ends_with($normalized, '/');
+            $isDir = $typeFlag === '5' || str_ends_with($rawName, '/');
+            $normalized = str_starts_with($rawName, './') ? substr($rawName, 2) : $rawName;
             $trimmedTrailingSlash = $isDir ? rtrim($normalized, '/') : $normalized;
 
             if ($trimmedTrailingSlash === '' && $isDir) {
@@ -877,7 +914,7 @@ final class ReleaseArtifactVerifier
                 || in_array('..', explode('/', $trimmedTrailingSlash), true)
                 || in_array('.', explode('/', $trimmedTrailingSlash), true)
             ) {
-                $unsafePaths[] = $rawEntry;
+                $unsafePaths[] = $rawName;
                 continue;
             }
 
@@ -886,6 +923,7 @@ final class ReleaseArtifactVerifier
                 continue;
             }
             $seenEntries[$trimmedTrailingSlash] = true;
+            $entryKind[$trimmedTrailingSlash] = $isDir ? 'dir' : 'file';
 
             if (ReleaseContract::isForbiddenDistributionPath($trimmedTrailingSlash)) {
                 $forbidden[] = $trimmedTrailingSlash;
@@ -893,6 +931,18 @@ final class ReleaseArtifactVerifier
 
             if (! $isDir) {
                 $archiveFiles[$trimmedTrailingSlash] = true;
+            }
+        }
+
+        // Detect file/directory prefix conflicts (e.g. "src" as file and "src/A.php" as child)
+        foreach ($entryKind as $path => $kind) {
+            if ($kind === 'file') {
+                $prefix = $path . '/';
+                foreach ($entryKind as $otherPath => $otherKind) {
+                    if (str_starts_with($otherPath, $prefix)) {
+                        $prefixConflicts[] = sprintf('%s (file) conflicts with %s', $path, $otherPath);
+                    }
+                }
             }
         }
 
@@ -906,11 +956,14 @@ final class ReleaseArtifactVerifier
         if ($duplicateEntries !== []) {
             $preProblems[] = sprintf('Candidate %s contains duplicate entry(ies): %s', $label, implode(', ', $duplicateEntries));
         }
+        if ($prefixConflicts !== []) {
+            $preProblems[] = sprintf('Candidate %s contains path prefix conflict(s): %s', $label, implode(', ', $prefixConflicts));
+        }
         if ($forbidden !== []) {
             $preProblems[] = sprintf('Candidate %s contains forbidden entries: %s', $label, implode(', ', $forbidden));
         }
         if ($preProblems !== []) {
-            // Do NOT extract unsafe/forbidden/duplicate archives
+            // Do NOT extract unsafe/forbidden/duplicate/conflicting archives
             return [
                 'problems' => $preProblems,
                 'details' => [
@@ -923,6 +976,7 @@ final class ReleaseArtifactVerifier
                     'unsupported_entry_types' => $unsupportedTypes,
                     'unsafe_paths' => $unsafePaths,
                     'duplicate_entries' => $duplicateEntries,
+                    'prefix_conflicts' => $prefixConflicts,
                     'required_files_in_archive' => 0,
                     'required_files_missing' => [],
                     'unexpected_entries' => [],
@@ -960,12 +1014,20 @@ final class ReleaseArtifactVerifier
             }
         }
 
-        // Reject any unexpected extra file inside required release paths (e.g. injected src/Extra.php)
-        $requiredLookup = array_flip($requiredFiles);
+        // Full candidate correspondence: every extracted regular file (inside or outside required paths)
+        // must exist in the candidate tree with identical SHA-256 bytes.
         $unexpected = [];
+        $differingSet = array_flip($differing);
         foreach (ReleaseContract::listFiles($extractDir) as $extractedRel) {
-            if (self::isRequiredPath($extractedRel) && ! isset($requiredLookup[$extractedRel])) {
+            $extractedFile = $extractDir . '/' . $extractedRel;
+            $treeFile = $treeDir . '/' . $extractedRel;
+            if (is_link($extractedFile)) {
+                $unsupportedTypes[] = $extractedRel . ' (symlink)';
+            } elseif (! is_file($treeFile)) {
                 $unexpected[] = $extractedRel;
+            } elseif (! isset($differingSet[$extractedRel]) && hash_file('sha256', $treeFile) !== hash_file('sha256', $extractedFile)) {
+                $differing[] = $extractedRel;
+                $differingSet[$extractedRel] = true;
             }
         }
 
@@ -980,7 +1042,7 @@ final class ReleaseArtifactVerifier
             $problems[] = sprintf('Candidate %s content differs from the candidate tree for: %s', $label, implode(', ', $differing));
         }
         if ($unexpected !== []) {
-            $problems[] = sprintf('Candidate %s contains unexpected file(s) inside required paths: %s', $label, implode(', ', $unexpected));
+            $problems[] = sprintf('Candidate %s contains unexpected file(s) absent from candidate tree: %s', $label, implode(', ', $unexpected));
         }
 
         return [
@@ -1001,6 +1063,98 @@ final class ReleaseArtifactVerifier
                 'release_facing_hashes' => $problems === [] ? ReleaseContract::buildManifest($extractDir) : [],
             ],
         ];
+    }
+
+    /**
+     * Lossless 512-byte POSIX/USTAR/PAX tar header parser (no newline-delimited CLI text parsing).
+     *
+     * @return array{error: ?string, entries: list<array{path: string, typeflag: string}>}
+     */
+    private function parseTarEntriesLosslessly(string $tarPath): array
+    {
+        $fh = @fopen($tarPath, 'rb');
+        if ($fh === false) {
+            return ['error' => 'unable to open tar file', 'entries' => []];
+        }
+
+        $entries = [];
+        $nextPaxPath = null;
+        $nextLongName = null;
+
+        try {
+            while (! feof($fh)) {
+                $header = fread($fh, 512);
+                if ($header === false || $header === '') {
+                    break;
+                }
+                if (strlen($header) !== 512) {
+                    return ['error' => 'truncated tar header block', 'entries' => []];
+                }
+                if ($header === str_repeat("\0", 512)) {
+                    break;
+                }
+
+                $nameRaw = substr($header, 0, 100);
+                $name = rtrim(explode("\0", $nameRaw, 2)[0], "\0");
+                $sizeOctal = trim(str_replace("\0", '', substr($header, 124, 12)));
+                $size = $sizeOctal === '' ? 0 : (int) octdec($sizeOctal);
+                $typeFlag = $header[156];
+                $prefixRaw = substr($header, 345, 155);
+                $prefix = rtrim(explode("\0", $prefixRaw, 2)[0], "\0");
+                $fullName = $prefix !== '' ? $prefix . '/' . $name : $name;
+
+                $paddedSize = (int) (ceil($size / 512) * 512);
+                $data = $paddedSize > 0 ? fread($fh, $paddedSize) : '';
+                if ($paddedSize > 0 && ($data === false || strlen($data) !== $paddedSize)) {
+                    return ['error' => 'truncated tar data block', 'entries' => []];
+                }
+                $payload = $size > 0 && is_string($data) ? substr($data, 0, $size) : '';
+
+                if ($typeFlag === 'x') {
+                    // Parse PAX extended header records: "<len> <key>=<value>\n"
+                    $offset = 0;
+                    $len = strlen($payload);
+                    while ($offset < $len) {
+                        $sp = strpos($payload, ' ', $offset);
+                        if ($sp === false) {
+                            break;
+                        }
+                        $recLen = (int) substr($payload, $offset, $sp - $offset);
+                        if ($recLen <= 0 || $offset + $recLen > $len) {
+                            break;
+                        }
+                        $rec = substr($payload, $sp + 1, $recLen - ($sp - $offset) - 2);
+                        if (str_starts_with($rec, 'path=')) {
+                            $nextPaxPath = substr($rec, 5);
+                        }
+                        $offset += $recLen;
+                    }
+                    continue;
+                }
+
+                if ($typeFlag === 'g') {
+                    continue;
+                }
+
+                if ($typeFlag === 'L') {
+                    $nextLongName = rtrim($payload, "\0");
+                    continue;
+                }
+
+                $resolvedPath = $nextPaxPath ?? $nextLongName ?? $fullName;
+                $nextPaxPath = null;
+                $nextLongName = null;
+
+                $entries[] = [
+                    'path' => $resolvedPath,
+                    'typeflag' => $typeFlag,
+                ];
+            }
+        } finally {
+            fclose($fh);
+        }
+
+        return ['error' => null, 'entries' => $entries];
     }
 
     /**
@@ -1305,7 +1459,6 @@ final class ReleaseArtifactVerifier
         string $candidateTreeSha = '',
         array $contentManifest = [],
         array $archiveDetails = [],
-        bool $strictRetainedArchives = false,
     ): array {
         if ($filePath === null || ! file_exists($filePath)) {
             return [
@@ -1467,10 +1620,10 @@ final class ReleaseArtifactVerifier
                     'message' => 'Semantic review reviewed_archives.git_archive_sha256 does not match the candidate git archive.',
                 ];
             }
-            if (! ReleaseContract::isSha256($revCompSha) || ($strictRetainedArchives && $revCompSha !== ($compArch['archive_sha256'] ?? ''))) {
+            if (! ReleaseContract::isSha256($revCompSha) || $revCompSha !== ($compArch['archive_sha256'] ?? '')) {
                 return [
                     'status' => 'FAIL',
-                    'message' => 'Semantic review reviewed_archives.composer_archive_sha256 is invalid or does not match the retained composer archive.',
+                    'message' => 'Semantic review reviewed_archives.composer_archive_sha256 is invalid or does not match the candidate composer archive.',
                 ];
             }
             if (($reviewedArchives['git_archive_hashes'] ?? null) !== ($gitArch['release_facing_hashes'] ?? null)) {

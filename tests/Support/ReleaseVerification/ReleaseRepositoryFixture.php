@@ -87,17 +87,30 @@ final class ReleaseRepositoryFixture
         $this->write('examples/basic.php', "<?php\n");
     }
 
+    public function retainedArchivesDir(): string
+    {
+        return $this->path . '-retained';
+    }
+
     /**
-     * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean).
+     * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean)
+     * and retains the collected mechanical.json + dual tar archives for exact binding.
      */
     public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z'): string
     {
+        $retainDir = $this->retainedArchivesDir();
+        ReleaseContract::removeTree($retainDir);
+        mkdir($retainDir, 0777, true);
+
         $collected = (new ReleaseArtifactVerifier())->verify([
             'target' => $target,
             'candidate_sha' => $sha,
             'repo_path' => $this->path,
             'is_qualifying' => false,
+            'retain_artifacts_dir' => $retainDir,
         ]);
+        file_put_contents($retainDir . '/mechanical.json', (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+
         $contentManifest = $collected['content_manifest'] ?? [];
         $dist = $collected['distribution_evidence'] ?? [];
         $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
@@ -132,6 +145,7 @@ final class ReleaseRepositoryFixture
     {
         @unlink($this->path . '-semantic-review.json');
         @unlink($this->path . '-evidence.json');
+        ReleaseContract::removeTree($this->retainedArchivesDir());
         $this->destroy();
     }
 

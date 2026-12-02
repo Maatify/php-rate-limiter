@@ -136,22 +136,6 @@ final class ReleaseContract
         ],
     ];
 
-    /**
-     * @var array<string, 'A'|'A+B'|'B'>
-     */
-    public const array RP_OBLIGATION_COMPONENTS = [
-        'RP-MANIFEST' => 'A',
-        'RP-FILES' => 'A',
-        'RP-DIST' => 'A',
-        'RP-CL-STRUCT' => 'A',
-        'RP-ID-TARGET' => 'A+B',
-        'RP-INSTALL' => 'A+B',
-        'RP-SEC-LIFECYCLE' => 'A+B',
-        'RP-NO-FALSE-PUB' => 'B',
-        'RP-TIME-SCOPE' => 'B',
-        'RP-CL-SEMANTIC' => 'B',
-    ];
-
     public static function isSha(string $value): bool
     {
         return (bool) preg_match('/^[0-9a-f]{40}$/iD', $value);

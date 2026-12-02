@@ -61,7 +61,6 @@ final class PublishedArtifactVerifier
      *     composer_repository?: string|null,
      *     repo_path?: string|null,
      *     keep_temp?: bool,
-     *     immutable_content_confirmed?: bool,
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
@@ -84,14 +83,13 @@ final class PublishedArtifactVerifier
         $package = trim($options['package'] ?? self::DEFAULT_PACKAGE_NAME);
         $repoPath = $options['repo_path'] ?? (string) realpath(__DIR__ . '/../../..');
         $keepTemp = $options['keep_temp'] ?? false;
-        $immutableContentConfirmed = (bool) ($options['immutable_content_confirmed'] ?? false);
 
         $checks = [];
         $failures = [];
         $audit = $this->emptyAudit();
 
-        $fail = function (string $target, string $sha, string $mode) use (&$checks, &$failures, &$audit, $package, $immutableContentConfirmed): array {
-            return $this->buildResult('FAIL', $package, $target, $sha, $mode, '', $audit, $checks, $failures, [], $immutableContentConfirmed);
+        $fail = function (string $target, string $sha, string $mode) use (&$checks, &$failures, &$audit, $package): array {
+            return $this->buildResult('FAIL', $package, $target, $sha, $mode, '', $audit, $checks, $failures, []);
         };
 
         // 1. Complete qualification-evidence validation BEFORE any network work
@@ -248,7 +246,6 @@ final class PublishedArtifactVerifier
             $checks,
             $failures,
             $deliveryEvidence,
-            $immutableContentConfirmed,
         );
     }
 
@@ -267,7 +264,6 @@ final class PublishedArtifactVerifier
      *     composer_repository?: string|null,
      *     repo_path?: string|null,
      *     keep_temp?: bool,
-     *     immutable_content_confirmed?: bool,
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL',
@@ -1127,9 +1123,8 @@ final class PublishedArtifactVerifier
         array $checks,
         array $failures,
         array $deliveryEvidence,
-        bool $immutableContentConfirmed = false,
     ): array {
-        $classification = $this->classifyOutcome($status, $checks, $immutableContentConfirmed);
+        $classification = $this->classifyOutcome($status, $package, $checks);
 
         return [
             'status' => $status,
@@ -1150,18 +1145,19 @@ final class PublishedArtifactVerifier
 
     /**
      * Classifies PAV failure cause strictly on evidence under CI_WORKFLOW_STANDARD.md §2.6:
-     * - Default on FAIL is `undetermined` when cause cannot be established mechanically.
-     * - `distribution_channel_fault`: only when positive channel/mode/reference/availability
-     *   evidence shows a channel defect while qualified content and local Composer setup are intact.
-     * - `published_content_fault`: only when exact version/SHA resolved & installed AND independent
-     *   evidence (`$immutableContentConfirmed`) establishes the immutable published contents are defective.
-     * - `RE-VERIFY`: triggered only on credible availability contradiction (e.g. target version
-     *   not found / unavailable on the bound channel or resolved version mismatch), never on local/tool failure.
+     * - Default on FAIL is `undetermined` when cause cannot be established mechanically
+     *   (including installed byte mismatches without independent corroboration, and resolution failures).
+     * - `distribution_channel_fault`: only when positive channel/mode/reference evidence shows
+     *   a channel-layer defect (e.g. exposed dist fell back to source, or channel served wrong SHA)
+     *   while qualified content and local Composer setup are intact.
+     * - `RE-VERIFY`: triggered only on credible contradiction of exact target package availability
+     *   (exact package not found on bound channel or resolved version mismatch), never on generic
+     *   404s, transitive dependency errors, or local/tool failures.
      *
      * @param array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}> $checks
      * @return array{fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null, publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY'}
      */
-    private function classifyOutcome(string $status, array $checks, bool $immutableContentConfirmed): array
+    private function classifyOutcome(string $status, string $package, array $checks): array
     {
         if ($status === 'PASS') {
             return [
@@ -1178,14 +1174,14 @@ final class PublishedArtifactVerifier
         }
 
         $resolutionMsg = strtolower($checks['composer_resolution']['message'] ?? '');
-        $credibleChannelUnavailable = in_array('composer_resolution', $failed, true)
+        $pkgLower = strtolower($package);
+        $exactPackageUnavailable = in_array('composer_resolution', $failed, true)
             && (
-                str_contains($resolutionMsg, 'could not find package')
-                || str_contains($resolutionMsg, 'no matching package')
-                || str_contains($resolutionMsg, '404')
-                || str_contains($resolutionMsg, 'not found')
+                str_contains($resolutionMsg, 'could not find package ' . $pkgLower)
+                || str_contains($resolutionMsg, 'the requested package ' . $pkgLower . ' could not be found')
+                || str_contains($resolutionMsg, 'no matching package found for ' . $pkgLower)
             );
-        $disposition = ($credibleChannelUnavailable || in_array('resolved_version', $failed, true))
+        $disposition = ($exactPackageUnavailable || in_array('resolved_version', $failed, true))
             ? 'RE-VERIFY'
             : 'NO_AUTO_VERDICT';
 
@@ -1195,6 +1191,7 @@ final class PublishedArtifactVerifier
             'source_only_decision',
             'composer_version_evidence',
             'preferred_install_evidence',
+            'composer_resolution',
             'installed_metadata',
             'installed_path',
             'installed_path_exists',
@@ -1207,19 +1204,13 @@ final class PublishedArtifactVerifier
             ];
         }
 
-        $channelKeys = ['installation_mode', 'qualified_reference', 'resolved_version'];
+        $channelKeys = ['installation_mode', 'qualified_reference'];
         $contentKeys = ['installed_required_files', 'installed_forbidden_content', 'installed_composer_manifest', 'installed_readme_identity', 'content_manifest_correspondence'];
 
-        $hasChannelEvidence = $credibleChannelUnavailable || array_intersect($failed, $channelKeys) !== [];
+        $hasChannelEvidence = array_intersect($failed, $channelKeys) !== [];
         $hasContentSymptom = array_intersect($failed, $contentKeys) !== [];
 
-        if ($hasChannelEvidence && ! $hasContentSymptom) {
-            $fault = 'distribution_channel_fault';
-        } elseif ($hasContentSymptom && ! $hasChannelEvidence && $immutableContentConfirmed) {
-            $fault = 'published_content_fault';
-        } else {
-            $fault = 'undetermined';
-        }
+        $fault = ($hasChannelEvidence && ! $hasContentSymptom) ? 'distribution_channel_fault' : 'undetermined';
 
         return [
             'fault_classification' => $fault,
