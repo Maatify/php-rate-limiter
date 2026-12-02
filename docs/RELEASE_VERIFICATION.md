@@ -136,7 +136,7 @@ php scripts/release/verify-release-artifact.php --target=<target> --candidate-sh
 | `--mode=<collect\|qualify>` | No | Execution mode (`qualify` default; `collect` retains `mechanical.json` + both archives without overwriting existing files and returns `INSPECTION_ONLY`). |
 | `--target=<version>` | **Yes** | Exact target SemVer. |
 | `--candidate-sha=<sha>` | **Yes** | 40-hex candidate commit SHA. |
-| `--semantic-review-file=<path>` | `qualify` | Canonical semantic review JSON (alias `--semantic-review-record`); binds `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `work_record_ref`, `reviewed_files`, and `reviewed_archives`; `reviewed_at` must not be later than the RAV start (§2.5). |
+| `--semantic-review-file=<path>` | `qualify` | Canonical semantic review JSON (alias `--semantic-review-record`); binds `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `work_record_ref`, `collection_sha256`, `reviewed_files`, and `reviewed_archives`; `reviewed_at` must not be later than the RAV start (§2.5). |
 | `--reviewed-archives-dir=<dir>` | `qualify` | Directory containing retained `mechanical.json`, `git-candidate.tar`, and `composer-candidate.tar` from `--mode=collect`. |
 | `--repo-path=<path>` | No | Repository root (default: this repository). |
 | `--delivery-policy=<mode>` | No | `dist` (default) or `source-only`. |
@@ -272,7 +272,7 @@ The retained evidence records: Decision ID, record path, immutable commit, recor
 Qualification evidence that is not durably retained cannot be consumed by PAV or recorded by CI, so **the public qualifying RAV can report PASS only after the complete evidence has been persisted**:
 
 ```bash
-composer release:verify-artifact -- --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --output-evidence=<evidence-path>
+composer release:verify-artifact -- --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --reviewed-archives-dir=<dir> --output-evidence=<evidence-path>
 ```
 
 - `--output-evidence=<evidence-path>` is **mandatory**. Without it the command prints usage and exits `2`; it never verifies and never prints PASS.

@@ -42,7 +42,7 @@ if (
     fwrite(STDOUT, <<<'HELP'
 Usage:
   Collect (pre-acceptance):
-    php scripts/release/verify-release-artifact.php --mode=collect --target=<SemVer> --candidate-sha=<SHA> --output-evidence=<mechanical-json-path> [options]
+    php scripts/release/verify-release-artifact.php --mode=collect --target=<SemVer> --candidate-sha=<SHA> --output-evidence=<bundle-dir>/mechanical.json [options]
   Qualify (post-Lead-acceptance):
     php scripts/release/verify-release-artifact.php --target=<SemVer> --candidate-sha=<SHA> --semantic-review-file=<path> --reviewed-archives-dir=<dir> --output-evidence=<evidence-path> [options]
 
@@ -53,11 +53,11 @@ Required arguments:
   --candidate-sha=<sha>           Exact candidate commit SHA (40 hex characters)
   --semantic-review-file=<f>      Path to canonical semantic review evidence JSON file (required in qualify mode;
                                   must bind package_name, target, candidate_sha, candidate_tree_sha, work_record_ref,
-                                  reviewed_files, and reviewed_archives)
+                                  collection_sha256, reviewed_files, and reviewed_archives)
   --output-evidence=<evidence-path>
                                   MANDATORY durable destination outside the candidate repository (must not already exist).
-                                  In collect mode, retains mechanical-evidence JSON + git-candidate.tar + composer-candidate.tar
-                                  in its parent directory and reports INSPECTION_ONLY (never PASS).
+                                  In collect mode, must end with /mechanical.json; retains mechanical.json +
+                                  git-candidate.tar + composer-candidate.tar in <bundle-dir> and reports INSPECTION_ONLY (never PASS).
 
 Options:
   --mode=<collect|qualify>        Execution mode (default: qualify)
