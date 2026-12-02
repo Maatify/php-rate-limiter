@@ -854,6 +854,131 @@ final class Dec065RavPavRegressionTest extends TestCase
         }
     }
 
+    public function testCliReportWriteFailureRollsBackOwnedOutputsAndStripsQualificationEvidence(): void
+    {
+        require_once dirname(__DIR__, 3) . '/scripts/release/verify-release-artifact.php';
+
+        $repo = new ReleaseRepositoryFixture();
+        try {
+            $repo->populateRelease('1.2.3');
+            $sha = $repo->commit('release');
+
+            // 1. Collect mode (--format=json): report write fails via existing EvidenceWriter seam
+            $collectDir = $this->tempDir . '/r9-collect-rw';
+            mkdir($collectDir, 0777, true);
+            $mechPath = $collectDir . '/mechanical.json';
+            $collectReport = $this->tempDir . '/r9-collect-report.json';
+            $collectWriter = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\EvidenceWriter(
+                static function () use ($collectReport): void {
+                    file_put_contents($collectReport, '{"pre":"EXISTING_COLLECT"}');
+                },
+            );
+            $out1 = fopen('php://memory', 'rw+');
+            $err1 = fopen('php://memory', 'rw+');
+            self::assertIsResource($out1);
+            self::assertIsResource($err1);
+            /** @phpstan-ignore function.notFound */
+            $exit1 = runReleaseArtifactCli([
+                'mode' => 'collect',
+                'target' => '1.2.3',
+                'candidate-sha' => $sha,
+                'repo-path' => $repo->path,
+                'output-evidence' => $mechPath,
+                'output-json' => $collectReport,
+                'format' => 'json',
+            ], $collectWriter, $out1, $err1);
+            rewind($out1);
+            $json1 = json_decode((string) stream_get_contents($out1), true);
+            fclose($out1);
+            fclose($err1);
+
+            self::assertSame(1, $exit1);
+            self::assertIsArray($json1);
+            self::assertSame('FAIL', $json1['status'] ?? null);
+            self::assertFileDoesNotExist($mechPath);
+            self::assertFileDoesNotExist($collectDir . '/git-candidate.tar');
+            self::assertFileDoesNotExist($collectDir . '/composer-candidate.tar');
+            self::assertSame('{"pre":"EXISTING_COLLECT"}', file_get_contents($collectReport));
+
+            // 2. Qualify mode (--format=json): report write fails -> strips qualification_evidence, updates evidence_persistence, rolls back evidence
+            $reviewFile = $repo->semanticReviewFile('1.2.3', $sha);
+            $qualDir = $this->tempDir . '/r9-qual-rw';
+            mkdir($qualDir, 0777, true);
+            $evPath = $qualDir . '/evidence.json';
+            $qualReport = $this->tempDir . '/r9-qual-report.json';
+            $qualWriter = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\EvidenceWriter(
+                static function () use ($qualReport): void {
+                    file_put_contents($qualReport, '{"pre":"EXISTING_QUAL"}');
+                },
+            );
+            $out2 = fopen('php://memory', 'rw+');
+            $err2 = fopen('php://memory', 'rw+');
+            self::assertIsResource($out2);
+            self::assertIsResource($err2);
+            /** @phpstan-ignore function.notFound */
+            $exit2 = runReleaseArtifactCli([
+                'target' => '1.2.3',
+                'candidate-sha' => $sha,
+                'repo-path' => $repo->path,
+                'semantic-review-file' => $reviewFile,
+                'reviewed-archives-dir' => $repo->retainedArchivesDir(),
+                'output-evidence' => $evPath,
+                'output-json' => $qualReport,
+                'format' => 'json',
+            ], $qualWriter, $out2, $err2);
+            rewind($out2);
+            $json2 = json_decode((string) stream_get_contents($out2), true);
+            fclose($out2);
+            fclose($err2);
+
+            self::assertSame(1, $exit2);
+            self::assertIsArray($json2);
+            self::assertSame('FAIL', $json2['status'] ?? null);
+            self::assertArrayNotHasKey('qualification_evidence', $json2);
+            self::assertArrayNotHasKey('evidence_path', $json2);
+            $checks2 = is_array($json2['checks'] ?? null) ? $json2['checks'] : [];
+            $ep2 = is_array($checks2['evidence_persistence'] ?? null) ? $checks2['evidence_persistence'] : [];
+            self::assertSame('FAIL', $ep2['status'] ?? null);
+            self::assertFileDoesNotExist($evPath);
+            self::assertSame('{"pre":"EXISTING_QUAL"}', file_get_contents($qualReport));
+
+            // 3. Qualify mode (--format=summary): non-zero exit and FAIL output
+            $evPathSum = $qualDir . '/evidence-summary.json';
+            $qualReportSum = $this->tempDir . '/r9-qual-report-sum.json';
+            $qualWriterSum = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\EvidenceWriter(
+                static function () use ($qualReportSum): void {
+                    file_put_contents($qualReportSum, '{"pre":"EXISTING_SUM"}');
+                },
+            );
+            $out3 = fopen('php://memory', 'rw+');
+            $err3 = fopen('php://memory', 'rw+');
+            self::assertIsResource($out3);
+            self::assertIsResource($err3);
+            /** @phpstan-ignore function.notFound */
+            $exit3 = runReleaseArtifactCli([
+                'target' => '1.2.3',
+                'candidate-sha' => $sha,
+                'repo-path' => $repo->path,
+                'semantic-review-file' => $reviewFile,
+                'reviewed-archives-dir' => $repo->retainedArchivesDir(),
+                'output-evidence' => $evPathSum,
+                'output-json' => $qualReportSum,
+                'format' => 'summary',
+            ], $qualWriterSum, $out3, $err3);
+            rewind($err3);
+            $errOut3 = (string) stream_get_contents($err3);
+            fclose($out3);
+            fclose($err3);
+
+            self::assertSame(1, $exit3);
+            self::assertStringContainsString('OVERALL RESULT: FAIL', $errOut3);
+            self::assertFileDoesNotExist($evPathSum);
+            self::assertSame('{"pre":"EXISTING_SUM"}', file_get_contents($qualReportSum));
+        } finally {
+            $repo->cleanup();
+        }
+    }
+
     public function testTarParserRejectsLocalPaxSizeOverrideAndLoneZeroBlockTrailer(): void
     {
         $treeDir = $this->tempDir . '/r4-tar-tree';
