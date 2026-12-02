@@ -6,6 +6,7 @@ namespace Maatify\RateLimiter\Tests\Unit\ReleaseVerification;
 
 use Maatify\RateLimiter\Tests\Support\ReleaseVerification\PublishedArtifactVerifier;
 use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseArtifactVerifier;
+use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseContract;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -492,13 +493,34 @@ PHP;
         foreach ($rejectedClaims as $claimKey) {
             $claims[$claimKey] = 'REJECTED';
         }
-        file_put_contents($path, json_encode([
-            'schema_version' => '1.0.0',
+        $collected = (new ReleaseArtifactVerifier())->verify([
             'target' => $target,
             'candidate_sha' => $sha,
+            'repo_path' => $this->repoDir,
+            'is_qualifying' => false,
+        ]);
+        $contentManifest = $collected['content_manifest'] ?? [];
+        $dist = $collected['distribution_evidence'] ?? [];
+        $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
+        $compArch = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
+
+        file_put_contents($path, json_encode([
+            'schema_version' => '1.0.0',
+            'package_name' => ReleaseContract::PACKAGE_NAME,
+            'target' => $target,
+            'candidate_sha' => $sha,
+            'candidate_tree_sha' => $collected['candidate_tree_sha'],
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => '2026-12-01T20:00:00Z',
+            'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
             'disposition' => $disposition,
+            'reviewed_files' => $contentManifest,
+            'reviewed_archives' => [
+                'git_archive_sha256' => $gitArch['archive_sha256'] ?? str_repeat('0', 64),
+                'composer_archive_sha256' => $compArch['archive_sha256'] ?? str_repeat('0', 64),
+                'git_archive_hashes' => $gitArch['release_facing_hashes'] ?? $contentManifest,
+                'composer_archive_hashes' => $compArch['release_facing_hashes'] ?? $contentManifest,
+            ],
             'claims' => $claims,
             'notes' => 'Specimen regression semantic review.',
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));

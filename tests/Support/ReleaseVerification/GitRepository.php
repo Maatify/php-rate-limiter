@@ -24,8 +24,27 @@ final class GitRepository
     {
         /** @var array<string, string> $env */
         $env = array_filter(getenv(), 'is_string');
+        foreach ([
+            'GIT_DIR',
+            'GIT_WORK_TREE',
+            'GIT_COMMON_DIR',
+            'GIT_INDEX_FILE',
+            'GIT_OBJECT_DIRECTORY',
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+            'GIT_NAMESPACE',
+            'GIT_REPLACE_REF_BASE',
+            'GIT_CONFIG_GLOBAL',
+            'GIT_CONFIG_SYSTEM',
+            'GIT_CONFIG_PARAMETERS',
+            'GIT_CONFIG_COUNT',
+        ] as $gitOverride) {
+            unset($env[$gitOverride]);
+        }
         $env['LC_ALL'] = 'C';
         $env['GIT_TERMINAL_PROMPT'] = '0';
+        $env['GIT_NO_REPLACE_OBJECTS'] = '1';
+        $env['GIT_ATTR_NOSYSTEM'] = '1';
+        $env['GIT_CONFIG_NOSYSTEM'] = '1';
 
         return ProcessRunner::run(['git', '-C', $this->path, ...$args], null, $env, $stdoutFile);
     }

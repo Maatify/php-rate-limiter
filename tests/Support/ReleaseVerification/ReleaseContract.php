@@ -59,9 +59,84 @@ final class ReleaseContract
     ];
 
     /**
-     * All ten LP §20.2 Release Presentation obligation identifiers mapped to
-     * CI_WORKFLOW_STANDARD.md §2.5.1 minimum proof components.
+     * Authoritative LP §20.2 Release Presentation obligation mapping under
+     * CI_WORKFLOW_STANDARD.md §2.5.1 (single source of truth for RAV, Schema, and Fixtures).
      *
+     * @var array<string, array{
+     *     scope: 'CENTRAL',
+     *     minimum_components: 'A'|'A+B'|'B',
+     *     mechanical_checks: list<string>,
+     *     semantic_claims: list<string>,
+     * }>
+     */
+    public const array RP_OBLIGATION_SPEC = [
+        'RP-MANIFEST' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['package_identity_and_manifest'],
+            'semantic_claims' => [],
+        ],
+        'RP-FILES' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['required_files', 'distribution_safety', 'candidate_archive_export'],
+            'semantic_claims' => [],
+        ],
+        'RP-DIST' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['candidate_archive_export', 'delivery_policy'],
+            'semantic_claims' => [],
+        ],
+        'RP-CL-STRUCT' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A',
+            'mechanical_checks' => ['changelog_target_allocation'],
+            'semantic_claims' => [],
+        ],
+        'RP-ID-TARGET' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['readme_artifact_identity', 'package_identity_and_manifest'],
+            'semantic_claims' => ['readme.release_artifact_identity', 'package_reference.consumer_identity_consistency'],
+        ],
+        'RP-INSTALL' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['readme_artifact_identity'],
+            'semantic_claims' => ['readme.exact_install_target'],
+        ],
+        'RP-SEC-LIFECYCLE' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'A+B',
+            'mechanical_checks' => ['security_lifecycle'],
+            'semantic_claims' => ['security.lifecycle_support_semantics'],
+        ],
+        'RP-NO-FALSE-PUB' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => ['readme.pre_publication_truth'],
+        ],
+        'RP-TIME-SCOPE' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => ['presentation.time_scoping'],
+        ],
+        'RP-CL-SEMANTIC' => [
+            'scope' => 'CENTRAL',
+            'minimum_components' => 'B',
+            'mechanical_checks' => [],
+            'semantic_claims' => [
+                'changelog.target_allocation',
+                'changelog.undated_target_preparation',
+                'changelog.no_unallocated_represented_changes',
+            ],
+        ],
+    ];
+
+    /**
      * @var array<string, 'A'|'A+B'|'B'>
      */
     public const array RP_OBLIGATION_COMPONENTS = [

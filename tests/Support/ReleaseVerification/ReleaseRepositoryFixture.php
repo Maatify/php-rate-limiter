@@ -92,14 +92,35 @@ final class ReleaseRepositoryFixture
      */
     public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z'): string
     {
+        $collected = (new ReleaseArtifactVerifier())->verify([
+            'target' => $target,
+            'candidate_sha' => $sha,
+            'repo_path' => $this->path,
+            'is_qualifying' => false,
+        ]);
+        $contentManifest = $collected['content_manifest'] ?? [];
+        $dist = $collected['distribution_evidence'] ?? [];
+        $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
+        $compArch = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
+
         $path = $this->path . '-semantic-review.json';
         file_put_contents($path, json_encode([
             'schema_version' => '1.0.0',
+            'package_name' => ReleaseContract::PACKAGE_NAME,
             'target' => $target,
             'candidate_sha' => $sha,
+            'candidate_tree_sha' => $collected['candidate_tree_sha'],
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => $reviewedAt,
+            'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
             'disposition' => 'APPROVED',
+            'reviewed_files' => $contentManifest,
+            'reviewed_archives' => [
+                'git_archive_sha256' => $gitArch['archive_sha256'] ?? str_repeat('0', 64),
+                'composer_archive_sha256' => $compArch['archive_sha256'] ?? str_repeat('0', 64),
+                'git_archive_hashes' => $gitArch['release_facing_hashes'] ?? $contentManifest,
+                'composer_archive_hashes' => $compArch['release_facing_hashes'] ?? $contentManifest,
+            ],
             'claims' => array_fill_keys(ReleaseContract::REQUIRED_SEMANTIC_CLAIMS, 'CONFIRMED'),
             'notes' => 'Test review.',
         ], JSON_PRETTY_PRINT));

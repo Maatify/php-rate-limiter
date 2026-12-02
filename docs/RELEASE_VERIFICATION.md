@@ -115,36 +115,46 @@ The clean checked-out worktree is still required, but no check reads a filesyste
 
 ### 2.3 CLI
 
+Pre-acceptance collection (retains `git-candidate.tar`, `composer-candidate.tar`, and mechanical JSON outside the repo; returns `INSPECTION_ONLY`, never `PASS`):
+
 ```bash
-composer release:verify-artifact -- --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --output-evidence=<evidence-path> [options]
+php scripts/release/verify-release-artifact.php --mode=collect --target=<target> --candidate-sha=<candidate-sha> --output-evidence=<mechanical-json-path> [options]
+```
+
+Qualifying verification (after Lead review, binding acceptance to the exact reviewed files, archives, and work-record reference):
+
+```bash
+composer release:verify-artifact -- --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --output-evidence=<evidence-path> [--reviewed-archives-dir=<dir>] [options]
 ```
 
 ```bash
-php scripts/release/verify-release-artifact.php --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --output-evidence=<evidence-path> [options]
+php scripts/release/verify-release-artifact.php --target=<target> --candidate-sha=<candidate-sha> --semantic-review-file=<path> --output-evidence=<evidence-path> [--reviewed-archives-dir=<dir>] [options]
 ```
 
 | Option | Required | Description |
 |---|---|---|
+| `--mode=<collect\|qualify>` | No | Execution mode (`qualify` default; `collect` retains mechanical evidence + both archives and returns `INSPECTION_ONLY`). |
 | `--target=<version>` | **Yes** | Exact target SemVer. |
 | `--candidate-sha=<sha>` | **Yes** | 40-hex candidate commit SHA. |
-| `--semantic-review-file=<path>` | **Yes** | Canonical semantic review JSON (alias `--semantic-review-record`); `reviewed_at` must not be later than the RAV start (§2.5). |
+| `--semantic-review-file=<path>` | `qualify` | Canonical semantic review JSON (alias `--semantic-review-record`); binds `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `work_record_ref`, `reviewed_files`, and `reviewed_archives`; `reviewed_at` must not be later than the RAV start (§2.5). |
+| `--reviewed-archives-dir=<dir>` | No | Directory containing retained `git-candidate.tar` and `composer-candidate.tar` from `--mode=collect`. |
 | `--repo-path=<path>` | No | Repository root (default: this repository). |
 | `--delivery-policy=<mode>` | No | `dist` (default) or `source-only`. |
 | `--source-only-decision-id=<id>` | source-only | Decision ID, e.g. `DEC-NNN`. |
 | `--source-only-decision-file=<path>` | source-only | Canonical `docs/decisions/DEC-NNN_*.md` path. |
 | `--source-only-commit=<sha>` | source-only | Immutable **40-hex commit** of the Decision (verified from Git objects). |
-| `--output-evidence=<evidence-path>` | **Yes** | Durable destination for the qualification evidence (see §2.7). Omitting it is a usage failure (exit 2) and no verification runs. |
+| `--output-evidence=<evidence-path>` | **Yes** | Durable destination outside the repository (see §2.7). Omitting it is a usage failure (exit 2) and no verification runs. |
 | `--output-json=<report-path>` / `--format=<summary\|json>` | No | Optional report output (same destination rules as the evidence). |
 
 There is no option to choose the Composer channel for `dist`: the package-approved channel is fixed by the package (`https://repo.packagist.org`). For `source-only` the channel comes only from the Owner-approved Decision Record.
 
-### 2.4 Qualification evidence schema (`schema_version` `2.0.0`)
+### 2.4 Qualification evidence schema (`schema_version` `3.0.0`)
 
-One canonical schema (`QualificationEvidenceSchema`) is produced by RAV and enforced by PAV:
+One canonical schema (`QualificationEvidenceSchema`) is produced by RAV and enforced by PAV (incomplete legacy `2.0.0` evidence is rejected):
 
 | Field | Requirement |
 |---|---|
-| `schema_version` | exactly `2.0.0` |
+| `schema_version` | exactly `3.0.0` |
 | `status` | `PASS` |
 | `package_name` | `maatify/php-rate-limiter` |
 | `target_version` | valid SemVer |
@@ -152,12 +162,13 @@ One canonical schema (`QualificationEvidenceSchema`) is produced by RAV and enfo
 | `qualification_started_at`, `qualified_at` | strict UTC `YYYY-MM-DDTHH:MM:SSZ`; `semantic_review.reviewed_at ≤ qualification_started_at ≤ qualified_at` |
 | `delivery_policy` | `dist` or `source-only`; anything else fails |
 | `approved_distribution_channel` | credential-free **HTTPS** URL; for `dist` must equal the package-approved channel |
-| `semantic_review` | the validated record: schema `1.0.0`, same target and candidate, `APPROVED`, reviewer, strict-UTC `reviewed_at` **not later than `qualification_started_at`**, all 8 claims `CONFIRMED` |
+| `semantic_review` | schema `1.0.0`, matching `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `APPROVED`, `reviewer`, `work_record_ref`, strict-UTC `reviewed_at <= qualification_started_at`, `reviewed_files === content_manifest`, `reviewed_archives` matching `git_archive` & `composer_archive` hashes, all 9 claims `CONFIRMED` |
 | `content_manifest` | SHA-256 of exactly the 10 required paths; no malformed/ambiguous paths, no missing or extra entries |
-| `distribution_evidence` | `git-archive` verified; required files in archive; none missing; archive content equals tree; no forbidden entries; `.gitattributes` and `composer.json` `archive.exclude` impact recorded |
+| `distribution_evidence` | both `git_archive` and `composer_archive` verified (`command`, `exit_code=0`, `archive_sha256`, `entry_count`, `unsupported_entry_types=[]`, `required_files_missing=[]`, `unexpected_entries=[]`, `forbidden_entries=[]`, `archive_content_matches_tree=true`, `release_facing_hashes === content_manifest`), plus `.gitattributes` and `composer.json` `archive.exclude` impact |
+| `rp_obligations` | all 10 LP §20.2 `RP-*` identifiers (`scope=CENTRAL`, authoritative `minimum_components`, `mechanical_checks`, `semantic_claims`, `status=PASS`, confirmed claims) |
 | `source_only_decision` | `null` for `dist`; complete immutable qualification-time evidence for `source-only` (§2.6) |
 
-Missing, empty, malformed, wrong-schema, wrong-target/SHA, partial-manifest, future-dated-review, or incoherent evidence is rejected by PAV before any Composer work.
+Missing, empty, malformed, wrong-schema, wrong-target/SHA, partial-manifest, future-dated-review, or incoherent/contradictory evidence is rejected by PAV before any Composer work.
 
 #### 2.4.1 Canonical exact SemVer and strict temporal values
 
@@ -170,20 +181,42 @@ One validator per concern is shared by RAV, the evidence schema and the Decision
 
 ### 2.5 Canonical Semantic Review Record (schema `1.0.0`)
 
-Pattern matching cannot replace human review of documentation truth, so qualifying RAV requires:
+Pattern matching cannot replace human review of documentation truth, so qualifying RAV requires Lead acceptance bound to the exact reviewed files, both archives, and ordinary work record:
 
 ```json
 {
   "schema_version": "1.0.0",
+  "package_name": "maatify/php-rate-limiter",
   "target": "<target>",
   "candidate_sha": "<candidate-sha>",
-  "reviewer": "Reviewer <reviewer@example.invalid>",
+  "candidate_tree_sha": "<candidate-tree-sha>",
+  "reviewer": "Lead Reviewer",
   "reviewed_at": "YYYY-MM-DDTHH:MM:SSZ",
+  "work_record_ref": "https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-...",
   "disposition": "APPROVED",
+  "reviewed_files": {
+    "CHANGELOG.md": "<sha256>",
+    "LICENSE": "<sha256>",
+    "RATE_LIMITER_PACKAGE_REFERENCE.md": "<sha256>",
+    "README.md": "<sha256>",
+    "SECURITY.md": "<sha256>",
+    "composer.json": "<sha256>",
+    "docs/guides/USAGE_GUIDE.md": "<sha256>",
+    "examples": "<sha256>",
+    "llms.txt": "<sha256>",
+    "src": "<sha256>"
+  },
+  "reviewed_archives": {
+    "git_archive_sha256": "<sha256>",
+    "composer_archive_sha256": "<sha256>",
+    "git_archive_hashes": { "...": "<sha256>" },
+    "composer_archive_hashes": { "...": "<sha256>" }
+  },
   "claims": {
     "readme.release_artifact_identity": "CONFIRMED",
     "readme.exact_install_target": "CONFIRMED",
     "readme.pre_publication_truth": "CONFIRMED",
+    "presentation.time_scoping": "CONFIRMED",
     "changelog.target_allocation": "CONFIRMED",
     "changelog.undated_target_preparation": "CONFIRMED",
     "changelog.no_unallocated_represented_changes": "CONFIRMED",
@@ -322,12 +355,12 @@ The mode is proven from Composer's installed-package metadata (`installation-sou
 
 When `dist` is installed, every installed release-facing path is compared against its hash in the qualified `composer_archive.release_facing_hashes`; when `source-only` is installed, required files are compared against the qualified `content_manifest` (Git tree blobs). Every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file, reject sensitive/development material, generated investigation outputs, and symbolic links, and retain the proprietary license without a static version in `composer.json`.
 
-On PAV `FAIL`, the cause is classified strictly on evidence (`fault_classification`):
-- `distribution_channel_fault`: channel/resolution/mode/reference failed while qualified content is intact (channel repair + re-PAV; no new release required).
-- `published_content_fault`: exact version/SHA resolved and installed, but installed content failed (requires a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7; never retagging).
-- `undetermined`: incomplete/invalid qualification evidence, metadata error, or mixed/unresolvable failure (remains `NOT PASS`).
+On PAV `FAIL`, the cause is classified strictly on evidence (`fault_classification`), defaulting to `undetermined` when cause cannot be established mechanically:
+- `distribution_channel_fault`: only when positive channel/mode/reference/availability evidence shows a channel defect while qualified content and local Composer setup are intact (channel repair + re-PAV; no new release required).
+- `published_content_fault`: only when exact version/SHA resolved and installed AND independent evidence confirms the immutable published contents themselves are defective (requires a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7; never retagging).
+- `undetermined`: incomplete/invalid qualification evidence, local/tool/config failure, unestablished byte mismatch (e.g. potential cache/mirror corruption), or mixed/unresolvable failure (remains `NOT PASS`).
 
-PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_VERDICT` by default); when PAV exposes credible evidence contradicting external availability (e.g., `composer_resolution` or `resolved_version` failure), it records `RE-VERIFY` to trigger re-verification under `LIBRARY_PRESENTATION_STANDARD.md` §8.1.2 without automatically declaring Published or Unpublished.
+PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_VERDICT` by default); only when PAV exposes credible availability contradiction (e.g. target version not found / unavailable on the bound channel or resolved version mismatch — never mere local/tool failure), it records `RE-VERIFY` to trigger re-verification under `LIBRARY_PRESENTATION_STANDARD.md` §8.1.2 without automatically declaring Published or Unpublished.
 
 ---
 

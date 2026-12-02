@@ -57,6 +57,8 @@ final class ReleaseArtifactVerifier
      *     source_only_decision_file?: string|null,
      *     source_only_commit?: string|null,
      *     is_qualifying?: bool,
+     *     retain_artifacts_dir?: string|null,
+     *     reviewed_archives_dir?: string|null,
      * } $options
      * @return array{
      *     status: 'PASS'|'FAIL'|'INSPECTION_ONLY',
@@ -68,6 +70,8 @@ final class ReleaseArtifactVerifier
      *     verified_at: string,
      *     checks: array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}>,
      *     rp_obligations: array<string, array{scope: 'CENTRAL', minimum_components: 'A'|'A+B'|'B', status: 'PASS'|'FAIL', mechanical_checks: list<string>, semantic_claims: list<string>}>,
+     *     content_manifest?: array<string, string>,
+     *     distribution_evidence?: array<string, mixed>,
      *     failures: list<string>,
      *     qualification_evidence?: array<string, mixed>,
      * }
@@ -120,28 +124,46 @@ final class ReleaseArtifactVerifier
             }
 
             $contentRoot = $snapshot !== null ? $snapshotDir : null;
-            $noUnallocatedRepresented = false;
-
-            // 4. Canonical Semantic Review Evidence Boundary (independent of the tree)
-            $semanticReviewResult = $this->evaluateSemanticReviewEvidence($semanticReviewFile, $target, $candidateSha, $startedAt);
-            $ledger->record('semantic_review', $semanticReviewResult);
-            $semanticDetails = $semanticReviewResult['details'] ?? [];
-            $claims = isset($semanticDetails['claims']) && is_array($semanticDetails['claims']) ? $semanticDetails['claims'] : [];
-            $noUnallocatedRepresented = ($claims['changelog.no_unallocated_represented_changes'] ?? null) === 'CONFIRMED';
+            $retainArtifactsDir = $options['retain_artifacts_dir'] ?? null;
+            $reviewedArchivesDir = $options['reviewed_archives_dir'] ?? null;
 
             if ($contentRoot !== null) {
                 $ledger->record('package_identity_and_manifest', $this->evaluatePackageManifest($contentRoot));
                 $ledger->record('required_files', $this->evaluateRequiredFiles($contentRoot));
                 $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot));
 
-                $archiveCheck = $this->evaluateCandidateArchiveExport($repoPath, $candidateSha, $contentRoot);
+                $archiveCheck = $this->evaluateCandidateArchiveExport(
+                    $repoPath,
+                    $candidateSha,
+                    $contentRoot,
+                    $candidateTreeSha,
+                    is_string($retainArtifactsDir) && $retainArtifactsDir !== '' ? $retainArtifactsDir : null,
+                    is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null,
+                );
                 $ledger->record('candidate_archive_export', $archiveCheck);
                 $archiveDetails = is_array($archiveCheck['details'] ?? null) ? $archiveCheck['details'] : [];
 
                 $ledger->record('readme_artifact_identity', $this->evaluateReadmeIdentity($contentRoot, $target));
-                $ledger->record('changelog_target_allocation', $this->evaluateChangelogAllocation($contentRoot, $target, $noUnallocatedRepresented));
+                $ledger->record('changelog_target_allocation', $this->evaluateChangelogAllocation($contentRoot, $target));
                 $ledger->record('security_lifecycle', $this->evaluateSecurityLifecycle($contentRoot, $target));
             }
+
+            $contentManifest = $contentRoot !== null ? ReleaseContract::buildManifest($contentRoot) : [];
+
+            // 4. Canonical Semantic Review Evidence Boundary (bound to actual candidate tree & archives)
+            $semanticReviewResult = $this->evaluateSemanticReviewEvidence(
+                $semanticReviewFile,
+                $target,
+                $candidateSha,
+                $startedAt,
+                $candidateTreeSha,
+                $contentManifest,
+                $archiveDetails,
+                is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '',
+            );
+            $ledger->record('semantic_review', $semanticReviewResult);
+            $semanticDetails = $semanticReviewResult['details'] ?? [];
+            $claims = isset($semanticDetails['claims']) && is_array($semanticDetails['claims']) ? $semanticDetails['claims'] : [];
 
             // 5. Delivery Policy & Source-Only Qualification Governance (immutable Git evidence)
             $sourceOnlyOptions = $deliveryPolicy === 'source-only' ? [
@@ -151,8 +173,6 @@ final class ReleaseArtifactVerifier
             ] : null;
             $policyCheck = $this->evaluateSourceOnlyPolicy($sourceOnlyOptions, $repoPath, $target, $candidateSha, $deliveryPolicy, $startedAt);
             $ledger->record('delivery_policy', $policyCheck);
-
-            $contentManifest = $contentRoot !== null ? ReleaseContract::buildManifest($contentRoot) : [];
         } finally {
             if ($snapshotDir !== null) {
                 ReleaseContract::removeTree($snapshotDir);
@@ -173,6 +193,8 @@ final class ReleaseArtifactVerifier
                 'verified_at' => gmdate('Y-m-d\TH:i:s\Z'),
                 'checks' => $ledger->checks(),
                 'rp_obligations' => $rpObligations,
+                'content_manifest' => $contentManifest,
+                'distribution_evidence' => $archiveDetails,
                 'failures' => $ledger->failures(),
             ];
         }
@@ -260,6 +282,8 @@ final class ReleaseArtifactVerifier
      *     verified_at: string,
      *     checks: array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}>,
      *     rp_obligations: array<string, array{scope: 'CENTRAL', minimum_components: 'A'|'A+B'|'B', status: 'PASS'|'FAIL', mechanical_checks: list<string>, semantic_claims: list<string>}>,
+     *     content_manifest?: array<string, string>,
+     *     distribution_evidence?: array<string, mixed>,
      *     failures: list<string>,
      *     qualification_evidence?: array<string, mixed>,
      *     evidence_path?: string,
@@ -307,6 +331,8 @@ final class ReleaseArtifactVerifier
      *     verified_at: string,
      *     checks: array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}>,
      *     rp_obligations: array<string, array{scope: 'CENTRAL', minimum_components: 'A'|'A+B'|'B', status: 'PASS'|'FAIL', mechanical_checks: list<string>, semantic_claims: list<string>}>,
+     *     content_manifest?: array<string, string>,
+     *     distribution_evidence?: array<string, mixed>,
      *     failures: list<string>,
      *     qualification_evidence?: array<string, mixed>,
      * } $result
@@ -320,6 +346,8 @@ final class ReleaseArtifactVerifier
      *     verified_at: string,
      *     checks: array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}>,
      *     rp_obligations: array<string, array{scope: 'CENTRAL', minimum_components: 'A'|'A+B'|'B', status: 'PASS'|'FAIL', mechanical_checks: list<string>, semantic_claims: list<string>}>,
+     *     content_manifest?: array<string, string>,
+     *     distribution_evidence?: array<string, mixed>,
      *     failures: list<string>,
      *     qualification_evidence?: array<string, mixed>,
      *     evidence_path?: string,
@@ -617,8 +645,14 @@ final class ReleaseArtifactVerifier
      * @param string|null $treeDir Pre-exported candidate tree; exported on demand when null
      * @return array{status: 'PASS'|'FAIL', message: string, details?: array<string, mixed>}
      */
-    public function evaluateCandidateArchiveExport(string $repoPath, string $candidateSha, ?string $treeDir = null): array
-    {
+    public function evaluateCandidateArchiveExport(
+        string $repoPath,
+        string $candidateSha,
+        ?string $treeDir = null,
+        ?string $expectedTreeSha = null,
+        ?string $retainArtifactsDir = null,
+        ?string $reviewedArchivesDir = null,
+    ): array {
         $work = sys_get_temp_dir() . '/maatify-rav-archive-' . bin2hex(random_bytes(6));
         mkdir($work . '/extract-git', 0777, true);
         mkdir($work . '/extract-composer', 0777, true);
@@ -628,6 +662,10 @@ final class ReleaseArtifactVerifier
 
         try {
             $git = new GitRepository($repoPath);
+            $resolvedTreeSha = $expectedTreeSha ?? $git->resolve($candidateSha . '^{tree}');
+            if ($resolvedTreeSha === null) {
+                return ['status' => 'FAIL', 'message' => 'Unable to resolve candidate tree SHA for ' . $candidateSha];
+            }
             if ($treeDir === null) {
                 $treeDir = $work . '/tree';
                 mkdir($treeDir, 0777, true);
@@ -642,60 +680,92 @@ final class ReleaseArtifactVerifier
                 return ['status' => 'FAIL', 'message' => 'Candidate tree contains no required release content.'];
             }
 
-            $gitTar = $work . '/git-candidate.tar';
-            $gitCommand = 'git archive --format=tar ' . $candidateSha;
-            $gitProc = $git->run(['archive', '--format=tar', $candidateSha], $gitTar);
-            if ($gitProc['code'] !== 0 || ! is_file($gitTar)) {
-                return ['status' => 'FAIL', 'message' => 'Unable to generate git archive for candidate commit ' . $candidateSha];
-            }
+            if ($reviewedArchivesDir !== null) {
+                $gitTar = rtrim($reviewedArchivesDir, '/') . '/git-candidate.tar';
+                $composerTar = rtrim($reviewedArchivesDir, '/') . '/composer-candidate.tar';
+                if (! is_file($gitTar) || ! is_file($composerTar)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Retained reviewed archives not found in "%s".', $reviewedArchivesDir)];
+                }
+                $gitCommand = 'retained:git-candidate.tar';
+                $gitCode = 0;
+                $composerCommand = 'retained:composer-candidate.tar';
+                $composerCode = 0;
+            } else {
+                $gitTar = $work . '/git-candidate.tar';
+                $gitCommand = 'git archive --format=tar ' . $candidateSha;
+                $gitProc = $git->run(['archive', '--format=tar', $candidateSha], $gitTar);
+                if ($gitProc['code'] !== 0 || ! is_file($gitTar)) {
+                    return ['status' => 'FAIL', 'message' => 'Unable to generate git archive for candidate commit ' . $candidateSha];
+                }
+                $gitCode = $gitProc['code'];
 
-            $composerRepo = $work . '/composer-repo';
-            $cloneProc = $git->run(['clone', '--no-hardlinks', '--quiet', $repoPath, $composerRepo]);
-            if ($cloneProc['code'] !== 0) {
-                return ['status' => 'FAIL', 'message' => 'Unable to prepare isolated git clone for composer archive at ' . $candidateSha];
-            }
-            $checkoutProc = (new GitRepository($composerRepo))->run(['checkout', '--detach', '--quiet', $candidateSha]);
-            if ($checkoutProc['code'] !== 0) {
-                return ['status' => 'FAIL', 'message' => 'Unable to checkout exact candidate SHA for composer archive: ' . $candidateSha];
-            }
+                $composerRepo = $work . '/composer-repo';
+                $cloneProc = $git->run(['clone', '--no-hardlinks', '--quiet', $repoPath, $composerRepo]);
+                if ($cloneProc['code'] !== 0) {
+                    return ['status' => 'FAIL', 'message' => 'Unable to prepare isolated git clone for composer archive at ' . $candidateSha];
+                }
+                $isolatedGit = new GitRepository($composerRepo);
+                $checkoutProc = $isolatedGit->run(['checkout', '--detach', '--quiet', $candidateSha]);
+                if ($checkoutProc['code'] !== 0) {
+                    return ['status' => 'FAIL', 'message' => 'Unable to checkout exact candidate SHA for composer archive: ' . $candidateSha];
+                }
+                $clonedHead = $isolatedGit->resolve('HEAD^{commit}');
+                $clonedTree = $isolatedGit->resolve('HEAD^{tree}');
+                $clonedStatus = $isolatedGit->run(['status', '--porcelain', '--untracked-files=all', '--ignored=matching']);
+                if ($clonedHead !== strtolower($candidateSha) || $clonedTree !== strtolower($resolvedTreeSha) || $clonedStatus['code'] !== 0 || trim($clonedStatus['output']) !== '') {
+                    return [
+                        'status' => 'FAIL',
+                        'message' => sprintf('Isolated composer archive checkout failed exact HEAD/tree/clean verification for %s.', $candidateSha),
+                    ];
+                }
 
-            $pathEnv = getenv('PATH');
-            $composerEnv = [
-                'PATH' => is_string($pathEnv) && $pathEnv !== '' ? $pathEnv : '/usr/local/bin:/usr/bin:/bin',
-                'HOME' => $work,
-                'TMPDIR' => $work,
-                'COMPOSER_HOME' => $work . '/composer-home',
-                'COMPOSER_CACHE_DIR' => $work . '/composer-cache',
-                'COMPOSER_NO_INTERACTION' => '1',
-                'COMPOSER_DISABLE_XDEBUG_WARN' => '1',
-            ];
-            $composerArgs = [
-                $this->composerBinary,
-                'archive',
-                '--format=tar',
-                '--dir=' . $work . '/composer-out',
-                '--file=composer-candidate',
-                '--no-interaction',
-            ];
-            $composerCommand = 'composer archive --format=tar --dir=<isolated> --file=composer-candidate --no-interaction';
-            $composerProc = ProcessRunner::run($composerArgs, $composerRepo, $composerEnv);
-            $composerTar = $work . '/composer-out/composer-candidate.tar';
-            if ($composerProc['code'] !== 0 || ! is_file($composerTar)) {
-                return [
-                    'status' => 'FAIL',
-                    'message' => sprintf('Unable to generate composer archive for candidate commit %s (exit %d).', $candidateSha, $composerProc['code']),
-                    'details' => [
-                        'composer_archive' => [
-                            'command' => $composerCommand,
-                            'exit_code' => $composerProc['code'],
-                            'stderr' => trim($composerProc['output']),
-                        ],
-                    ],
+                $pathEnv = getenv('PATH');
+                $composerEnv = [
+                    'PATH' => is_string($pathEnv) && $pathEnv !== '' ? $pathEnv : '/usr/local/bin:/usr/bin:/bin',
+                    'HOME' => $work,
+                    'TMPDIR' => $work,
+                    'COMPOSER_HOME' => $work . '/composer-home',
+                    'COMPOSER_CACHE_DIR' => $work . '/composer-cache',
+                    'COMPOSER_NO_INTERACTION' => '1',
+                    'COMPOSER_DISABLE_XDEBUG_WARN' => '1',
                 ];
+                $composerArgs = [
+                    $this->composerBinary,
+                    'archive',
+                    '--format=tar',
+                    '--dir=' . $work . '/composer-out',
+                    '--file=composer-candidate',
+                    '--no-interaction',
+                ];
+                $composerCommand = 'composer archive --format=tar --dir=<isolated> --file=composer-candidate --no-interaction';
+                $composerProc = ProcessRunner::run($composerArgs, $composerRepo, $composerEnv);
+                $composerTar = $work . '/composer-out/composer-candidate.tar';
+                if ($composerProc['code'] !== 0 || ! is_file($composerTar)) {
+                    return [
+                        'status' => 'FAIL',
+                        'message' => sprintf('Unable to generate composer archive for candidate commit %s (exit %d).', $candidateSha, $composerProc['code']),
+                        'details' => [
+                            'composer_archive' => [
+                                'command' => $composerCommand,
+                                'exit_code' => $composerProc['code'],
+                                'stderr' => trim($composerProc['output']),
+                            ],
+                        ],
+                    ];
+                }
+                $composerCode = $composerProc['code'];
             }
 
-            $gitInspect = $this->inspectTarArchive($gitTar, $work . '/extract-git', $treeDir, $requiredFiles, 'git archive', 'git-archive', $gitCommand, $gitProc['code']);
-            $composerInspect = $this->inspectTarArchive($composerTar, $work . '/extract-composer', $treeDir, $requiredFiles, 'composer archive', 'composer-archive', $composerCommand, $composerProc['code']);
+            $gitInspect = $this->inspectTarArchive($gitTar, $work . '/extract-git', $treeDir, $requiredFiles, 'git archive', 'git-archive', $gitCommand, $gitCode);
+            $composerInspect = $this->inspectTarArchive($composerTar, $work . '/extract-composer', $treeDir, $requiredFiles, 'composer archive', 'composer-archive', $composerCommand, $composerCode);
+
+            if ($retainArtifactsDir !== null) {
+                if (! is_dir($retainArtifactsDir)) {
+                    mkdir($retainArtifactsDir, 0777, true);
+                }
+                copy($gitTar, rtrim($retainArtifactsDir, '/') . '/git-candidate.tar');
+                copy($composerTar, rtrim($retainArtifactsDir, '/') . '/composer-candidate.tar');
+            }
 
             $attributes = is_file($treeDir . '/.gitattributes') ? (string) file_get_contents($treeDir . '/.gitattributes') : '';
             $hasExportIgnore = str_contains($attributes, 'export-ignore');
@@ -720,7 +790,7 @@ final class ReleaseArtifactVerifier
 
             return [
                 'status' => 'PASS',
-                'message' => sprintf('Both git archive and composer archive verified; all %d required content files are preserved with identical content, valid entry types, and no forbidden entries.', count($requiredFiles)),
+                'message' => sprintf('Both git archive and composer archive verified; all %d required content files are preserved with identical content, valid entry types, and no forbidden or unexpected entries.', count($requiredFiles)),
                 'details' => [
                     'git_archive' => $gitInspect['details'],
                     'composer_archive' => $composerInspect['details'],
@@ -737,10 +807,14 @@ final class ReleaseArtifactVerifier
     }
 
     /**
+     * Inspects tar archive entries BEFORE extraction (rejecting unsafe paths, duplicate
+     * entries, symlinks/hardlinks/special entries, and prohibited paths), then extracts
+     * and verifies full correspondence against the candidate tree.
+     *
      * @param list<string> $requiredFiles
      * @return array{problems: list<string>, details: array<string, mixed>}
      */
-    private function inspectTarArchive(
+    public function inspectTarArchive(
         string $tarPath,
         string $extractDir,
         string $treeDir,
@@ -752,10 +826,9 @@ final class ReleaseArtifactVerifier
     ): array {
         $listing = ProcessRunner::run(['tar', '-tf', $tarPath]);
         $verboseListing = ProcessRunner::run(['tar', '-tvf', $tarPath]);
-        $extract = ProcessRunner::run(['tar', '-xf', $tarPath, '-C', $extractDir]);
-        if ($listing['code'] !== 0 || $verboseListing['code'] !== 0 || $extract['code'] !== 0) {
+        if ($listing['code'] !== 0 || $verboseListing['code'] !== 0) {
             return [
-                'problems' => [sprintf('Unable to inspect %s (%s)', $label, $tarPath)],
+                'problems' => [sprintf('Unable to list %s (%s)', $label, $tarPath)],
                 'details' => [
                     'command' => $command,
                     'exit_code' => $exitCode,
@@ -765,24 +838,113 @@ final class ReleaseArtifactVerifier
             ];
         }
 
+        // 1. Pre-extraction safety inspection (entry types, path safety, duplicates, forbidden paths)
         $unsupportedTypes = [];
-        foreach (explode("\n", $verboseListing['output']) as $line) {
-            $line = trim($line);
-            if ($line === '') {
+        foreach (explode("\n", $verboseListing['output']) as $rawLine) {
+            if ($rawLine === '') {
                 continue;
             }
-            $typeChar = $line[0];
+            $typeChar = $rawLine[0];
             if ($typeChar !== '-' && $typeChar !== 'd') {
-                $unsupportedTypes[] = $line;
+                $unsupportedTypes[] = trim($rawLine);
             }
         }
 
+        $unsafePaths = [];
+        $duplicateEntries = [];
+        $seenEntries = [];
         $archiveFiles = [];
-        foreach (explode("\n", $listing['output']) as $entry) {
-            $entry = preg_replace('#^\./#', '', trim($entry)) ?? '';
-            if ($entry !== '' && ! str_ends_with($entry, '/')) {
-                $archiveFiles[$entry] = true;
+        $forbidden = [];
+
+        foreach (explode("\n", $listing['output']) as $rawEntry) {
+            if ($rawEntry === '') {
+                continue;
             }
+            // Strip only a single leading "./" without trimming whitespace
+            $normalized = str_starts_with($rawEntry, './') ? substr($rawEntry, 2) : $rawEntry;
+            $isDir = str_ends_with($normalized, '/');
+            $trimmedTrailingSlash = $isDir ? rtrim($normalized, '/') : $normalized;
+
+            if ($trimmedTrailingSlash === '' && $isDir) {
+                continue;
+            }
+            if (
+                $trimmedTrailingSlash === ''
+                || str_starts_with($trimmedTrailingSlash, '/')
+                || str_contains($trimmedTrailingSlash, '\\')
+                || str_contains($trimmedTrailingSlash, '//')
+                || preg_match('/[\x00-\x1f\x7f]/', $trimmedTrailingSlash) === 1
+                || in_array('..', explode('/', $trimmedTrailingSlash), true)
+                || in_array('.', explode('/', $trimmedTrailingSlash), true)
+            ) {
+                $unsafePaths[] = $rawEntry;
+                continue;
+            }
+
+            if (isset($seenEntries[$trimmedTrailingSlash])) {
+                $duplicateEntries[] = $trimmedTrailingSlash;
+                continue;
+            }
+            $seenEntries[$trimmedTrailingSlash] = true;
+
+            if (ReleaseContract::isForbiddenDistributionPath($trimmedTrailingSlash)) {
+                $forbidden[] = $trimmedTrailingSlash;
+            }
+
+            if (! $isDir) {
+                $archiveFiles[$trimmedTrailingSlash] = true;
+            }
+        }
+
+        $preProblems = [];
+        if ($unsupportedTypes !== []) {
+            $preProblems[] = sprintf('Candidate %s contains unsupported entry type(s): %s', $label, implode(', ', $unsupportedTypes));
+        }
+        if ($unsafePaths !== []) {
+            $preProblems[] = sprintf('Candidate %s contains unsafe path(s): %s', $label, implode(', ', $unsafePaths));
+        }
+        if ($duplicateEntries !== []) {
+            $preProblems[] = sprintf('Candidate %s contains duplicate entry(ies): %s', $label, implode(', ', $duplicateEntries));
+        }
+        if ($forbidden !== []) {
+            $preProblems[] = sprintf('Candidate %s contains forbidden entries: %s', $label, implode(', ', $forbidden));
+        }
+        if ($preProblems !== []) {
+            // Do NOT extract unsafe/forbidden/duplicate archives
+            return [
+                'problems' => $preProblems,
+                'details' => [
+                    'command' => $command,
+                    'exit_code' => $exitCode,
+                    'archive_format' => $format,
+                    'archive_sha256' => (string) hash_file('sha256', $tarPath),
+                    'archive_verified' => false,
+                    'archive_entry_count' => count($archiveFiles),
+                    'unsupported_entry_types' => $unsupportedTypes,
+                    'unsafe_paths' => $unsafePaths,
+                    'duplicate_entries' => $duplicateEntries,
+                    'required_files_in_archive' => 0,
+                    'required_files_missing' => [],
+                    'unexpected_entries' => [],
+                    'archive_content_matches_tree' => false,
+                    'forbidden_entries' => $forbidden,
+                    'release_facing_hashes' => [],
+                ],
+            ];
+        }
+
+        // 2. Safe extraction only after pre-extraction checks pass
+        $extract = ProcessRunner::run(['tar', '-xf', $tarPath, '-C', $extractDir]);
+        if ($extract['code'] !== 0) {
+            return [
+                'problems' => [sprintf('Unable to extract %s (%s)', $label, $tarPath)],
+                'details' => [
+                    'command' => $command,
+                    'exit_code' => $exitCode,
+                    'archive_format' => $format,
+                    'archive_verified' => false,
+                ],
+            ];
         }
 
         $missing = [];
@@ -798,10 +960,14 @@ final class ReleaseArtifactVerifier
             }
         }
 
-        $forbidden = array_values(array_filter(
-            array_keys($archiveFiles),
-            static fn(string $p): bool => ReleaseContract::isForbiddenDistributionPath($p),
-        ));
+        // Reject any unexpected extra file inside required release paths (e.g. injected src/Extra.php)
+        $requiredLookup = array_flip($requiredFiles);
+        $unexpected = [];
+        foreach (ReleaseContract::listFiles($extractDir) as $extractedRel) {
+            if (self::isRequiredPath($extractedRel) && ! isset($requiredLookup[$extractedRel])) {
+                $unexpected[] = $extractedRel;
+            }
+        }
 
         $problems = [];
         if ($unsupportedTypes !== []) {
@@ -813,8 +979,8 @@ final class ReleaseArtifactVerifier
         if ($differing !== []) {
             $problems[] = sprintf('Candidate %s content differs from the candidate tree for: %s', $label, implode(', ', $differing));
         }
-        if ($forbidden !== []) {
-            $problems[] = sprintf('Candidate %s contains forbidden entries: %s', $label, implode(', ', $forbidden));
+        if ($unexpected !== []) {
+            $problems[] = sprintf('Candidate %s contains unexpected file(s) inside required paths: %s', $label, implode(', ', $unexpected));
         }
 
         return [
@@ -829,7 +995,8 @@ final class ReleaseArtifactVerifier
                 'unsupported_entry_types' => $unsupportedTypes,
                 'required_files_in_archive' => count($requiredFiles) - count($missing),
                 'required_files_missing' => $missing,
-                'archive_content_matches_tree' => $differing === [],
+                'unexpected_entries' => $unexpected,
+                'archive_content_matches_tree' => $differing === [] && $unexpected === [],
                 'forbidden_entries' => $forbidden,
                 'release_facing_hashes' => $problems === [] ? ReleaseContract::buildManifest($extractDir) : [],
             ],
@@ -852,69 +1019,25 @@ final class ReleaseArtifactVerifier
      */
     private function buildRpObligations(array $checks, array $claims): array
     {
-        $map = [
-            'RP-MANIFEST' => [
-                'mechanical' => ['package_identity_and_manifest'],
-                'semantic' => [],
-            ],
-            'RP-FILES' => [
-                'mechanical' => ['required_files', 'distribution_safety', 'candidate_archive_export'],
-                'semantic' => [],
-            ],
-            'RP-DIST' => [
-                'mechanical' => ['candidate_archive_export', 'delivery_policy'],
-                'semantic' => [],
-            ],
-            'RP-CL-STRUCT' => [
-                'mechanical' => ['changelog_target_allocation'],
-                'semantic' => [],
-            ],
-            'RP-ID-TARGET' => [
-                'mechanical' => ['readme_artifact_identity', 'package_identity_and_manifest'],
-                'semantic' => ['readme.release_artifact_identity', 'package_reference.consumer_identity_consistency'],
-            ],
-            'RP-INSTALL' => [
-                'mechanical' => ['readme_artifact_identity'],
-                'semantic' => ['readme.exact_install_target'],
-            ],
-            'RP-SEC-LIFECYCLE' => [
-                'mechanical' => ['security_lifecycle'],
-                'semantic' => ['security.lifecycle_support_semantics'],
-            ],
-            'RP-NO-FALSE-PUB' => [
-                'mechanical' => [],
-                'semantic' => ['readme.pre_publication_truth'],
-            ],
-            'RP-TIME-SCOPE' => [
-                'mechanical' => [],
-                'semantic' => ['presentation.time_scoping'],
-            ],
-            'RP-CL-SEMANTIC' => [
-                'mechanical' => [],
-                'semantic' => ['changelog.target_allocation', 'changelog.undated_target_preparation', 'changelog.no_unallocated_represented_changes'],
-            ],
-        ];
-
         $obligations = [];
-        foreach (ReleaseContract::RP_OBLIGATION_COMPONENTS as $id => $components) {
-            $spec = $map[$id];
+        foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $allPass = true;
-            foreach ($spec['mechanical'] as $checkKey) {
+            foreach ($spec['mechanical_checks'] as $checkKey) {
                 if (($checks[$checkKey]['status'] ?? 'FAIL') !== 'PASS') {
                     $allPass = false;
                 }
             }
-            foreach ($spec['semantic'] as $claimKey) {
+            foreach ($spec['semantic_claims'] as $claimKey) {
                 if (($claims[$claimKey] ?? null) !== 'CONFIRMED') {
                     $allPass = false;
                 }
             }
             $obligations[$id] = [
-                'scope' => 'CENTRAL',
-                'minimum_components' => $components,
+                'scope' => $spec['scope'],
+                'minimum_components' => $spec['minimum_components'],
                 'status' => $allPass ? 'PASS' : 'FAIL',
-                'mechanical_checks' => $spec['mechanical'],
-                'semantic_claims' => $spec['semantic'],
+                'mechanical_checks' => $spec['mechanical_checks'],
+                'semantic_claims' => $spec['semantic_claims'],
             ];
         }
 
@@ -936,6 +1059,10 @@ final class ReleaseArtifactVerifier
 
         $readmeContent = (string) file_get_contents($readmePath);
         $hasTargetMention = str_contains($readmeContent, $target);
+        $hasExactInstallCmd = (bool) preg_match(
+            '/\bcomposer\s+require\s+' . preg_quote(self::EXPECTED_PACKAGE_NAME, '/') . '(?::|\s+)' . preg_quote($target, '/') . '(?=\s|`|$)/',
+            $readmeContent,
+        );
         $hasFalsePublishedClaim = (bool) preg_match('/(?:^|\n)#[^\n]*Published on Packagist[^\n]*\b' . preg_quote($target, '/') . '\b/i', $readmeContent);
 
         if (! $hasTargetMention) {
@@ -952,24 +1079,32 @@ final class ReleaseArtifactVerifier
             ];
         }
 
+        if (! $hasExactInstallCmd) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('README.md does not show an exact installation command for "%s:%s".', self::EXPECTED_PACKAGE_NAME, $target),
+            ];
+        }
+
         return [
             'status' => 'PASS',
-            'message' => 'README artifact identity references target without false pre-publication assertions.',
+            'message' => 'README artifact identity and exact installation target verified without false pre-publication assertions.',
         ];
     }
 
     /**
-     * Evaluates CHANGELOG allocation against the adopted Library Presentation Standard:
-     * - The target heading must be an undated exact-target section: `## [<target>]`
-     * - Headings with dates (`## [<target>] - YYYY-MM-DD`) or status suffixes (`- upcoming`, `- unreleased`, `(planned)`) are strictly rejected.
-     * - `[Unreleased]` boundary:
-     *   - MUST exist when represented implemented changes remain unallocated.
-     *   - MAY be omitted when semantic review positively confirms no unallocated represented changes remain.
+     * Evaluates structural CHANGELOG allocation (RP-CL-STRUCT, A-only) against
+     * CI_WORKFLOW_STANDARD.md §2.5.2 and LIBRARY_PRESENTATION_STANDARD.md §15:
+     * - Strips fenced code blocks so examples are not misread as headings.
+     * - Rejects dated or status-suffixed target headings (`## [<target>] - YYYY-MM-DD`, `- upcoming`, etc.).
+     * - Requires `## [<target>]` to be present, unique, and positioned at the top release position
+     *   (immediately after `## [Unreleased]` when present, and before any other versioned heading).
      *
      * @return array{status: 'PASS'|'FAIL', message: string}
      */
-    public function evaluateChangelogAllocation(string $repoPath, string $target, bool $noUnallocatedRepresentedChanges): array
+    public function evaluateChangelogAllocation(string $repoPath, string $target, bool $unusedNoUnallocated = false): array
     {
+        unset($unusedNoUnallocated);
         $changelogPath = $repoPath . '/CHANGELOG.md';
         if (! file_exists($changelogPath)) {
             return [
@@ -986,10 +1121,6 @@ final class ReleaseArtifactVerifier
                 'message' => 'CHANGELOG.md contains an unclosed or malformed fenced code block.',
             ];
         }
-        $hasUnreleased = str_contains($changelogContent, '## [Unreleased]');
-
-        // Undated exact-target heading requirement: must be "## [<target>]" alone on heading line
-        $hasExactUndatedTarget = (bool) preg_match('/^## \[' . preg_quote($target, '/') . '\]\s*$/m', $changelogContent);
 
         // Detect improper suffixed or dated headings
         $hasDatedTarget = (bool) preg_match('/^## \[' . preg_quote($target, '/') . '\]\s*-\s*\d{4}-\d{2}-\d{2}/m', $changelogContent);
@@ -1009,25 +1140,63 @@ final class ReleaseArtifactVerifier
             ];
         }
 
-        if (! $hasExactUndatedTarget) {
+        preg_match_all('/^## \[([^\]]+)\](.*)$/m', $changelogContent, $headingMatches, PREG_SET_ORDER);
+        $unreleasedIndices = [];
+        $targetIndices = [];
+        $versionedHeadings = [];
+
+        foreach ($headingMatches as $idx => $match) {
+            $headingName = trim($match[1]);
+            $trailing = trim($match[2]);
+            if (strcasecmp($headingName, 'Unreleased') === 0 && $trailing === '') {
+                $unreleasedIndices[] = $idx;
+            } else {
+                $versionedHeadings[] = ['idx' => $idx, 'name' => $headingName, 'trailing' => $trailing];
+                if ($headingName === $target && $trailing === '') {
+                    $targetIndices[] = $idx;
+                }
+            }
+        }
+
+        if (count($unreleasedIndices) > 1) {
+            return [
+                'status' => 'FAIL',
+                'message' => 'CHANGELOG.md contains duplicate "## [Unreleased]" headings.',
+            ];
+        }
+
+        if ($unreleasedIndices !== [] && $unreleasedIndices[0] !== 0) {
+            return [
+                'status' => 'FAIL',
+                'message' => 'CHANGELOG.md "## [Unreleased]" heading must precede all versioned release headings.',
+            ];
+        }
+
+        if ($targetIndices === []) {
             return [
                 'status' => 'FAIL',
                 'message' => sprintf('CHANGELOG.md does not contain an allocated undated section for target version "## [%s]".', $target),
             ];
         }
 
-        // [Unreleased] section check:
-        // If absent, allowed ONLY if semantic review confirms no unallocated represented changes remain
-        if (! $hasUnreleased && ! $noUnallocatedRepresentedChanges) {
+        if (count($targetIndices) > 1) {
             return [
                 'status' => 'FAIL',
-                'message' => 'CHANGELOG.md is missing "## [Unreleased]" boundary heading while unallocated represented changes are not confirmed absent by semantic review.',
+                'message' => sprintf('CHANGELOG.md contains duplicate target headings for "## [%s]".', $target),
+            ];
+        }
+
+        $firstVersioned = $versionedHeadings[0] ?? null;
+        if ($firstVersioned === null || $firstVersioned['idx'] !== $targetIndices[0]) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('CHANGELOG.md target heading "## [%s]" must be in the top release position (above older releases).', $target),
             ];
         }
 
         return [
             'status' => 'PASS',
-            'message' => sprintf('CHANGELOG undated target section "## [%s]" and allocation boundaries verified.', $target),
+            'message' => sprintf('CHANGELOG undated target section "## [%s]" is unique and correctly positioned.', $target),
         ];
     }
 
@@ -1122,12 +1291,22 @@ final class ReleaseArtifactVerifier
      * - reviewed_at: strict UTC timestamp (YYYY-MM-DDTHH:MM:SSZ); when $qualificationStartedAt is
      *   given it MUST NOT be later than it (the review must already exist when RAV consumes it)
      * - disposition: "APPROVED"
-     * - claims: array containing all 8 REQUIRED_SEMANTIC_CLAIMS confirmed as "CONFIRMED"
+     * - claims: array containing all 9 REQUIRED_SEMANTIC_CLAIMS confirmed as "CONFIRMED"
      *
+     * @param array<string, string> $contentManifest
+     * @param array<string, mixed> $archiveDetails
      * @return array{status: 'PASS'|'FAIL', message: string, details?: array<string, mixed>}
      */
-    public function evaluateSemanticReviewEvidence(?string $filePath, string $target, string $candidateSha, ?string $qualificationStartedAt = null): array
-    {
+    public function evaluateSemanticReviewEvidence(
+        ?string $filePath,
+        string $target,
+        string $candidateSha,
+        ?string $qualificationStartedAt = null,
+        string $candidateTreeSha = '',
+        array $contentManifest = [],
+        array $archiveDetails = [],
+        bool $strictRetainedArchives = false,
+    ): array {
         if ($filePath === null || ! file_exists($filePath)) {
             return [
                 'status' => 'FAIL',
@@ -1145,17 +1324,27 @@ final class ReleaseArtifactVerifier
         }
 
         $recordedSchema = is_scalar($data['schema_version'] ?? null) ? (string) $data['schema_version'] : '';
+        $recordedPackage = is_scalar($data['package_name'] ?? null) ? (string) $data['package_name'] : '';
         $recordedTarget = is_scalar($data['target'] ?? null) ? (string) $data['target'] : '';
         $recordedSha = is_scalar($data['candidate_sha'] ?? null) ? (string) $data['candidate_sha'] : '';
+        $recordedTreeSha = is_scalar($data['candidate_tree_sha'] ?? null) ? (string) $data['candidate_tree_sha'] : '';
         $disposition = is_scalar($data['disposition'] ?? null) ? (string) $data['disposition'] : '';
         $reviewer = is_scalar($data['reviewer'] ?? null) ? (string) $data['reviewer'] : '';
         $reviewedAt = is_scalar($data['reviewed_at'] ?? null) ? (string) $data['reviewed_at'] : '';
+        $workRecordRef = is_scalar($data['work_record_ref'] ?? null) ? trim((string) $data['work_record_ref']) : '';
         $claims = $data['claims'] ?? null;
 
         if ($recordedSchema !== self::SEMANTIC_REVIEW_SCHEMA_VERSION) {
             return [
                 'status' => 'FAIL',
                 'message' => sprintf('Semantic review evidence schema_version "%s" does not match expected version "%s".', $recordedSchema, self::SEMANTIC_REVIEW_SCHEMA_VERSION),
+            ];
+        }
+
+        if ($recordedPackage !== self::EXPECTED_PACKAGE_NAME) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('Semantic review package_name "%s" does not match expected package "%s".', $recordedPackage, self::EXPECTED_PACKAGE_NAME),
             ];
         }
 
@@ -1173,6 +1362,13 @@ final class ReleaseArtifactVerifier
             ];
         }
 
+        if ($candidateTreeSha !== '' && strtolower($recordedTreeSha) !== strtolower($candidateTreeSha)) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('Semantic review candidate_tree_sha "%s" does not match candidate tree SHA "%s".', $recordedTreeSha, $candidateTreeSha),
+            ];
+        }
+
         if ($disposition !== 'APPROVED') {
             return [
                 'status' => 'FAIL',
@@ -1184,6 +1380,13 @@ final class ReleaseArtifactVerifier
             return [
                 'status' => 'FAIL',
                 'message' => 'Semantic review evidence must include non-empty reviewer identity and reviewed_at timestamp.',
+            ];
+        }
+
+        if ($workRecordRef === '') {
+            return [
+                'status' => 'FAIL',
+                'message' => 'Semantic review evidence must include non-empty work_record_ref binding to an ordinary work record.',
             ];
         }
 
@@ -1235,16 +1438,70 @@ final class ReleaseArtifactVerifier
             ];
         }
 
+        $reviewedFiles = $data['reviewed_files'] ?? null;
+        $reviewedArchives = $data['reviewed_archives'] ?? null;
+
+        if ($contentManifest !== []) {
+            if (! is_array($reviewedFiles) || $reviewedFiles !== $contentManifest) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_files hashes do not match the actual candidate content_manifest.',
+                ];
+            }
+        }
+
+        if ($archiveDetails !== []) {
+            $gitArch = is_array($archiveDetails['git_archive'] ?? null) ? $archiveDetails['git_archive'] : [];
+            $compArch = is_array($archiveDetails['composer_archive'] ?? null) ? $archiveDetails['composer_archive'] : [];
+            if (! is_array($reviewedArchives)) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_archives binding is missing.',
+                ];
+            }
+            $revGitSha = is_string($reviewedArchives['git_archive_sha256'] ?? null) ? $reviewedArchives['git_archive_sha256'] : '';
+            $revCompSha = is_string($reviewedArchives['composer_archive_sha256'] ?? null) ? $reviewedArchives['composer_archive_sha256'] : '';
+            if (! ReleaseContract::isSha256($revGitSha) || $revGitSha !== ($gitArch['archive_sha256'] ?? '')) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_archives.git_archive_sha256 does not match the candidate git archive.',
+                ];
+            }
+            if (! ReleaseContract::isSha256($revCompSha) || ($strictRetainedArchives && $revCompSha !== ($compArch['archive_sha256'] ?? ''))) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_archives.composer_archive_sha256 is invalid or does not match the retained composer archive.',
+                ];
+            }
+            if (($reviewedArchives['git_archive_hashes'] ?? null) !== ($gitArch['release_facing_hashes'] ?? null)) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_archives.git_archive_hashes do not match the candidate git archive release-facing hashes.',
+                ];
+            }
+            if (($reviewedArchives['composer_archive_hashes'] ?? null) !== ($compArch['release_facing_hashes'] ?? null)) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => 'Semantic review reviewed_archives.composer_archive_hashes do not match the candidate composer archive release-facing hashes.',
+                ];
+            }
+        }
+
         return [
             'status' => 'PASS',
             'message' => sprintf('Semantic review evidence approved by %s at %s with all %d required claims CONFIRMED.', $reviewer, $reviewedAt, count(self::REQUIRED_SEMANTIC_CLAIMS)),
             'details' => [
                 'schema_version' => $recordedSchema,
+                'package_name' => $recordedPackage,
                 'target' => $recordedTarget,
                 'candidate_sha' => $recordedSha,
+                'candidate_tree_sha' => $recordedTreeSha,
                 'reviewer' => $reviewer,
                 'reviewed_at' => $reviewedAt,
+                'work_record_ref' => $workRecordRef,
                 'disposition' => $disposition,
+                'reviewed_files' => is_array($reviewedFiles) ? $reviewedFiles : [],
+                'reviewed_archives' => is_array($reviewedArchives) ? $reviewedArchives : [],
                 'claims' => $claims,
                 'notes' => is_scalar($data['notes'] ?? null) ? (string) $data['notes'] : null,
             ],

@@ -255,20 +255,14 @@ final class ReleaseArtifactVerifierTest extends TestCase
     public function testPassesWhenChangelogOmitsUnreleasedHeadingIfSemanticallyConfirmedNoUnallocatedChanges(): void
     {
         $this->populateValidFixtureTree($this->tempDir, '1.0.0-rc.3');
-        // No ## [Unreleased] heading
+        // No ## [Unreleased] heading: RP-CL-STRUCT (A-only) checks structural uniqueness & position
         $changelog = "## [1.0.0-rc.3]\n- All changes allocated\n";
         file_put_contents($this->tempDir . '/CHANGELOG.md', $changelog);
 
         $verifier = new ReleaseArtifactVerifier();
 
-        // When no unallocated represented changes are confirmed: PASS
-        $resultConfirmed = $verifier->evaluateChangelogAllocation($this->tempDir, '1.0.0-rc.3', true);
-        self::assertSame('PASS', $resultConfirmed['status']);
-
-        // When unallocated represented changes are NOT confirmed: FAIL
-        $resultUnconfirmed = $verifier->evaluateChangelogAllocation($this->tempDir, '1.0.0-rc.3', false);
-        self::assertSame('FAIL', $resultUnconfirmed['status']);
-        self::assertStringContainsString('missing "## [Unreleased]" boundary heading', $resultUnconfirmed['message']);
+        $result = $verifier->evaluateChangelogAllocation($this->tempDir, '1.0.0-rc.3');
+        self::assertSame('PASS', $result['status']);
     }
 
     public function testFailsWhenSecurityFalselyPromisesStableSupportForPrerelease(): void
@@ -431,10 +425,12 @@ final class ReleaseArtifactVerifierTest extends TestCase
     {
         return [
             'schema_version' => '1.0.0',
+            'package_name' => 'maatify/php-rate-limiter',
             'target' => $target,
             'candidate_sha' => $sha,
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => '2026-10-06T20:00:00Z',
+            'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
             'disposition' => 'APPROVED',
             'claims' => [
                 'readme.release_artifact_identity' => 'CONFIRMED',

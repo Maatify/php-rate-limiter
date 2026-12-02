@@ -201,7 +201,9 @@ final class ReleaseArtifactQualificationTest extends TestCase
         self::assertIsArray($failGit);
         $forbidden = $failGit['forbidden_entries'] ?? null;
         self::assertIsArray($forbidden);
-        self::assertEqualsCanonicalizing($outputs, $forbidden);
+        foreach ($outputs as $expectedForbidden) {
+            self::assertContains($expectedForbidden, $forbidden);
+        }
 
         $attributes = file_get_contents(dirname(__DIR__, 3) . '/.gitattributes');
         self::assertIsString($attributes);

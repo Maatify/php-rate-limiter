@@ -8,6 +8,7 @@ use Maatify\RateLimiter\Tests\Support\ReleaseVerification\EvidenceWriter;
 use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseArtifactVerifier;
 
 $options = getopt('', [
+    'mode::',
     'target:',
     'candidate-sha:',
     'semantic-review-file::',
@@ -17,45 +18,54 @@ $options = getopt('', [
     'source-only-decision-id::',
     'source-only-decision-file::',
     'source-only-commit::',
+    'reviewed-archives-dir::',
     'output-evidence::',
     'output-json::',
     'format::',
     'help',
 ]);
 
+$mode = isset($options['mode']) ? strtolower(trim((string) $options['mode'])) : 'qualify';
 $semanticReviewFile = $options['semantic-review-file'] ?? $options['semantic-review-record'] ?? null;
-
 $evidenceDestination = $options['output-evidence'] ?? null;
+$needsSemantic = $mode !== 'collect';
 
 if (
     isset($options['help'])
+    || ! in_array($mode, ['collect', 'qualify'], true)
     || ! isset($options['target'], $options['candidate-sha'])
-    || ! is_string($semanticReviewFile)
+    || ($needsSemantic && ! is_string($semanticReviewFile))
     || ! is_string($evidenceDestination)
     || trim($evidenceDestination) === ''
 ) {
     fwrite(STDOUT, <<<'HELP'
-Usage: php scripts/release/verify-release-artifact.php --target=<SemVer> --candidate-sha=<SHA> --semantic-review-file=<path> --output-evidence=<evidence-path> [options]
+Usage:
+  Collect (pre-acceptance):
+    php scripts/release/verify-release-artifact.php --mode=collect --target=<SemVer> --candidate-sha=<SHA> --output-evidence=<mechanical-json-path> [options]
+  Qualify (post-Lead-acceptance):
+    php scripts/release/verify-release-artifact.php --target=<SemVer> --candidate-sha=<SHA> --semantic-review-file=<path> --output-evidence=<evidence-path> [--reviewed-archives-dir=<dir>] [options]
 
 Pre-publication Release Artifact Verification (CI Workflow Standard §2.5, §2.7; Composer Package Standard §26).
 
 Required arguments:
   --target=<version>              Exact target SemVer version (e.g. 1.0.0-rc.3)
   --candidate-sha=<sha>           Exact candidate commit SHA (40 hex characters)
-  --semantic-review-file=<f>      Path to canonical semantic review evidence JSON file (alias: --semantic-review-record);
-                                  its reviewed_at must not be later than the RAV start
+  --semantic-review-file=<f>      Path to canonical semantic review evidence JSON file (required in qualify mode;
+                                  must bind package_name, target, candidate_sha, candidate_tree_sha, work_record_ref,
+                                  reviewed_files, and reviewed_archives)
   --output-evidence=<evidence-path>
-                                  MANDATORY durable destination for the qualification evidence. It must be OUTSIDE
-                                  the candidate repository and must not already exist. PASS is reported only after
-                                  the complete evidence is persisted and read back; any persistence failure is FAIL.
+                                  MANDATORY durable destination outside the candidate repository (must not already exist).
+                                  In collect mode, retains mechanical-evidence JSON + git-candidate.tar + composer-candidate.tar
+                                  in its parent directory and reports INSPECTION_ONLY (never PASS).
 
 Options:
+  --mode=<collect|qualify>        Execution mode (default: qualify)
+  --reviewed-archives-dir=<dir>   Optional directory containing retained git-candidate.tar and composer-candidate.tar
   --repo-path=<path>              Repository root path (default: current directory)
   --delivery-policy=<mode>        Intended delivery policy (dist or source-only, default: dist)
   --source-only-decision-id=<id>  Decision ID when delivery policy is source-only (e.g. DEC-019)
   --source-only-decision-file=<f> Path to source-only Decision Record file
-  --source-only-commit=<sha>      Immutable 40-hex commit of the source-only Decision Record (verified from Git
-                                  objects; a string is never trusted)
+  --source-only-commit=<sha>      Immutable 40-hex commit of the source-only Decision Record
   --output-json=<path>            Optional verification report JSON (also outside the repository; never overwritten)
   --format=<summary|json>         Console output format (default: summary)
   --help                          Show this help message
@@ -70,21 +80,23 @@ $verifyOptions = [
     'target' => (string) $options['target'],
     'candidate_sha' => (string) $options['candidate-sha'],
     'repo_path' => isset($options['repo-path']) ? (string) $options['repo-path'] : (string) realpath(__DIR__ . '/../..'),
-    'semantic_review_file' => (string) $semanticReviewFile,
+    'semantic_review_file' => is_string($semanticReviewFile) ? $semanticReviewFile : null,
     'delivery_policy' => isset($options['delivery-policy']) ? (string) $options['delivery-policy'] : 'dist',
     'source_only_decision_id' => isset($options['source-only-decision-id']) ? (string) $options['source-only-decision-id'] : null,
     'source_only_decision_file' => isset($options['source-only-decision-file']) ? (string) $options['source-only-decision-file'] : null,
     'source_only_commit' => isset($options['source-only-commit']) ? (string) $options['source-only-commit'] : null,
-    'is_qualifying' => true,
+    'reviewed_archives_dir' => isset($options['reviewed-archives-dir']) ? (string) $options['reviewed-archives-dir'] : null,
+    'is_qualifying' => $mode === 'qualify',
 ];
 
 $repoRoot = (string) $verifyOptions['repo_path'];
+$writer = new EvidenceWriter();
 
 // The optional report destination is validated BEFORE verification so a bad path can never
 // leave valid evidence behind next to a failed command.
 if (isset($options['output-json'])) {
     $reportDestination = is_string($options['output-json'])
-        ? (new EvidenceWriter())->resolveDestination($options['output-json'], $repoRoot)
+        ? $writer->resolveDestination($options['output-json'], $repoRoot)
         : ['status' => 'FAIL', 'message' => '--output-json requires a path.'];
     if ($reportDestination['status'] === 'FAIL') {
         fwrite(STDERR, $reportDestination['message'] . "\n");
@@ -92,7 +104,23 @@ if (isset($options['output-json'])) {
     }
 }
 
-$result = $verifier->verifyQualifying($verifyOptions, $evidenceDestination);
+if ($mode === 'collect') {
+    $collectDest = $writer->resolveDestination($evidenceDestination, $repoRoot);
+    if ($collectDest['status'] === 'FAIL') {
+        fwrite(STDERR, $collectDest['message'] . "\n");
+        exit(2);
+    }
+    $verifyOptions['retain_artifacts_dir'] = dirname((string) $collectDest['path']);
+    $result = $verifier->verify($verifyOptions);
+    $write = $writer->write($evidenceDestination, $result, $repoRoot);
+    if ($write['status'] === 'FAIL') {
+        fwrite(STDERR, $write['message'] . "\n");
+        exit(1);
+    }
+    $result['evidence_path'] = $write['path'];
+} else {
+    $result = $verifier->verifyQualifying($verifyOptions, $evidenceDestination);
+}
 
 if (isset($options['output-json']) && is_string($options['output-json'])) {
     $reportWrite = (new EvidenceWriter())->write($options['output-json'], $result, $repoRoot);
@@ -106,6 +134,14 @@ $format = isset($options['format']) ? strtolower((string) $options['format']) : 
 
 if ($format === 'json') {
     fwrite(STDOUT, (string) json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
+    if ($mode === 'collect') {
+        $mechanicalFailures = array_filter(
+            $result['checks'],
+            static fn(array $c, string $k): bool => $k !== 'semantic_review' && $c['status'] === 'FAIL',
+            ARRAY_FILTER_USE_BOTH,
+        );
+        exit($mechanicalFailures === [] ? 0 : 1);
+    }
     exit($result['status'] === 'PASS' ? 0 : 1);
 }
 
@@ -125,6 +161,17 @@ foreach ($result['checks'] as $name => $check) {
 }
 if (isset($result['rp_obligations']) && is_array($result['rp_obligations'])) {
     fwrite(STDOUT, sprintf("  RP obligations mapped: %d\n", count($result['rp_obligations'])));
+}
+
+if ($result['status'] === 'INSPECTION_ONLY') {
+    fwrite(STDOUT, sprintf("  Mechanical evidence persisted: %s\n", $result['evidence_path'] ?? 'UNKNOWN'));
+    fwrite(STDOUT, "\nOVERALL RESULT: INSPECTION_ONLY (pre-acceptance collection only; not qualified)\n");
+    $mechanicalFailures = array_filter(
+        $result['checks'],
+        static fn(array $c, string $k): bool => $k !== 'semantic_review' && $c['status'] === 'FAIL',
+        ARRAY_FILTER_USE_BOTH,
+    );
+    exit($mechanicalFailures === [] ? 0 : 1);
 }
 
 if ($result['status'] === 'PASS') {

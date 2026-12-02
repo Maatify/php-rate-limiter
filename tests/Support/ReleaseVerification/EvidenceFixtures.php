@@ -22,26 +22,31 @@ final class EvidenceFixtures
         ksort($manifest);
 
         $rpObligations = [];
-        foreach (ReleaseContract::RP_OBLIGATION_COMPONENTS as $id => $components) {
+        foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $rpObligations[$id] = [
-                'scope' => 'CENTRAL',
-                'minimum_components' => $components,
+                'scope' => $spec['scope'],
+                'minimum_components' => $spec['minimum_components'],
                 'status' => 'PASS',
-                'mechanical_checks' => $components === 'B' ? [] : ['candidate_archive_export'],
-                'semantic_claims' => $components === 'A' ? [] : ['readme.release_artifact_identity'],
+                'mechanical_checks' => $spec['mechanical_checks'],
+                'semantic_claims' => $spec['semantic_claims'],
             ];
         }
 
-        $archiveProof = static fn(string $format, string $cmd) => [
+        $gitArchiveSha256 = hash('sha256', 'git-archive:' . $target . ':' . $sha);
+        $composerArchiveSha256 = hash('sha256', 'composer-archive:' . $target . ':' . $sha);
+        $treeSha = str_repeat('b', 40);
+
+        $archiveProof = static fn(string $format, string $cmd, string $archiveSha256) => [
             'command' => $cmd,
             'exit_code' => 0,
             'archive_format' => $format,
-            'archive_sha256' => hash('sha256', $format . ':' . $target . ':' . $sha),
+            'archive_sha256' => $archiveSha256,
             'archive_verified' => true,
             'archive_entry_count' => 12,
             'unsupported_entry_types' => [],
             'required_files_in_archive' => 11,
             'required_files_missing' => [],
+            'unexpected_entries' => [],
             'archive_content_matches_tree' => true,
             'forbidden_entries' => [],
             'release_facing_hashes' => $manifest,
@@ -53,25 +58,35 @@ final class EvidenceFixtures
             'package_name' => ReleaseContract::PACKAGE_NAME,
             'target_version' => $target,
             'candidate_sha' => $sha,
-            'candidate_tree_sha' => str_repeat('b', 40),
+            'candidate_tree_sha' => $treeSha,
             'qualification_started_at' => '2026-10-06T20:00:00Z',
             'qualified_at' => '2026-10-06T20:05:00Z',
             'delivery_policy' => 'dist',
             'approved_distribution_channel' => ReleaseContract::DEFAULT_DISTRIBUTION_CHANNEL,
             'semantic_review' => [
                 'schema_version' => '1.0.0',
+                'package_name' => ReleaseContract::PACKAGE_NAME,
                 'target' => $target,
                 'candidate_sha' => $sha,
+                'candidate_tree_sha' => $treeSha,
                 'reviewer' => 'Lead Reviewer',
                 'reviewed_at' => '2026-10-06T19:00:00Z',
+                'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
                 'disposition' => 'APPROVED',
+                'reviewed_files' => $manifest,
+                'reviewed_archives' => [
+                    'git_archive_sha256' => $gitArchiveSha256,
+                    'composer_archive_sha256' => $composerArchiveSha256,
+                    'git_archive_hashes' => $manifest,
+                    'composer_archive_hashes' => $manifest,
+                ],
                 'claims' => array_fill_keys(ReleaseContract::REQUIRED_SEMANTIC_CLAIMS, 'CONFIRMED'),
                 'notes' => null,
             ],
             'content_manifest' => $manifest,
             'distribution_evidence' => [
-                'git_archive' => $archiveProof('git-archive', 'git archive --format=tar ' . $sha),
-                'composer_archive' => $archiveProof('composer-archive', 'composer archive --format=tar --no-interaction'),
+                'git_archive' => $archiveProof('git-archive', 'git archive --format=tar ' . $sha, $gitArchiveSha256),
+                'composer_archive' => $archiveProof('composer-archive', 'composer archive --format=tar --no-interaction', $composerArchiveSha256),
                 'gitattributes_export_ignore' => ['status' => 'NOT_APPLICABLE'],
                 'composer_archive_exclude' => ['status' => 'NOT_APPLICABLE', 'patterns' => []],
             ],
@@ -137,6 +152,14 @@ final class EvidenceFixtures
         $dist['git_archive'] = $git;
         $dist['composer_archive'] = $composer;
         $evidence['distribution_evidence'] = $dist;
+
+        $review = is_array($evidence['semantic_review'] ?? null) ? $evidence['semantic_review'] : [];
+        $review['reviewed_files'] = $manifest;
+        $reviewedArchives = is_array($review['reviewed_archives'] ?? null) ? $review['reviewed_archives'] : [];
+        $reviewedArchives['git_archive_hashes'] = $manifest;
+        $reviewedArchives['composer_archive_hashes'] = $composerHashesOverride ?? $manifest;
+        $review['reviewed_archives'] = $reviewedArchives;
+        $evidence['semantic_review'] = $review;
 
         return $evidence;
     }

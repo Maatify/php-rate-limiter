@@ -98,7 +98,8 @@ final class QualificationEvidenceSchema
         if (! ReleaseContract::isSha($candidate)) {
             $errors[] = 'invalid candidate_sha';
         }
-        if (! ReleaseContract::isSha($str('candidate_tree_sha'))) {
+        $treeSha = $str('candidate_tree_sha');
+        if (! ReleaseContract::isSha($treeSha)) {
             $errors[] = 'invalid candidate_tree_sha';
         }
 
@@ -122,10 +123,14 @@ final class QualificationEvidenceSchema
             $errors[] = 'approved_distribution_channel is not the package-approved channel for the dist delivery policy';
         }
 
-        array_push($errors, ...self::validateSemanticReview($evidence['semantic_review'], $target, $candidate, $startedAt));
+        $contentManifest = is_array($evidence['content_manifest']) ? $evidence['content_manifest'] : [];
+        $distEvidence = is_array($evidence['distribution_evidence']) ? $evidence['distribution_evidence'] : [];
+        $review = is_array($evidence['semantic_review']) ? $evidence['semantic_review'] : [];
+
         array_push($errors, ...self::validateContentManifest($evidence['content_manifest']));
-        array_push($errors, ...self::validateDistributionEvidence($evidence['distribution_evidence']));
-        array_push($errors, ...self::validateRpObligations($evidence['rp_obligations']));
+        array_push($errors, ...self::validateDistributionEvidence($evidence['distribution_evidence'], $contentManifest));
+        array_push($errors, ...self::validateSemanticReview($evidence['semantic_review'], $target, $candidate, $treeSha, $startedAt, $contentManifest, $distEvidence));
+        array_push($errors, ...self::validateRpObligations($evidence['rp_obligations'], $review));
 
         $decision = $evidence['source_only_decision'];
         if ($policy === 'dist') {
@@ -145,10 +150,19 @@ final class QualificationEvidenceSchema
     }
 
     /**
+     * @param array<mixed> $contentManifest
+     * @param array<mixed> $distEvidence
      * @return list<string>
      */
-    private static function validateSemanticReview(mixed $review, string $target, string $candidate, ?int $startedAt): array
-    {
+    private static function validateSemanticReview(
+        mixed $review,
+        string $target,
+        string $candidate,
+        string $treeSha,
+        ?int $startedAt,
+        array $contentManifest,
+        array $distEvidence,
+    ): array {
         if (! is_array($review) || $review === []) {
             return ['semantic_review is absent or empty'];
         }
@@ -158,20 +172,54 @@ final class QualificationEvidenceSchema
         if ($get('schema_version') !== ReleaseContract::SEMANTIC_REVIEW_SCHEMA_VERSION) {
             $errors[] = 'semantic_review has the wrong schema_version';
         }
+        if ($get('package_name') !== ReleaseContract::PACKAGE_NAME) {
+            $errors[] = 'semantic_review package_name does not match package_name';
+        }
         if ($get('target') !== $target) {
             $errors[] = 'semantic_review target does not match target_version';
         }
         if (strtolower($get('candidate_sha')) !== strtolower($candidate)) {
             $errors[] = 'semantic_review candidate_sha does not match candidate_sha';
         }
+        if (strtolower($get('candidate_tree_sha')) !== strtolower($treeSha)) {
+            $errors[] = 'semantic_review candidate_tree_sha does not match candidate_tree_sha';
+        }
         if ($get('disposition') !== 'APPROVED') {
             $errors[] = 'semantic_review disposition is not APPROVED';
+        }
+        if (trim($get('work_record_ref')) === '') {
+            $errors[] = 'semantic_review lacks work_record_ref binding to an ordinary work record';
         }
         $reviewedAt = ReleaseContract::parseTimestamp($get('reviewed_at'));
         if ($get('reviewer') === '' || $reviewedAt === null) {
             $errors[] = 'semantic_review lacks reviewer identity or a valid reviewed_at timestamp';
         } elseif ($startedAt === null || $reviewedAt > $startedAt) {
             $errors[] = 'semantic_review reviewed_at is later than qualification_started_at (the review must exist before RAV consumes it)';
+        }
+        $reviewedFiles = $review['reviewed_files'] ?? null;
+        if (! is_array($reviewedFiles) || $reviewedFiles === [] || $reviewedFiles !== $contentManifest) {
+            $errors[] = 'semantic_review reviewed_files does not match content_manifest';
+        }
+        $reviewedArchives = $review['reviewed_archives'] ?? null;
+        if (! is_array($reviewedArchives)) {
+            $errors[] = 'semantic_review reviewed_archives is missing';
+        } else {
+            $gitArch = is_array($distEvidence['git_archive'] ?? null) ? $distEvidence['git_archive'] : [];
+            $compArch = is_array($distEvidence['composer_archive'] ?? null) ? $distEvidence['composer_archive'] : [];
+            $gitSha = is_string($reviewedArchives['git_archive_sha256'] ?? null) ? $reviewedArchives['git_archive_sha256'] : '';
+            $compSha = is_string($reviewedArchives['composer_archive_sha256'] ?? null) ? $reviewedArchives['composer_archive_sha256'] : '';
+            if (! ReleaseContract::isSha256($gitSha) || $gitSha !== ($gitArch['archive_sha256'] ?? '')) {
+                $errors[] = 'semantic_review reviewed_archives.git_archive_sha256 does not match distribution_evidence.git_archive.archive_sha256';
+            }
+            if (! ReleaseContract::isSha256($compSha)) {
+                $errors[] = 'semantic_review reviewed_archives.composer_archive_sha256 is invalid';
+            }
+            if (($reviewedArchives['git_archive_hashes'] ?? null) !== ($gitArch['release_facing_hashes'] ?? null)) {
+                $errors[] = 'semantic_review reviewed_archives.git_archive_hashes does not match distribution_evidence.git_archive.release_facing_hashes';
+            }
+            if (($reviewedArchives['composer_archive_hashes'] ?? null) !== ($compArch['release_facing_hashes'] ?? null)) {
+                $errors[] = 'semantic_review reviewed_archives.composer_archive_hashes does not match distribution_evidence.composer_archive.release_facing_hashes';
+            }
         }
         $claims = $review['claims'] ?? null;
         if (! is_array($claims)) {
@@ -218,9 +266,10 @@ final class QualificationEvidenceSchema
     }
 
     /**
+     * @param array<mixed> $contentManifest
      * @return list<string>
      */
-    private static function validateDistributionEvidence(mixed $dist): array
+    private static function validateDistributionEvidence(mixed $dist, array $contentManifest): array
     {
         if (! is_array($dist) || $dist === []) {
             return ['distribution_evidence is absent or empty'];
@@ -259,6 +308,9 @@ final class QualificationEvidenceSchema
             if (($archive['required_files_missing'] ?? null) !== []) {
                 $errors[] = sprintf('distribution_evidence.%s reports required files missing from the archive', $key);
             }
+            if (($archive['unexpected_entries'] ?? null) !== []) {
+                $errors[] = sprintf('distribution_evidence.%s reports unexpected archive entries', $key);
+            }
             if (($archive['archive_content_matches_tree'] ?? null) !== true) {
                 $errors[] = sprintf('distribution_evidence.%s does not prove archive content equals the candidate tree', $key);
             }
@@ -271,6 +323,9 @@ final class QualificationEvidenceSchema
             } else {
                 foreach (self::validateContentManifest($hashes) as $hashError) {
                     $errors[] = sprintf('distribution_evidence.%s.%s', $key, $hashError);
+                }
+                if ($contentManifest !== [] && $hashes !== $contentManifest) {
+                    $errors[] = sprintf('distribution_evidence.%s.release_facing_hashes contradicts content_manifest', $key);
                 }
             }
         }
@@ -285,28 +340,41 @@ final class QualificationEvidenceSchema
     }
 
     /**
+     * @param array<mixed> $review
      * @return list<string>
      */
-    private static function validateRpObligations(mixed $obligations): array
+    private static function validateRpObligations(mixed $obligations, array $review): array
     {
         if (! is_array($obligations) || $obligations === []) {
             return ['rp_obligations is absent or empty'];
         }
+        $claims = is_array($review['claims'] ?? null) ? $review['claims'] : [];
         $errors = [];
-        foreach (ReleaseContract::RP_OBLIGATION_COMPONENTS as $id => $expectedComponents) {
+        foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $entry = $obligations[$id] ?? null;
             if (! is_array($entry)) {
                 $errors[] = sprintf('rp_obligations missing "%s"', $id);
                 continue;
             }
-            if (($entry['scope'] ?? null) !== 'CENTRAL') {
-                $errors[] = sprintf('rp_obligations.%s scope must be CENTRAL', $id);
+            if (($entry['scope'] ?? null) !== $spec['scope']) {
+                $errors[] = sprintf('rp_obligations.%s scope must be %s', $id, $spec['scope']);
             }
-            if (($entry['minimum_components'] ?? null) !== $expectedComponents) {
-                $errors[] = sprintf('rp_obligations.%s minimum_components must be "%s"', $id, $expectedComponents);
+            if (($entry['minimum_components'] ?? null) !== $spec['minimum_components']) {
+                $errors[] = sprintf('rp_obligations.%s minimum_components must be "%s"', $id, $spec['minimum_components']);
+            }
+            if (($entry['mechanical_checks'] ?? null) !== $spec['mechanical_checks']) {
+                $errors[] = sprintf('rp_obligations.%s mechanical_checks do not match authoritative mapping', $id);
+            }
+            if (($entry['semantic_claims'] ?? null) !== $spec['semantic_claims']) {
+                $errors[] = sprintf('rp_obligations.%s semantic_claims do not match authoritative mapping', $id);
             }
             if (($entry['status'] ?? null) !== 'PASS') {
                 $errors[] = sprintf('rp_obligations.%s status is not PASS', $id);
+            }
+            foreach ($spec['semantic_claims'] as $claimKey) {
+                if (($claims[$claimKey] ?? null) !== 'CONFIRMED') {
+                    $errors[] = sprintf('rp_obligations.%s references unconfirmed semantic claim "%s"', $id, $claimKey);
+                }
             }
         }
 
