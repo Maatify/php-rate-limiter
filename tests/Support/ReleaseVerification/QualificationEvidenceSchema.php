@@ -192,8 +192,12 @@ final class QualificationEvidenceSchema
         if (trim($get('work_record_ref')) === '') {
             $errors[] = 'semantic_review lacks work_record_ref binding to an ordinary work record';
         }
-        if (! ReleaseContract::isSha256($get('collection_sha256'))) {
+        $reviewCollectionSha = $get('collection_sha256');
+        $distCollectionSha = is_string($distEvidence['collection_sha256'] ?? null) ? $distEvidence['collection_sha256'] : '';
+        if (! ReleaseContract::isSha256($reviewCollectionSha)) {
             $errors[] = 'semantic_review collection_sha256 is missing or invalid';
+        } elseif (ReleaseContract::isSha256($distCollectionSha) && strtolower($reviewCollectionSha) !== strtolower($distCollectionSha)) {
+            $errors[] = 'semantic_review collection_sha256 does not match distribution_evidence.collection_sha256';
         }
         $reviewedAt = ReleaseContract::parseTimestamp($get('reviewed_at'));
         if ($get('reviewer') === '' || $reviewedAt === null) {
@@ -333,6 +337,10 @@ final class QualificationEvidenceSchema
                     $errors[] = sprintf('distribution_evidence.%s.release_facing_hashes contradicts content_manifest', $key);
                 }
             }
+        }
+        $distCollectionSha = is_string($dist['collection_sha256'] ?? null) ? $dist['collection_sha256'] : '';
+        if (! ReleaseContract::isSha256($distCollectionSha)) {
+            $errors[] = 'distribution_evidence.collection_sha256 is missing or invalid';
         }
         foreach (['composer_archive_exclude', 'gitattributes_export_ignore'] as $key) {
             $status = is_array($dist[$key] ?? null) ? ($dist[$key]['status'] ?? null) : null;

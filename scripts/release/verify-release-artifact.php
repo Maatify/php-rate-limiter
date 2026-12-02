@@ -120,8 +120,11 @@ if ($mode === 'collect') {
     $result = $verifier->verify($verifyOptions);
     $write = $writer->write($evidenceDestination, $result, $repoRoot);
     if ($write['status'] === 'FAIL') {
-        @unlink($bundleDir . '/git-candidate.tar');
-        @unlink($bundleDir . '/composer-candidate.tar');
+        $retainedCreated = $result['checks']['candidate_archive_export']['details']['retained_created'] ?? false;
+        if ($retainedCreated === true) {
+            @unlink($bundleDir . '/git-candidate.tar');
+            @unlink($bundleDir . '/composer-candidate.tar');
+        }
         fwrite(STDERR, $write['message'] . "\n");
         exit(1);
     }

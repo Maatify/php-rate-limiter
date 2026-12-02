@@ -725,9 +725,6 @@ final class ReleaseArtifactVerifier
                 $colChecks = is_array($collection) && is_array($collection['checks'] ?? null) ? $collection['checks'] : [];
                 $colMechanicalValid = true;
                 foreach (ReleaseContract::MANDATORY_MECHANICAL_CHECKS as $mKey) {
-                    if ($mKey === 'delivery_policy') {
-                        continue;
-                    }
                     $cNode = $colChecks[$mKey] ?? null;
                     if (! is_array($cNode) || ($cNode['status'] ?? null) !== 'PASS') {
                         $colMechanicalValid = false;
@@ -826,6 +823,7 @@ final class ReleaseArtifactVerifier
             $gitInspect = $this->inspectTarArchive($gitTar, $work . '/extract-git', $treeDir, $requiredFiles, 'git archive', 'git-archive', $gitCommand, $gitCode);
             $composerInspect = $this->inspectTarArchive($composerTar, $work . '/extract-composer', $treeDir, $requiredFiles, 'composer archive', 'composer-archive', $composerCommand, $composerCode);
 
+            $retainedCreated = false;
             if ($retainArtifactsDir !== null) {
                 $destDir = rtrim($retainArtifactsDir, '/');
                 if (! is_dir($destDir) && ! mkdir($destDir, 0777, true) && ! is_dir($destDir)) {
@@ -834,21 +832,43 @@ final class ReleaseArtifactVerifier
                 $destGit = $destDir . '/git-candidate.tar';
                 $destComp = $destDir . '/composer-candidate.tar';
                 $destMech = $destDir . '/mechanical.json';
-                if (file_exists($destGit) || is_link($destGit) || file_exists($destComp) || is_link($destComp) || file_exists($destMech) || is_link($destMech)) {
+                if (file_exists($destMech) || is_link($destMech)) {
                     return ['status' => 'FAIL', 'message' => sprintf('Refusing to overwrite existing retained archive(s) or symlink in "%s".', $destDir)];
                 }
-                if (! copy($gitTar, $destGit) || ! copy($composerTar, $destComp)) {
-                    @unlink($destGit);
-                    @unlink($destComp);
+                $createdRetained = [];
+                $writeExclusive = static function (string $src, string $dest) use (&$createdRetained): bool {
+                    $dstFh = @fopen($dest, 'xb');
+                    if ($dstFh === false) {
+                        return false;
+                    }
+                    $createdRetained[] = $dest;
+                    $srcFh = @fopen($src, 'rb');
+                    if ($srcFh === false) {
+                        fclose($dstFh);
 
-                    return ['status' => 'FAIL', 'message' => sprintf('Failed to copy retained archives into "%s".', $destDir)];
+                        return false;
+                    }
+                    $copied = stream_copy_to_stream($srcFh, $dstFh);
+                    fclose($srcFh);
+                    fclose($dstFh);
+
+                    return $copied !== false;
+                };
+                if (! $writeExclusive($gitTar, $destGit) || ! $writeExclusive($composerTar, $destComp)) {
+                    foreach ($createdRetained as $ownedPath) {
+                        @unlink($ownedPath);
+                    }
+
+                    return ['status' => 'FAIL', 'message' => sprintf('Refusing to overwrite existing retained archive(s) or failed exclusive write in "%s".', $destDir)];
                 }
                 if (hash_file('sha256', $destGit) !== hash_file('sha256', $gitTar) || hash_file('sha256', $destComp) !== hash_file('sha256', $composerTar)) {
-                    @unlink($destGit);
-                    @unlink($destComp);
+                    foreach ($createdRetained as $ownedPath) {
+                        @unlink($ownedPath);
+                    }
 
                     return ['status' => 'FAIL', 'message' => sprintf('Retained archive readback SHA-256 mismatch in "%s".', $destDir)];
                 }
+                $retainedCreated = true;
             }
 
             $attributes = is_file($treeDir . '/.gitattributes') ? (string) file_get_contents($treeDir . '/.gitattributes') : '';
@@ -879,6 +899,7 @@ final class ReleaseArtifactVerifier
                     'git_archive' => $gitInspect['details'],
                     'composer_archive' => $composerInspect['details'],
                     'collection_sha256' => $collectionSha256,
+                    'retained_created' => $retainedCreated,
                     'gitattributes_export_ignore' => ['status' => $hasExportIgnore ? 'APPLIED_NO_REQUIRED_IMPACT' : 'NOT_APPLICABLE'],
                     'composer_archive_exclude' => [
                         'status' => $archiveExclude === [] ? 'NOT_APPLICABLE' : 'APPLIED_NO_REQUIRED_IMPACT',
@@ -972,6 +993,8 @@ final class ReleaseArtifactVerifier
 
             if (! $isDir) {
                 $archiveFiles[$trimmedTrailingSlash] = true;
+            } else {
+                $archiveDirs[$trimmedTrailingSlash] = true;
             }
         }
 
@@ -1062,6 +1085,19 @@ final class ReleaseArtifactVerifier
         foreach ($materialized['links'] as $linkRel) {
             $unsupportedTypes[] = $linkRel . ' (symlink)';
         }
+        foreach ($materialized['special'] as $specRel) {
+            $unsupportedTypes[] = $specRel . ' (special)';
+        }
+        foreach ($materialized['dirs'] as $dirRel) {
+            if (! is_dir($treeDir . '/' . $dirRel)) {
+                $unexpected[] = $dirRel . '/ (unexpected directory)';
+            }
+        }
+        foreach (array_keys($archiveDirs ?? []) as $parsedDir) {
+            if (! in_array($parsedDir, $materialized['dirs'], true)) {
+                $missing[] = $parsedDir . '/ (parsed directory not materialized)';
+            }
+        }
         foreach ($materialized['files'] as $extractedRel) {
             $extractedFile = $extractDir . '/' . $extractedRel;
             $treeFile = $treeDir . '/' . $extractedRel;
@@ -1115,14 +1151,16 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Walks all materialized entries under $root without skipping `.git` or symlinks.
+     * Walks all materialized entries under $root without skipping `.git`, symlinks, directories, or special entries.
      *
-     * @return array{files: list<string>, links: list<string>}
+     * @return array{files: list<string>, links: list<string>, dirs: list<string>, special: list<string>}
      */
     private function listAllMaterializedEntries(string $root): array
     {
         $files = [];
         $links = [];
+        $dirs = [];
+        $special = [];
         $it = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
             \RecursiveIteratorIterator::SELF_FIRST,
@@ -1133,14 +1171,20 @@ final class ReleaseArtifactVerifier
             $rel = str_replace('\\', '/', substr($info->getPathname(), $prefixLen));
             if ($info->isLink()) {
                 $links[] = $rel;
+            } elseif ($info->isDir()) {
+                $dirs[] = $rel;
             } elseif ($info->isFile()) {
                 $files[] = $rel;
+            } else {
+                $special[] = $rel;
             }
         }
         sort($files);
         sort($links);
+        sort($dirs);
+        sort($special);
 
-        return ['files' => $files, 'links' => $links];
+        return ['files' => $files, 'links' => $links, 'dirs' => $dirs, 'special' => $special];
     }
 
     /**
@@ -1149,8 +1193,8 @@ final class ReleaseArtifactVerifier
      * - Verifies 512-byte header checksums and strict octal sizes.
      * - Parses PAX records strictly (rejects malformed lengths/delimiters).
      * - Permits global PAX (`g`) only with `comment` (git-archive commit metadata); rejects any path/type/size override in `g`.
-     * - Permits local PAX (`x`) only with known safe keys (`path`, `comment`, `mtime`, `size`, `uid`, `gid`, `uname`, `gname`).
-     * - Verifies EOF zero-block trailer contains no hidden trailing non-zero data.
+     * - Permits local PAX (`x`) only with known safe keys (`path`, `comment`, `mtime`, `uid`, `gid`, `uname`, `gname`); rejects framing overrides such as `size`.
+     * - Verifies complete two-block (1024-byte) EOF zero-block trailer with no hidden trailing non-zero data.
      *
      * @return array{error: ?string, entries: list<array{path: string, typeflag: string}>}
      */
@@ -1175,7 +1219,12 @@ final class ReleaseArtifactVerifier
                 if (strlen($header) !== 512) {
                     return ['error' => 'truncated tar header block', 'entries' => []];
                 }
-                if ($header === str_repeat("\0", 512)) {
+                $zeroBlock = str_repeat("\0", 512);
+                if ($header === $zeroBlock) {
+                    $secondZero = fread($fh, 512);
+                    if ($secondZero === false || strlen($secondZero) !== 512 || $secondZero !== $zeroBlock) {
+                        return ['error' => 'incomplete tar EOF trailer (expected two 512-byte zero blocks)', 'entries' => []];
+                    }
                     $sawZeroTrailer = true;
                     while (! feof($fh)) {
                         $rest = fread($fh, 8192);
@@ -1241,7 +1290,7 @@ final class ReleaseArtifactVerifier
                     if ($pax['error'] !== null) {
                         return ['error' => 'malformed local PAX header: ' . $pax['error'], 'entries' => []];
                     }
-                    $allowedLocalKeys = ['path', 'comment', 'mtime', 'size', 'uid', 'gid', 'uname', 'gname'];
+                    $allowedLocalKeys = ['path', 'comment', 'mtime', 'uid', 'gid', 'uname', 'gname'];
                     foreach ($pax['records'] as $k => $v) {
                         if (! in_array($k, $allowedLocalKeys, true)) {
                             return ['error' => sprintf('unsupported local PAX key "%s"', $k), 'entries' => []];

@@ -96,8 +96,15 @@ final class ReleaseRepositoryFixture
      * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean)
      * and retains the collected mechanical.json + dual tar archives for exact binding.
      */
-    public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z', string $deliveryPolicy = 'dist'): string
-    {
+    public function semanticReviewFile(
+        string $target,
+        string $sha,
+        string $reviewedAt = '2026-01-01T00:00:00Z',
+        string $deliveryPolicy = 'dist',
+        ?string $sourceOnlyDecisionId = null,
+        ?string $sourceOnlyDecisionFile = null,
+        ?string $sourceOnlyCommit = null,
+    ): string {
         $retainDir = $this->retainedArchivesDir();
         ReleaseContract::removeTree($retainDir);
         mkdir($retainDir, 0777, true);
@@ -107,6 +114,9 @@ final class ReleaseRepositoryFixture
             'candidate_sha' => $sha,
             'repo_path' => $this->path,
             'delivery_policy' => $deliveryPolicy,
+            'source_only_decision_id' => $sourceOnlyDecisionId,
+            'source_only_decision_file' => $sourceOnlyDecisionFile,
+            'source_only_commit' => $sourceOnlyCommit,
             'is_qualifying' => false,
             'retain_artifacts_dir' => $retainDir,
         ]);

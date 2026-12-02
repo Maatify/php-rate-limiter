@@ -648,4 +648,194 @@ final class Dec065RavPavRegressionTest extends TestCase
 
         return $bin;
     }
+
+    public function testSchemaRejectsMissingOrMismatchedDistributionCollectionShaBeforePav(): void
+    {
+        $sha = str_repeat('a', 40);
+        $fixture = $this->buildInstalledFixture('1.2.3', $sha);
+        $actualManifest = ReleaseContract::buildManifest($fixture . '/vendor/maatify/php-rate-limiter');
+
+        $missing = EvidenceFixtures::withManifest(EvidenceFixtures::validDist('1.2.3', $sha), $actualManifest);
+        self::assertIsArray($missing['distribution_evidence']);
+        unset($missing['distribution_evidence']['collection_sha256']);
+        $errorsMissing = QualificationEvidenceSchema::validate($missing);
+        self::assertNotSame([], $errorsMissing);
+        self::assertStringContainsString('collection_sha256', implode(' | ', $errorsMissing));
+
+        $mismatched = EvidenceFixtures::withManifest(EvidenceFixtures::validDist('1.2.3', $sha), $actualManifest);
+        self::assertIsArray($mismatched['distribution_evidence']);
+        $mismatched['distribution_evidence']['collection_sha256'] = str_repeat('e', 64);
+        $errorsMismatch = QualificationEvidenceSchema::validate($mismatched);
+        self::assertNotSame([], $errorsMismatch);
+        self::assertStringContainsString('collection_sha256', implode(' | ', $errorsMismatch));
+
+        $marker = $this->tempDir . '/r4-collection-sha.marker';
+        $pav = (new PublishedArtifactVerifier($this->buildFakeComposer($fixture, 'ok', $marker)))->verify([
+            'qualification_evidence' => $mismatched,
+        ]);
+        self::assertSame('FAIL', $pav['status']);
+        self::assertSame('undetermined', $pav['fault_classification']);
+        self::assertSame('NO_AUTO_VERDICT', $pav['publication_state_disposition']);
+        self::assertFileDoesNotExist($marker, 'Composer must not run when collection_sha256 bindings conflict');
+    }
+
+    public function testQualificationRejectsCollectedDeliveryPolicyFailure(): void
+    {
+        $repo = new ReleaseRepositoryFixture();
+        try {
+            $repo->populateRelease('1.2.3');
+            $sha = $repo->commit('release');
+            $collectDir = $this->tempDir . '/r4-collect-dp';
+            mkdir($collectDir, 0777, true);
+            $mechanicalJson = $collectDir . '/mechanical.json';
+            $cli = dirname(__DIR__, 3) . '/scripts/release/verify-release-artifact.php';
+
+            $collectProc = ProcessRunner::run([
+                PHP_BINARY,
+                $cli,
+                '--mode=collect',
+                '--target=1.2.3',
+                '--candidate-sha=' . $sha,
+                '--repo-path=' . $repo->path,
+                '--output-evidence=' . $mechanicalJson,
+                '--format=json',
+            ]);
+            self::assertSame(0, $collectProc['code'], $collectProc['output']);
+
+            $mech = json_decode((string) file_get_contents($mechanicalJson), true);
+            self::assertIsArray($mech);
+            $mechChecks = is_array($mech['checks'] ?? null) ? $mech['checks'] : [];
+            $mechChecks['delivery_policy'] = ['status' => 'FAIL', 'message' => 'Recorded delivery policy failure'];
+            $mech['checks'] = $mechChecks;
+            file_put_contents($mechanicalJson, (string) json_encode($mech, JSON_THROW_ON_ERROR));
+
+            $dist = is_array($mech['distribution_evidence'] ?? null) ? $mech['distribution_evidence'] : [];
+            $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
+            $compArch = is_array($dist['composer_archive'] ?? null) ? $dist['composer_archive'] : [];
+            $reviewPath = $this->tempDir . '/r4-dp-review.json';
+            file_put_contents($reviewPath, (string) json_encode([
+                'schema_version' => '1.0.0',
+                'package_name' => ReleaseContract::PACKAGE_NAME,
+                'target' => '1.2.3',
+                'candidate_sha' => $sha,
+                'candidate_tree_sha' => $mech['candidate_tree_sha'] ?? '',
+                'reviewer' => 'Lead Reviewer',
+                'reviewed_at' => '2026-01-01T00:00:00Z',
+                'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-test',
+                'collection_sha256' => (string) hash_file('sha256', $mechanicalJson),
+                'disposition' => 'APPROVED',
+                'reviewed_files' => $mech['content_manifest'] ?? [],
+                'reviewed_archives' => [
+                    'git_archive_sha256' => $gitArch['archive_sha256'] ?? '',
+                    'composer_archive_sha256' => $compArch['archive_sha256'] ?? '',
+                    'git_archive_hashes' => $gitArch['release_facing_hashes'] ?? [],
+                    'composer_archive_hashes' => $compArch['release_facing_hashes'] ?? [],
+                ],
+                'claims' => array_fill_keys(ReleaseContract::REQUIRED_SEMANTIC_CLAIMS, 'CONFIRMED'),
+            ], JSON_THROW_ON_ERROR));
+
+            $res = (new ReleaseArtifactVerifier())->verify([
+                'target' => '1.2.3',
+                'candidate_sha' => $sha,
+                'repo_path' => $repo->path,
+                'semantic_review_file' => $reviewPath,
+                'reviewed_archives_dir' => $collectDir,
+            ]);
+            self::assertSame('FAIL', $res['status']);
+            self::assertSame('FAIL', $res['checks']['candidate_archive_export']['status']);
+        } finally {
+            $repo->cleanup();
+        }
+    }
+
+    public function testCollectModePersistenceFailurePreservesPreExistingOutputs(): void
+    {
+        $repo = new ReleaseRepositoryFixture();
+        try {
+            $repo->populateRelease('1.2.3');
+            $sha = $repo->commit('release');
+            $collectDir = $this->tempDir . '/r4-preserve';
+            mkdir($collectDir, 0777, true);
+            $preExistingTar = $collectDir . '/git-candidate.tar';
+            file_put_contents($preExistingTar, 'PREEXISTING_REVIEWED_ARCHIVE');
+            // Force EvidenceWriter::write() to fail by making mechanical.json read-only
+            $mechPath = $collectDir . '/mechanical.json';
+            file_put_contents($mechPath, 'existing');
+            chmod($mechPath, 0444);
+
+            $cli = dirname(__DIR__, 3) . '/scripts/release/verify-release-artifact.php';
+            $proc = ProcessRunner::run([
+                PHP_BINARY,
+                $cli,
+                '--mode=collect',
+                '--target=1.2.3',
+                '--candidate-sha=' . $sha,
+                '--repo-path=' . $repo->path,
+                '--output-evidence=' . $mechPath,
+                '--format=json',
+            ]);
+            chmod($mechPath, 0644);
+            self::assertNotSame(0, $proc['code']);
+            self::assertFileExists($preExistingTar);
+            self::assertSame('PREEXISTING_REVIEWED_ARCHIVE', file_get_contents($preExistingTar));
+        } finally {
+            $repo->cleanup();
+        }
+    }
+
+    public function testTarParserRejectsLocalPaxSizeOverrideAndLoneZeroBlockTrailer(): void
+    {
+        $treeDir = $this->tempDir . '/r4-tar-tree';
+        mkdir($treeDir, 0777, true);
+        file_put_contents($treeDir . '/note.txt', 'abcd');
+        $verifier = new ReleaseArtifactVerifier();
+
+        // 1. Local PAX ("x") with size=0 override while base USTAR header has size=4
+        $paxSizeTar = $this->tempDir . '/local-pax-size.tar';
+        $paxRecord = "10 size=0\n";
+        $paxSizeBytes = $this->buildRawTarBlock('PaxHeader/note.txt', 'x', $paxRecord)
+            . $this->buildRawTarBlock('note.txt', '0', 'abcd')
+            . str_repeat("\0", 1024);
+        file_put_contents($paxSizeTar, $paxSizeBytes);
+
+        $ex1 = $this->tempDir . '/r4-ex1';
+        mkdir($ex1, 0777, true);
+        $resPaxSize = $verifier->inspectTarArchive($paxSizeTar, $ex1, $treeDir, ['note.txt'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resPaxSize['problems']);
+        self::assertStringContainsString('size', implode(' ', $resPaxSize['problems']));
+        self::assertFileDoesNotExist($ex1 . '/note.txt');
+
+        // 2. Lone 512-byte zero block trailer instead of required two-block (1024-byte) end marker
+        $loneZeroTar = $this->tempDir . '/lone-zero.tar';
+        $loneZeroBytes = $this->buildRawTarBlock('note.txt', '0', 'abcd')
+            . str_repeat("\0", 512);
+        file_put_contents($loneZeroTar, $loneZeroBytes);
+
+        $ex2 = $this->tempDir . '/r4-ex2';
+        mkdir($ex2, 0777, true);
+        $resLoneZero = $verifier->inspectTarArchive($loneZeroTar, $ex2, $treeDir, ['note.txt'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resLoneZero['problems']);
+        self::assertStringContainsString('trailer', implode(' ', $resLoneZero['problems']));
+        self::assertFileDoesNotExist($ex2 . '/note.txt');
+    }
+
+    public function testTarReconciliationDetectsDirectoryMismatch(): void
+    {
+        $treeDir = $this->tempDir . '/r4-dir-tree';
+        mkdir($treeDir, 0777, true);
+        file_put_contents($treeDir . '/note.txt', 'abcd');
+        $verifier = new ReleaseArtifactVerifier();
+
+        $extraDirTar = $this->tempDir . '/extra-dir.tar';
+        $tarBytes = $this->buildRawTarBlock('note.txt', '0', 'abcd')
+            . $this->buildRawTarBlock('ghost-dir/', '5', '')
+            . str_repeat("\0", 1024);
+        file_put_contents($extraDirTar, $tarBytes);
+
+        $ex = $this->tempDir . '/r4-ex-dir';
+        mkdir($ex, 0777, true);
+        $resDir = $verifier->inspectTarArchive($extraDirTar, $ex, $treeDir, ['note.txt'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resDir['problems']);
+        self::assertStringContainsString('ghost-dir', implode(' ', $resDir['problems']));
+    }
 }

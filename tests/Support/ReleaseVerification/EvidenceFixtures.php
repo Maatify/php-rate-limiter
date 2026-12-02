@@ -59,6 +59,8 @@ final class EvidenceFixtures
             'release_facing_hashes' => $manifest,
         ];
 
+        $collectionSha256 = hash('sha256', 'collection:' . $target . ':' . $sha);
+
         return [
             'schema_version' => ReleaseContract::EVIDENCE_SCHEMA_VERSION,
             'status' => 'PASS',
@@ -79,7 +81,7 @@ final class EvidenceFixtures
                 'reviewer' => 'Lead Reviewer',
                 'reviewed_at' => '2026-10-06T19:00:00Z',
                 'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
-                'collection_sha256' => hash('sha256', 'collection:' . $target . ':' . $sha),
+                'collection_sha256' => $collectionSha256,
                 'disposition' => 'APPROVED',
                 'reviewed_files' => $manifest,
                 'reviewed_archives' => [
@@ -95,6 +97,7 @@ final class EvidenceFixtures
             'distribution_evidence' => [
                 'git_archive' => $archiveProof('git-archive', 'git archive --format=tar ' . $sha, $gitArchiveSha256),
                 'composer_archive' => $archiveProof('composer-archive', 'composer archive --format=tar --no-interaction', $composerArchiveSha256),
+                'collection_sha256' => $collectionSha256,
                 'gitattributes_export_ignore' => ['status' => 'NOT_APPLICABLE'],
                 'composer_archive_exclude' => ['status' => 'NOT_APPLICABLE', 'patterns' => []],
             ],
