@@ -774,7 +774,9 @@ final class ReleaseArtifactVerifier
             ];
         }
 
-        $changelogContent = (string) file_get_contents($changelogPath);
+        $rawChangelogContent = (string) file_get_contents($changelogPath);
+        // Strip fenced code blocks so documentation examples resembling headings do not trigger false allocation failures.
+        $changelogContent = (string) preg_replace('/^```.*?^```\s*$/ms', '', $rawChangelogContent);
         $hasUnreleased = str_contains($changelogContent, '## [Unreleased]');
 
         // Undated exact-target heading requirement: must be "## [<target>]" alone on heading line

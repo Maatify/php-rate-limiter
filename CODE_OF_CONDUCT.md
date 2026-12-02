@@ -1,7 +1,7 @@
 # Code of Conduct — maatify/php-rate-limiter
 
 [![Maatify Rate Limiter](https://img.shields.io/badge/Maatify-Rate%20Limiter-blue?style=for-the-badge)](https://github.com/Maatify/php-rate-limiter)
-[![Maatify Ecosystem](https://img.shields.io/badge/Maatify-Ecosystem-9C27B0?style=for-the-badge)](https://github.com/Maatify)
+[![Maatify Ecosystem](https://img.shields.io/badge/Maatify-Ecosystem-9C27B0?style=for-the-badge)](https://github.com/Maatify-ltd)
 
 ## Our standard
 

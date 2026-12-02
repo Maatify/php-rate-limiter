@@ -4,7 +4,11 @@
 
 > Pre-Stable breaking changes ([DEC-046](docs/decisions/DEC-046_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md), [DEC-047](docs/decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md), [DEC-048](docs/decisions/DEC-048_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-049](docs/decisions/DEC-049_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-050](docs/decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)): account keys use E1 only, non-account K1–K3/correlation/adaptive IPv6 keys use canonical `f1` framing, and Admission keys/tokens use canonical `a1` framing (`:adm:a1:*`), explicit `admissionTrustDomain` + stable ≥ 32-byte `admissionStateSecret`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement. Non-opted consumers require no Admission configuration; legacy state for affected families is not migrated, and mixed workers or live rollback are unsupported. See [the Usage Guide](docs/guides/USAGE_GUIDE.md#admission-reservation-policies) and [examples/admission-hardening.php](examples/admission-hardening.php). `1.0.0-rc.4` is the exact release target of this artifact. This document claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-053), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. A first Stable release additionally requires a published RC, the Consumer Verification Harness run on it, and Real Host Validation in two independent projects.
 
-![Maatify.dev](https://www.maatify.dev/assets/img/img/maatify_logo_white.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://www.maatify.dev/company-profile/maatify_logo_white.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://www.maatify.dev/company-profile/maatify_logo_dark.svg">
+  <img alt="Maatify.dev" src="https://www.maatify.dev/company-profile/maatify_logo_dark.svg">
+</picture>
 
 [![Status](https://img.shields.io/badge/Status-Release%20Candidate-orange)](CHANGELOG.md)
 [![Version](https://img.shields.io/badge/Version-1.0.0--rc.4-orange)](CHANGELOG.md)
@@ -15,7 +19,7 @@
 [![Registry: Packagist](https://img.shields.io/badge/Registry-Packagist-blue)](https://packagist.org/packages/maatify/php-rate-limiter)
 [![Monthly Downloads](https://img.shields.io/packagist/dm/maatify/php-rate-limiter)](https://packagist.org/packages/maatify/php-rate-limiter)
 [![Total Downloads](https://img.shields.io/packagist/dt/maatify/php-rate-limiter)](https://packagist.org/packages/maatify/php-rate-limiter)
-[![Maatify Ecosystem](https://img.shields.io/badge/Maatify-Ecosystem-blueviolet)](https://github.com/Maatify)
+[![Maatify Ecosystem](https://img.shields.io/badge/Maatify-Ecosystem-blueviolet)](https://github.com/Maatify-ltd)
 [![Install 1.0.0-rc.4](https://img.shields.io/badge/Install-1.0.0--rc.4-blue)](https://packagist.org/packages/maatify/php-rate-limiter)
 
 [![Usage Guide](https://img.shields.io/badge/Docs-Usage%20Guide-blue.svg)](docs/guides/USAGE_GUIDE.md)
@@ -223,7 +227,7 @@ The repository quality gate covers strict Composer validation, dependency compat
 
 ## License
 
-Proprietary. All rights reserved. See [LICENSE](LICENSE).
+This package is proprietary. Obtain written authorization before use by requesting a free license from [support@maatify.dev](mailto:support@maatify.dev) (or an applicable written license agreement from Maatify). Include your organization name, if applicable, and an email address for the person who should receive security advisories and critical update notices so Maatify can administer licenses and send those notices. See [LICENSE](LICENSE) for the terms.
 
 ## 👤 Author
 
