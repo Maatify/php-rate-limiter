@@ -775,8 +775,13 @@ final class ReleaseArtifactVerifier
         }
 
         $rawChangelogContent = (string) file_get_contents($changelogPath);
-        // Strip fenced code blocks so documentation examples resembling headings do not trigger false allocation failures.
-        $changelogContent = (string) preg_replace('/^```.*?^```\s*$/ms', '', $rawChangelogContent);
+        $changelogContent = $this->stripFencedCodeBlocks($rawChangelogContent);
+        if ($changelogContent === null) {
+            return [
+                'status' => 'FAIL',
+                'message' => 'CHANGELOG.md contains an unclosed or malformed fenced code block.',
+            ];
+        }
         $hasUnreleased = str_contains($changelogContent, '## [Unreleased]');
 
         // Undated exact-target heading requirement: must be "## [<target>]" alone on heading line
@@ -820,6 +825,55 @@ final class ReleaseArtifactVerifier
             'status' => 'PASS',
             'message' => sprintf('CHANGELOG undated target section "## [%s]" and allocation boundaries verified.', $target),
         ];
+    }
+
+    /**
+     * Strips CommonMark-compliant fenced code blocks (backtick or tilde, >= 3 chars, <= 3 leading spaces).
+     * Returns null (fail-closed) when a fenced code block is left unclosed at EOF or splitting fails.
+     */
+    private function stripFencedCodeBlocks(string $markdown): ?string
+    {
+        $lines = preg_split('/\R/', $markdown);
+        if (! is_array($lines)) {
+            return null;
+        }
+
+        $kept = [];
+        $fenceChar = null;
+        $fenceLen = 0;
+
+        foreach ($lines as $line) {
+            if ($fenceChar === null) {
+                if (preg_match('/^\s{0,3}(`{3,}|~{3,})(.*)$/', $line, $open) === 1) {
+                    $marker = $open[1];
+                    $info = $open[2];
+                    $char = $marker[0];
+                    if ($char === '`' && str_contains($info, '`')) {
+                        $kept[] = $line;
+                        continue;
+                    }
+                    $fenceChar = $char;
+                    $fenceLen = strlen($marker);
+                    continue;
+                }
+                $kept[] = $line;
+                continue;
+            }
+
+            if (preg_match('/^\s{0,3}(`{3,}|~{3,})\s*$/', $line, $close) === 1) {
+                $closeMarker = $close[1];
+                if ($closeMarker[0] === $fenceChar && strlen($closeMarker) >= $fenceLen) {
+                    $fenceChar = null;
+                    $fenceLen = 0;
+                }
+            }
+        }
+
+        if ($fenceChar !== null) {
+            return null;
+        }
+
+        return implode("\n", $kept);
     }
 
     /**

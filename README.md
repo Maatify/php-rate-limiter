@@ -227,7 +227,7 @@ The repository quality gate covers strict Composer validation, dependency compat
 
 ## License
 
-This package is proprietary. Obtain written authorization before use by requesting a free license from [support@maatify.dev](mailto:support@maatify.dev) (or an applicable written license agreement from Maatify). Include your organization name, if applicable, and an email address for the person who should receive security advisories and critical update notices so Maatify can administer licenses and send those notices. See [LICENSE](LICENSE) for the terms.
+This package is proprietary software owned by Maatify. Public repository visibility does not grant an open-source license. Use requires prior written authorization or a separate written license agreement from Maatify (licensing contact: [support@maatify.dev](mailto:support@maatify.dev)). See [LICENSE](LICENSE) for the full terms.
 
 ## 👤 Author
 

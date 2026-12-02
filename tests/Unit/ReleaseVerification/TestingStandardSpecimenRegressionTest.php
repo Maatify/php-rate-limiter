@@ -6,14 +6,14 @@ namespace Maatify\RateLimiter\Tests\Unit\ReleaseVerification;
 
 use Maatify\RateLimiter\Tests\Support\ReleaseVerification\PublishedArtifactVerifier;
 use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseArtifactVerifier;
-use Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseContract;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Regression coverage for TESTING_STANDARD.md §4.5 non-U4-mechanism-dependent specimen classes:
  *  - Qualified Archive Fixture (first Stable 1.2.3) & its README/CHANGELOG/SECURITY mutations
+ *  - CommonMark fenced-code-block handling in CHANGELOG allocation (F336-01)
  *  - Accepted: CHANGELOG code example resembling target heading; new target while supported line exists
- *  - PAV: installed release-facing files matching qualified hashes remain PASS after default branch moves
+ *  - Qualifying PAV (`PublishedArtifactVerifier::verify`) after default-branch moves & mismatch failure
  */
 final class TestingStandardSpecimenRegressionTest extends TestCase
 {
@@ -60,7 +60,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('PASS', $result['status']);
     }
 
-    public function testCompetingInstallCommandInReadmePreventsRavPass(): void
+    public function testCompetingInstallCommandInReadmePreventsRavPassViaSemanticOrMissingReview(): void
     {
         file_put_contents(
             $this->repoDir . '/README.md',
@@ -69,20 +69,31 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
             . "Or legacy: `composer require maatify/php-rate-limiter:1.2.2`.\n",
         );
         $this->commitRepo('competing install target in readme');
-        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED');
 
         $verifier = new ReleaseArtifactVerifier();
-        $result = $verifier->verify([
+
+        // 1. Missing semantic review cannot reach PASS
+        $missingResult = $verifier->verify([
             'target' => '1.2.3',
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
-            'semantic_review_file' => $semanticFile,
         ]);
+        self::assertSame('FAIL', $missingResult['status']);
+        self::assertSame('FAIL', $missingResult['checks']['semantic_review']['status']);
 
-        self::assertSame('FAIL', $result['status']);
+        // 2. Semantic review REJECTED on readme.exact_install_target cannot reach PASS
+        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED');
+        $rejectedResult = $verifier->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $rejectedFile,
+        ]);
+        self::assertSame('FAIL', $rejectedResult['status']);
+        self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
     }
 
-    public function testChangelogDatedDuplicateAfterUndatedHeadingFailsRav(): void
+    public function testChangelogDatedDuplicateAfterUndatedHeadingFailsChangelogCheck(): void
     {
         file_put_contents(
             $this->repoDir . '/CHANGELOG.md',
@@ -100,6 +111,32 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         ]);
 
         self::assertSame('FAIL', $result['status']);
+        self::assertSame('FAIL', $result['checks']['changelog_target_allocation']['status']);
+        self::assertStringContainsString('publication date', $result['checks']['changelog_target_allocation']['message']);
+    }
+
+    public function testChangelogFourBacktickFenceContainingThreeBackticksDoesNotHideDatedHeading(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/CHANGELOG.md',
+            "## [Unreleased]\n\n## [1.2.3]\n- Undated.\n\n"
+            . "````markdown\n```\n````\n\n"
+            . "## [1.2.3] - 2026-12-01\n- Real dated heading outside fence.\n\n"
+            . "```\nexample\n```\n",
+        );
+        $this->commitRepo('4-backtick fence before dated heading');
+        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
+
+        $result = (new ReleaseArtifactVerifier())->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $semanticFile,
+        ]);
+
+        self::assertSame('FAIL', $result['status']);
+        self::assertSame('FAIL', $result['checks']['changelog_target_allocation']['status']);
+        self::assertStringContainsString('publication date', $result['checks']['changelog_target_allocation']['message']);
     }
 
     public function testChangelogCodeExampleResemblingTargetHeadingPassesRav(): void
@@ -114,8 +151,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         $this->commitRepo('changelog code example');
         $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
 
-        $verifier = new ReleaseArtifactVerifier();
-        $result = $verifier->verify([
+        $result = (new ReleaseArtifactVerifier())->verify([
             'target' => '1.2.3',
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
@@ -123,6 +159,49 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         ]);
 
         self::assertSame('PASS', $result['status']);
+    }
+
+    public function testChangelogTildeFencedCodeExampleResemblingTargetHeadingPassesRav(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/CHANGELOG.md',
+            "## [Unreleased]\n\n"
+            . "Example format:\n"
+            . "   ~~~markdown\n## [1.2.3] - 2026-01-01\n   ~~~\n\n"
+            . "## [1.2.3]\n- Actual undated release entry.\n",
+        );
+        $this->commitRepo('changelog tilde fence example');
+        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
+
+        $result = (new ReleaseArtifactVerifier())->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $semanticFile,
+        ]);
+
+        self::assertSame('PASS', $result['status']);
+    }
+
+    public function testChangelogUnclosedFenceFailsClosed(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/CHANGELOG.md',
+            "## [Unreleased]\n\n## [1.2.3]\n- Valid entry.\n\n```markdown\nunclosed\n",
+        );
+        $this->commitRepo('unclosed fence in changelog');
+        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
+
+        $result = (new ReleaseArtifactVerifier())->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $semanticFile,
+        ]);
+
+        self::assertSame('FAIL', $result['status']);
+        self::assertSame('FAIL', $result['checks']['changelog_target_allocation']['status']);
+        self::assertStringContainsString('unclosed', $result['checks']['changelog_target_allocation']['message']);
     }
 
     public function testNewTargetWhileSupportedLineExistsInSecurityPassesRav(): void
@@ -137,8 +216,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         $this->commitRepo('new target while 1.x supported');
         $semanticFile = $this->writeSemanticReview($this->tempDir, '2.0.0', $this->headSha, 'APPROVED');
 
-        $verifier = new ReleaseArtifactVerifier();
-        $result = $verifier->verify([
+        $result = (new ReleaseArtifactVerifier())->verify([
             'target' => '2.0.0',
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
@@ -148,36 +226,125 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('PASS', $result['status']);
     }
 
-    public function testPavPassesWhenInstalledFilesMatchQualifiedHashesEvenAfterDefaultBranchChanges(): void
+    public function testQualifyingPavPassesAfterDefaultBranchMovesAndFailsOnContentMismatch(): void
     {
         $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
-        $rav = new ReleaseArtifactVerifier();
-        $ravResult = $rav->verify([
+        $ravResult = (new ReleaseArtifactVerifier())->verify([
             'target' => '1.2.3',
             'candidate_sha' => $this->headSha,
             'repo_path' => $this->repoDir,
             'semantic_review_file' => $semanticFile,
         ]);
         self::assertSame('PASS', $ravResult['status']);
+        $qualifiedSha = $this->headSha;
+        $qualificationEvidence = $ravResult['qualification_evidence'] ?? null;
+        self::assertIsArray($qualificationEvidence);
 
-        $qualifiedManifest = ReleaseContract::buildManifest($this->repoDir);
+        // Snapshot qualified presentation files before moving the live default branch
+        $snapshotDir = $this->tempDir . '/qualified-snapshot';
+        mkdir($snapshotDir, 0777, true);
+        $this->populatePresentationRepo($snapshotDir, '1.2.3');
 
         // Simulate a later commit on the live default branch after qualification/publication
         file_put_contents($this->repoDir . '/README.md', "# Later default branch edit\n");
         $this->commitRepo('later default branch change');
 
-        // Installed consumer artifact matches the qualified 1.2.3 bytes/hashes
-        $installedPath = $this->tempDir . '/consumer/vendor/maatify/php-rate-limiter';
-        mkdir($installedPath, 0777, true);
-        $this->populatePresentationRepo($installedPath, '1.2.3');
+        // 1. Qualifying PAV PASS with matching qualified hashes
+        $fakeComposerPass = $this->writeFakeComposer($this->tempDir . '/fake-composer-pass.php', $snapshotDir, '1.2.3', $qualifiedSha, false);
+        $pavPass = (new PublishedArtifactVerifier($fakeComposerPass))->verify([
+            'qualification_evidence' => $qualificationEvidence,
+            'repo_path' => $this->repoDir,
+        ]);
 
-        $pav = new PublishedArtifactVerifier();
-        $pavResult = $pav->inspectInstalledArtifact($installedPath, '1.2.3', $qualifiedManifest);
+        self::assertSame('PASS', $pavPass['status'], (string) json_encode($pavPass));
+        self::assertSame('dist', $pavPass['installation_mode']);
+        self::assertSame('PASS', $pavPass['checks']['content_manifest_correspondence']['status']);
+        self::assertSame('PASS', $pavPass['checks']['resolved_version']['status']);
+        self::assertSame('PASS', $pavPass['checks']['qualified_reference']['status']);
+        self::assertSame('PASS', $pavPass['checks']['composer_resolution']['status']);
 
-        self::assertSame('PASS', $pavResult['checks']['content_manifest_correspondence']['status']);
-        foreach ($pavResult['checks'] as $checkName => $check) {
-            self::assertSame('PASS', $check['status'], $checkName . ': ' . $check['message']);
+        // 2. Qualifying PAV FAIL when installed README content mismatches qualified hash
+        $fakeComposerFail = $this->writeFakeComposer($this->tempDir . '/fake-composer-fail.php', $snapshotDir, '1.2.3', $qualifiedSha, true);
+        $pavFail = (new PublishedArtifactVerifier($fakeComposerFail))->verify([
+            'qualification_evidence' => $qualificationEvidence,
+            'repo_path' => $this->repoDir,
+        ]);
+
+        self::assertSame('FAIL', $pavFail['status']);
+        self::assertSame('FAIL', $pavFail['checks']['content_manifest_correspondence']['status']);
+    }
+
+    private function writeFakeComposer(
+        string $scriptPath,
+        string $snapshotDir,
+        string $version,
+        string $qualifiedSha,
+        bool $mutateReadme,
+    ): string {
+        $php = <<<'PHP'
+#!/usr/bin/env php
+<?php
+$cmd = $argv[1] ?? '';
+if ($cmd === '--version') {
+    echo "Composer version 2.10.3 2026-08-27 13:34:23\n";
+    exit(0);
+}
+if ($cmd === 'config' && in_array('preferred-install', $argv, true)) {
+    echo "dist\n";
+    exit(0);
+}
+$workDir = getcwd();
+foreach ($argv as $arg) {
+    if (str_starts_with($arg, '--working-dir=')) {
+        $workDir = substr($arg, strlen('--working-dir='));
+    }
+}
+if ($cmd === 'update' || $cmd === 'install') {
+    $pkgDir = $workDir . '/vendor/maatify/php-rate-limiter';
+    $compDir = $workDir . '/vendor/composer';
+    @mkdir($compDir, 0777, true);
+    @mkdir($pkgDir, 0777, true);
+    $src = __SNAPSHOT_DIR__;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
+    foreach ($it as $item) {
+        $rel = substr($item->getPathname(), strlen($src) + 1);
+        $dst = $pkgDir . '/' . $rel;
+        if ($item->isDir()) {
+            @mkdir($dst, 0777, true);
+        } else {
+            @mkdir(dirname($dst), 0777, true);
+            copy($item->getPathname(), $dst);
         }
+    }
+    if (__MUTATE_README__) {
+        file_put_contents($pkgDir . '/README.md', "# Mutated installed README\n");
+    }
+    $pkgMeta = [
+        'name' => 'maatify/php-rate-limiter',
+        'version' => __VERSION__,
+        'installation-source' => 'dist',
+        'install-path' => '../maatify/php-rate-limiter',
+        'dist' => [
+            'type' => 'zip',
+            'url' => 'https://api.github.com/repos/Maatify/php-rate-limiter/zipball/' . __SHA__,
+            'reference' => __SHA__,
+        ],
+    ];
+    file_put_contents($compDir . '/installed.json', json_encode(['packages' => [$pkgMeta]], JSON_PRETTY_PRINT));
+    file_put_contents($workDir . '/composer.lock', json_encode(['packages' => [$pkgMeta]], JSON_PRETTY_PRINT));
+}
+exit(0);
+PHP;
+        $code = strtr($php, [
+            '__SNAPSHOT_DIR__' => var_export($snapshotDir, true),
+            '__VERSION__' => var_export($version, true),
+            '__SHA__' => var_export($qualifiedSha, true),
+            '__MUTATE_README__' => $mutateReadme ? 'true' : 'false',
+        ]);
+        file_put_contents($scriptPath, $code);
+        chmod($scriptPath, 0755);
+
+        return $scriptPath;
     }
 
     private function commitRepo(string $message): void
