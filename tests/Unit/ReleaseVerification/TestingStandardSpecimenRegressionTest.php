@@ -82,7 +82,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('FAIL', $missingResult['checks']['semantic_review']['status']);
 
         // 2. Semantic review REJECTED on readme.exact_install_target cannot reach PASS
-        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED');
+        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED', ['readme.exact_install_target']);
         $rejectedResult = $verifier->verify([
             'target' => '1.2.3',
             'candidate_sha' => $this->headSha,
@@ -91,6 +91,11 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         ]);
         self::assertSame('FAIL', $rejectedResult['status']);
         self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
+        $decodedReview = json_decode((string) file_get_contents($rejectedFile), true);
+        self::assertIsArray($decodedReview);
+        self::assertIsArray($decodedReview['claims'] ?? null);
+        self::assertSame('REJECTED', $decodedReview['claims']['readme.exact_install_target'] ?? null);
+        self::assertSame('CONFIRMED', $decodedReview['claims']['security.lifecycle_support_semantics'] ?? null);
     }
 
     public function testChangelogDatedDuplicateAfterUndatedHeadingFailsChangelogCheck(): void
@@ -248,7 +253,7 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('FAIL', $missingResult['checks']['semantic_review']['status']);
 
         // 2. Semantic review REJECTED on security.lifecycle_support_semantics cannot reach PASS
-        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED');
+        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED', ['security.lifecycle_support_semantics']);
         $rejectedResult = $verifier->verify([
             'target' => '1.2.3',
             'candidate_sha' => $this->headSha,
@@ -257,6 +262,11 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         ]);
         self::assertSame('FAIL', $rejectedResult['status']);
         self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
+        $decodedReview = json_decode((string) file_get_contents($rejectedFile), true);
+        self::assertIsArray($decodedReview);
+        self::assertIsArray($decodedReview['claims'] ?? null);
+        self::assertSame('REJECTED', $decodedReview['claims']['security.lifecycle_support_semantics'] ?? null);
+        self::assertSame('CONFIRMED', $decodedReview['claims']['readme.exact_install_target'] ?? null);
     }
 
     public function testFirstStableArtifactWithDatedHistoricalRcInstallBlockPassesRav(): void
@@ -325,15 +335,16 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         file_put_contents($this->repoDir . '/README.md', "# Later default branch edit\n");
         $this->commitRepo('later default branch change');
 
-        // 1. Qualifying PAV PASS with matching qualified hashes & temp-dir cleanup
-        $pavDirsBefore = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
+        // 1. Qualifying PAV PASS with matching qualified hashes & direct isolated_root cleanup check
         $fakeComposerPass = $this->writeFakeComposer($this->tempDir . '/fake-composer-pass.php', $snapshotDir, '1.2.3', $qualifiedSha, false);
         $pavPass = (new PublishedArtifactVerifier($fakeComposerPass))->verify([
             'qualification_evidence' => $qualificationEvidence,
             'repo_path' => $this->repoDir,
         ]);
-        $pavDirsAfterPass = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
-        self::assertCount(count($pavDirsBefore), $pavDirsAfterPass);
+        $isolatedRootPass = $pavPass['composer_audit']['isolated_root'] ?? null;
+        self::assertIsString($isolatedRootPass);
+        self::assertNotSame('', $isolatedRootPass);
+        self::assertDirectoryDoesNotExist($isolatedRootPass);
 
         self::assertSame('PASS', $pavPass['status'], (string) json_encode($pavPass));
         self::assertSame('dist', $pavPass['installation_mode']);
@@ -342,14 +353,16 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('PASS', $pavPass['checks']['qualified_reference']['status']);
         self::assertSame('PASS', $pavPass['checks']['composer_resolution']['status']);
 
-        // 2. Qualifying PAV FAIL when installed README content mismatches qualified hash & temp-dir cleanup
+        // 2. Qualifying PAV FAIL when installed README content mismatches qualified hash & direct isolated_root cleanup check
         $fakeComposerFail = $this->writeFakeComposer($this->tempDir . '/fake-composer-fail.php', $snapshotDir, '1.2.3', $qualifiedSha, true);
         $pavFail = (new PublishedArtifactVerifier($fakeComposerFail))->verify([
             'qualification_evidence' => $qualificationEvidence,
             'repo_path' => $this->repoDir,
         ]);
-        $pavDirsAfterFail = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
-        self::assertCount(count($pavDirsBefore), $pavDirsAfterFail);
+        $isolatedRootFail = $pavFail['composer_audit']['isolated_root'] ?? null;
+        self::assertIsString($isolatedRootFail);
+        self::assertNotSame('', $isolatedRootFail);
+        self::assertDirectoryDoesNotExist($isolatedRootFail);
 
         self::assertSame('FAIL', $pavFail['status']);
         self::assertSame('FAIL', $pavFail['checks']['content_manifest_correspondence']['status']);
@@ -459,10 +472,25 @@ PHP;
         file_put_contents($dir . '/examples/basic.php', "<?php\n");
     }
 
-    private function writeSemanticReview(string $dir, string $target, string $sha, string $disposition): string
+    /**
+     * @param list<string> $rejectedClaims
+     */
+    private function writeSemanticReview(string $dir, string $target, string $sha, string $disposition, array $rejectedClaims = []): string
     {
         $path = $dir . '/semantic-review.json';
-        $claimStatus = $disposition === 'APPROVED' ? 'CONFIRMED' : 'REJECTED';
+        $claims = [
+            'readme.release_artifact_identity' => 'CONFIRMED',
+            'readme.exact_install_target' => 'CONFIRMED',
+            'readme.pre_publication_truth' => 'CONFIRMED',
+            'changelog.target_allocation' => 'CONFIRMED',
+            'changelog.undated_target_preparation' => 'CONFIRMED',
+            'changelog.no_unallocated_represented_changes' => 'CONFIRMED',
+            'security.lifecycle_support_semantics' => 'CONFIRMED',
+            'package_reference.consumer_identity_consistency' => 'CONFIRMED',
+        ];
+        foreach ($rejectedClaims as $claimKey) {
+            $claims[$claimKey] = 'REJECTED';
+        }
         file_put_contents($path, json_encode([
             'schema_version' => '1.0.0',
             'target' => $target,
@@ -470,16 +498,7 @@ PHP;
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => '2026-12-01T20:00:00Z',
             'disposition' => $disposition,
-            'claims' => [
-                'readme.release_artifact_identity' => $claimStatus,
-                'readme.exact_install_target' => $claimStatus,
-                'readme.pre_publication_truth' => 'CONFIRMED',
-                'changelog.target_allocation' => 'CONFIRMED',
-                'changelog.undated_target_preparation' => 'CONFIRMED',
-                'changelog.no_unallocated_represented_changes' => 'CONFIRMED',
-                'security.lifecycle_support_semantics' => 'CONFIRMED',
-                'package_reference.consumer_identity_consistency' => 'CONFIRMED',
-            ],
+            'claims' => $claims,
             'notes' => 'Specimen regression semantic review.',
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
 
