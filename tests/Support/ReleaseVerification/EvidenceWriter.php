@@ -126,11 +126,12 @@ final class EvidenceWriter
                 return $this->fail('Read-back verification of the temporary evidence file failed.');
             }
 
-            if (! rename($temp, $final)) {
+            if (! link($temp, $final)) {
                 unlink($temp);
 
-                return $this->fail('Evidence file could not be moved into its final destination.');
+                return $this->fail('Evidence file could not be published exclusively (destination already exists or link failed).');
             }
+            unlink($temp);
 
             if (file_get_contents($final) !== $payload) {
                 unlink($final);

@@ -758,10 +758,7 @@ final class Dec065RavPavRegressionTest extends TestCase
             mkdir($collectDir, 0777, true);
             $preExistingTar = $collectDir . '/git-candidate.tar';
             file_put_contents($preExistingTar, 'PREEXISTING_REVIEWED_ARCHIVE');
-            // Force EvidenceWriter::write() to fail by making mechanical.json read-only
             $mechPath = $collectDir . '/mechanical.json';
-            file_put_contents($mechPath, 'existing');
-            chmod($mechPath, 0444);
 
             $cli = dirname(__DIR__, 3) . '/scripts/release/verify-release-artifact.php';
             $proc = ProcessRunner::run([
@@ -774,13 +771,31 @@ final class Dec065RavPavRegressionTest extends TestCase
                 '--output-evidence=' . $mechPath,
                 '--format=json',
             ]);
-            chmod($mechPath, 0644);
             self::assertNotSame(0, $proc['code']);
             self::assertFileExists($preExistingTar);
             self::assertSame('PREEXISTING_REVIEWED_ARCHIVE', file_get_contents($preExistingTar));
         } finally {
             $repo->cleanup();
         }
+    }
+
+    public function testEvidenceWriterNoClobberPreservesConcurrentDestinationAfterPreflight(): void
+    {
+        $outside = $this->tempDir . '/r5-noclobber';
+        mkdir($outside, 0777, true);
+        $final = $outside . '/mechanical.json';
+        $repoRoot = dirname(__DIR__, 3);
+
+        $writer = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\EvidenceWriter(
+            static function () use ($final): void {
+                file_put_contents($final, '{"concurrent":"EXISTING"}');
+            },
+        );
+
+        $res = $writer->write($final, ['status' => 'INSPECTION_ONLY'], $repoRoot);
+        self::assertSame('FAIL', $res['status']);
+        self::assertFileExists($final);
+        self::assertSame('{"concurrent":"EXISTING"}', file_get_contents($final));
     }
 
     public function testTarParserRejectsLocalPaxSizeOverrideAndLoneZeroBlockTrailer(): void

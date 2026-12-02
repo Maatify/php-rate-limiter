@@ -717,8 +717,12 @@ final class ReleaseArtifactVerifier
                 if (! is_file($gitTar) || ! is_file($composerTar) || ! is_file($collectionFile)) {
                     return ['status' => 'FAIL', 'message' => sprintf('Retained reviewed archives and mechanical.json not found in "%s".', $reviewedArchivesDir)];
                 }
-                $collectionSha256 = (string) hash_file('sha256', $collectionFile);
-                $collection = json_decode((string) file_get_contents($collectionFile), true);
+                $rawCollection = @file_get_contents($collectionFile);
+                if (! is_string($rawCollection)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Unable to read retained mechanical.json in "%s".', $reviewedArchivesDir)];
+                }
+                $collectionSha256 = hash('sha256', $rawCollection);
+                $collection = json_decode($rawCollection, true);
                 $colDist = is_array($collection) && is_array($collection['distribution_evidence'] ?? null) ? $collection['distribution_evidence'] : [];
                 $colGit = is_array($colDist['git_archive'] ?? null) ? $colDist['git_archive'] : [];
                 $colComp = is_array($colDist['composer_archive'] ?? null) ? $colDist['composer_archive'] : [];
@@ -823,6 +827,27 @@ final class ReleaseArtifactVerifier
             $gitInspect = $this->inspectTarArchive($gitTar, $work . '/extract-git', $treeDir, $requiredFiles, 'git archive', 'git-archive', $gitCommand, $gitCode);
             $composerInspect = $this->inspectTarArchive($composerTar, $work . '/extract-composer', $treeDir, $requiredFiles, 'composer archive', 'composer-archive', $composerCommand, $composerCode);
 
+            $attributes = is_file($treeDir . '/.gitattributes') ? (string) file_get_contents($treeDir . '/.gitattributes') : '';
+            $hasExportIgnore = str_contains($attributes, 'export-ignore');
+
+            $archiveExclude = [];
+            $composerRaw = is_file($treeDir . '/composer.json') ? json_decode((string) file_get_contents($treeDir . '/composer.json'), true) : null;
+            if (is_array($composerRaw) && is_array($composerRaw['archive'] ?? null) && is_array($composerRaw['archive']['exclude'] ?? null)) {
+                $archiveExclude = array_values(array_filter($composerRaw['archive']['exclude'], 'is_string'));
+            }
+
+            $problems = array_merge($gitInspect['problems'], $composerInspect['problems']);
+            if ($problems !== []) {
+                return [
+                    'status' => 'FAIL',
+                    'message' => implode('. ', $problems) . '.',
+                    'details' => [
+                        'git_archive' => $gitInspect['details'],
+                        'composer_archive' => $composerInspect['details'],
+                    ],
+                ];
+            }
+
             $retainedCreated = false;
             if ($retainArtifactsDir !== null) {
                 $destDir = rtrim($retainArtifactsDir, '/');
@@ -869,27 +894,6 @@ final class ReleaseArtifactVerifier
                     return ['status' => 'FAIL', 'message' => sprintf('Retained archive readback SHA-256 mismatch in "%s".', $destDir)];
                 }
                 $retainedCreated = true;
-            }
-
-            $attributes = is_file($treeDir . '/.gitattributes') ? (string) file_get_contents($treeDir . '/.gitattributes') : '';
-            $hasExportIgnore = str_contains($attributes, 'export-ignore');
-
-            $archiveExclude = [];
-            $composerRaw = is_file($treeDir . '/composer.json') ? json_decode((string) file_get_contents($treeDir . '/composer.json'), true) : null;
-            if (is_array($composerRaw) && is_array($composerRaw['archive'] ?? null) && is_array($composerRaw['archive']['exclude'] ?? null)) {
-                $archiveExclude = array_values(array_filter($composerRaw['archive']['exclude'], 'is_string'));
-            }
-
-            $problems = array_merge($gitInspect['problems'], $composerInspect['problems']);
-            if ($problems !== []) {
-                return [
-                    'status' => 'FAIL',
-                    'message' => implode('. ', $problems) . '.',
-                    'details' => [
-                        'git_archive' => $gitInspect['details'],
-                        'composer_archive' => $composerInspect['details'],
-                    ],
-                ];
             }
 
             return [
