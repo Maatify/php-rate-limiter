@@ -844,7 +844,8 @@ final class ReleaseArtifactVerifier
 
         foreach ($lines as $line) {
             if ($fenceChar === null) {
-                if (preg_match('/^\s{0,3}(`{3,}|~{3,})(.*)$/', $line, $open) === 1) {
+                // Only 0..3 literal ASCII spaces may precede a fenced code block (a leading tab is 4-column indented code, not a fence).
+                if (preg_match('/^ {0,3}(`{3,}|~{3,})(.*)$/', $line, $open) === 1) {
                     $marker = $open[1];
                     $info = $open[2];
                     $char = $marker[0];
@@ -860,7 +861,7 @@ final class ReleaseArtifactVerifier
                 continue;
             }
 
-            if (preg_match('/^\s{0,3}(`{3,}|~{3,})\s*$/', $line, $close) === 1) {
+            if (preg_match('/^ {0,3}(`{3,}|~{3,})[ \t]*$/', $line, $close) === 1) {
                 $closeMarker = $close[1];
                 if ($closeMarker[0] === $fenceChar && strlen($closeMarker) >= $fenceLen) {
                     $fenceChar = null;

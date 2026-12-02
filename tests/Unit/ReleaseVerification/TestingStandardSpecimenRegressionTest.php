@@ -204,6 +204,82 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertStringContainsString('unclosed', $result['checks']['changelog_target_allocation']['message']);
     }
 
+    public function testChangelogTabIndentedFenceDoesNotHideDatedHeading(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/CHANGELOG.md',
+            "## [Unreleased]\n\n## [1.2.3]\n- Undated.\n\n"
+            . "\t```\n\n"
+            . "## [1.2.3] - 2026-12-01\n- Real dated heading outside indented code.\n\n"
+            . "\t```\n",
+        );
+        $this->commitRepo('tab-indented code before dated heading');
+        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
+
+        $result = (new ReleaseArtifactVerifier())->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $semanticFile,
+        ]);
+
+        self::assertSame('FAIL', $result['status']);
+        self::assertSame('FAIL', $result['checks']['changelog_target_allocation']['status']);
+        self::assertStringContainsString('publication date', $result['checks']['changelog_target_allocation']['message']);
+    }
+
+    public function testStableSecurityMutationClaimingSupportBeforePublicationPreventsRavPass(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/SECURITY.md',
+            "## Supported Versions\n| 1.2.3 | Yes (supported) |\n",
+        );
+        $this->commitRepo('false stable support before publication');
+
+        $verifier = new ReleaseArtifactVerifier();
+
+        // 1. Missing semantic review cannot reach PASS
+        $missingResult = $verifier->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+        ]);
+        self::assertSame('FAIL', $missingResult['status']);
+        self::assertSame('FAIL', $missingResult['checks']['semantic_review']['status']);
+
+        // 2. Semantic review REJECTED on security.lifecycle_support_semantics cannot reach PASS
+        $rejectedFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'REJECTED');
+        $rejectedResult = $verifier->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $rejectedFile,
+        ]);
+        self::assertSame('FAIL', $rejectedResult['status']);
+        self::assertSame('FAIL', $rejectedResult['checks']['semantic_review']['status']);
+    }
+
+    public function testFirstStableArtifactWithDatedHistoricalRcInstallBlockPassesRav(): void
+    {
+        file_put_contents(
+            $this->repoDir . '/README.md',
+            "# php-rate-limiter v1.2.3\n\n"
+            . "After publication, install with `composer require maatify/php-rate-limiter:1.2.3`.\n\n"
+            . "Latest published pre-release (2026-10-07): `composer require maatify/php-rate-limiter:1.0.0-rc.3`.\n",
+        );
+        $this->commitRepo('first stable with dated historical RC install block');
+        $semanticFile = $this->writeSemanticReview($this->tempDir, '1.2.3', $this->headSha, 'APPROVED');
+
+        $result = (new ReleaseArtifactVerifier())->verify([
+            'target' => '1.2.3',
+            'candidate_sha' => $this->headSha,
+            'repo_path' => $this->repoDir,
+            'semantic_review_file' => $semanticFile,
+        ]);
+
+        self::assertSame('PASS', $result['status']);
+    }
+
     public function testNewTargetWhileSupportedLineExistsInSecurityPassesRav(): void
     {
         $this->populatePresentationRepo($this->repoDir, '2.0.0');
@@ -249,12 +325,15 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         file_put_contents($this->repoDir . '/README.md', "# Later default branch edit\n");
         $this->commitRepo('later default branch change');
 
-        // 1. Qualifying PAV PASS with matching qualified hashes
+        // 1. Qualifying PAV PASS with matching qualified hashes & temp-dir cleanup
+        $pavDirsBefore = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
         $fakeComposerPass = $this->writeFakeComposer($this->tempDir . '/fake-composer-pass.php', $snapshotDir, '1.2.3', $qualifiedSha, false);
         $pavPass = (new PublishedArtifactVerifier($fakeComposerPass))->verify([
             'qualification_evidence' => $qualificationEvidence,
             'repo_path' => $this->repoDir,
         ]);
+        $pavDirsAfterPass = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
+        self::assertCount(count($pavDirsBefore), $pavDirsAfterPass);
 
         self::assertSame('PASS', $pavPass['status'], (string) json_encode($pavPass));
         self::assertSame('dist', $pavPass['installation_mode']);
@@ -263,12 +342,14 @@ final class TestingStandardSpecimenRegressionTest extends TestCase
         self::assertSame('PASS', $pavPass['checks']['qualified_reference']['status']);
         self::assertSame('PASS', $pavPass['checks']['composer_resolution']['status']);
 
-        // 2. Qualifying PAV FAIL when installed README content mismatches qualified hash
+        // 2. Qualifying PAV FAIL when installed README content mismatches qualified hash & temp-dir cleanup
         $fakeComposerFail = $this->writeFakeComposer($this->tempDir . '/fake-composer-fail.php', $snapshotDir, '1.2.3', $qualifiedSha, true);
         $pavFail = (new PublishedArtifactVerifier($fakeComposerFail))->verify([
             'qualification_evidence' => $qualificationEvidence,
             'repo_path' => $this->repoDir,
         ]);
+        $pavDirsAfterFail = glob(sys_get_temp_dir() . '/maatify-pav-*') ?: [];
+        self::assertCount(count($pavDirsBefore), $pavDirsAfterFail);
 
         self::assertSame('FAIL', $pavFail['status']);
         self::assertSame('FAIL', $pavFail['checks']['content_manifest_correspondence']['status']);
