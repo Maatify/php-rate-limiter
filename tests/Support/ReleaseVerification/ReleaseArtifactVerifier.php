@@ -127,19 +127,32 @@ final class ReleaseArtifactVerifier
             $retainArtifactsDir = $options['retain_artifacts_dir'] ?? null;
             $reviewedArchivesDir = $options['reviewed_archives_dir'] ?? null;
 
+            $contentManifest = $contentRoot !== null ? ReleaseContract::buildManifest($contentRoot) : [];
+
             if ($contentRoot !== null) {
                 $ledger->record('package_identity_and_manifest', $this->evaluatePackageManifest($contentRoot));
                 $ledger->record('required_files', $this->evaluateRequiredFiles($contentRoot));
                 $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot));
 
-                $archiveCheck = $this->evaluateCandidateArchiveExport(
-                    $repoPath,
-                    $candidateSha,
-                    $contentRoot,
-                    $candidateTreeSha,
-                    is_string($retainArtifactsDir) && $retainArtifactsDir !== '' ? $retainArtifactsDir : null,
-                    is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null,
-                );
+                $retainedDirStr = is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null;
+                if ($isQualifying && $retainedDirStr === null) {
+                    $archiveCheck = [
+                        'status' => 'FAIL',
+                        'message' => 'Qualifying RAV requires retained pre-acceptance collection bundle (--reviewed-archives-dir).',
+                    ];
+                } else {
+                    $archiveCheck = $this->evaluateCandidateArchiveExport(
+                        $repoPath,
+                        $candidateSha,
+                        $contentRoot,
+                        $candidateTreeSha,
+                        is_string($retainArtifactsDir) && $retainArtifactsDir !== '' ? $retainArtifactsDir : null,
+                        $retainedDirStr,
+                        $target,
+                        $deliveryPolicy,
+                        $contentManifest,
+                    );
+                }
                 $ledger->record('candidate_archive_export', $archiveCheck);
                 $archiveDetails = is_array($archiveCheck['details'] ?? null) ? $archiveCheck['details'] : [];
 
@@ -147,8 +160,6 @@ final class ReleaseArtifactVerifier
                 $ledger->record('changelog_target_allocation', $this->evaluateChangelogAllocation($contentRoot, $target));
                 $ledger->record('security_lifecycle', $this->evaluateSecurityLifecycle($contentRoot, $target));
             }
-
-            $contentManifest = $contentRoot !== null ? ReleaseContract::buildManifest($contentRoot) : [];
 
             // 4. Canonical Semantic Review Evidence Boundary (bound to actual candidate tree & archives)
             $semanticReviewResult = $this->evaluateSemanticReviewEvidence(
@@ -655,6 +666,10 @@ final class ReleaseArtifactVerifier
      * @param string|null $treeDir Pre-exported candidate tree; exported on demand when null
      * @return array{status: 'PASS'|'FAIL', message: string, details?: array<string, mixed>}
      */
+    /**
+     * @param array<string, string>|null $expectedContentManifest
+     * @return array{status: 'PASS'|'FAIL', message: string, details?: array<string, mixed>}
+     */
     public function evaluateCandidateArchiveExport(
         string $repoPath,
         string $candidateSha,
@@ -662,6 +677,9 @@ final class ReleaseArtifactVerifier
         ?string $expectedTreeSha = null,
         ?string $retainArtifactsDir = null,
         ?string $reviewedArchivesDir = null,
+        ?string $expectedTarget = null,
+        ?string $expectedDeliveryPolicy = null,
+        ?array $expectedContentManifest = null,
     ): array {
         $work = sys_get_temp_dir() . '/maatify-rav-archive-' . bin2hex(random_bytes(6));
         mkdir($work . '/extract-git', 0777, true);
@@ -690,6 +708,7 @@ final class ReleaseArtifactVerifier
                 return ['status' => 'FAIL', 'message' => 'Candidate tree contains no required release content.'];
             }
 
+            $collectionSha256 = null;
             if ($reviewedArchivesDir !== null) {
                 $dirTrimmed = rtrim($reviewedArchivesDir, '/');
                 $gitTar = $dirTrimmed . '/git-candidate.tar';
@@ -698,13 +717,33 @@ final class ReleaseArtifactVerifier
                 if (! is_file($gitTar) || ! is_file($composerTar) || ! is_file($collectionFile)) {
                     return ['status' => 'FAIL', 'message' => sprintf('Retained reviewed archives and mechanical.json not found in "%s".', $reviewedArchivesDir)];
                 }
+                $collectionSha256 = (string) hash_file('sha256', $collectionFile);
                 $collection = json_decode((string) file_get_contents($collectionFile), true);
                 $colDist = is_array($collection) && is_array($collection['distribution_evidence'] ?? null) ? $collection['distribution_evidence'] : [];
                 $colGit = is_array($colDist['git_archive'] ?? null) ? $colDist['git_archive'] : [];
                 $colComp = is_array($colDist['composer_archive'] ?? null) ? $colDist['composer_archive'] : [];
+                $colChecks = is_array($collection) && is_array($collection['checks'] ?? null) ? $collection['checks'] : [];
+                $colMechanicalValid = true;
+                foreach (ReleaseContract::MANDATORY_MECHANICAL_CHECKS as $mKey) {
+                    if ($mKey === 'delivery_policy') {
+                        continue;
+                    }
+                    $cNode = $colChecks[$mKey] ?? null;
+                    if (! is_array($cNode) || ($cNode['status'] ?? null) !== 'PASS') {
+                        $colMechanicalValid = false;
+                        break;
+                    }
+                }
                 if (
                     ! is_array($collection)
+                    || ($collection['status'] ?? null) !== 'INSPECTION_ONLY'
+                    || ($collection['package_name'] ?? null) !== self::EXPECTED_PACKAGE_NAME
+                    || ($expectedTarget !== null && ($collection['target_version'] ?? null) !== $expectedTarget)
                     || ($collection['candidate_sha'] ?? null) !== $candidateSha
+                    || ($collection['candidate_tree_sha'] ?? null) !== $resolvedTreeSha
+                    || ($expectedDeliveryPolicy !== null && ($collection['delivery_policy'] ?? null) !== $expectedDeliveryPolicy)
+                    || ($expectedContentManifest !== null && ($collection['content_manifest'] ?? null) !== $expectedContentManifest)
+                    || ! $colMechanicalValid
                     || ($colGit['exit_code'] ?? null) !== 0
                     || ($colComp['exit_code'] ?? null) !== 0
                     || ! is_string($colGit['command'] ?? null)
@@ -712,7 +751,7 @@ final class ReleaseArtifactVerifier
                     || ($colGit['archive_sha256'] ?? null) !== hash_file('sha256', $gitTar)
                     || ($colComp['archive_sha256'] ?? null) !== hash_file('sha256', $composerTar)
                 ) {
-                    return ['status' => 'FAIL', 'message' => sprintf('Retained collection provenance in "%s" is invalid or does not match candidate/tarballs.', $reviewedArchivesDir)];
+                    return ['status' => 'FAIL', 'message' => sprintf('Retained collection provenance in "%s" is invalid, failed mechanical checks, or does not match candidate/target/tree/tarballs.', $reviewedArchivesDir)];
                 }
                 $gitCommand = $colGit['command'];
                 $gitCode = 0;
@@ -794,8 +833,9 @@ final class ReleaseArtifactVerifier
                 }
                 $destGit = $destDir . '/git-candidate.tar';
                 $destComp = $destDir . '/composer-candidate.tar';
-                if (file_exists($destGit) || file_exists($destComp)) {
-                    return ['status' => 'FAIL', 'message' => sprintf('Refusing to overwrite existing retained archive(s) in "%s".', $destDir)];
+                $destMech = $destDir . '/mechanical.json';
+                if (file_exists($destGit) || is_link($destGit) || file_exists($destComp) || is_link($destComp) || file_exists($destMech) || is_link($destMech)) {
+                    return ['status' => 'FAIL', 'message' => sprintf('Refusing to overwrite existing retained archive(s) or symlink in "%s".', $destDir)];
                 }
                 if (! copy($gitTar, $destGit) || ! copy($composerTar, $destComp)) {
                     @unlink($destGit);
@@ -838,6 +878,7 @@ final class ReleaseArtifactVerifier
                 'details' => [
                     'git_archive' => $gitInspect['details'],
                     'composer_archive' => $composerInspect['details'],
+                    'collection_sha256' => $collectionSha256,
                     'gitattributes_export_ignore' => ['status' => $hasExportIgnore ? 'APPLIED_NO_REQUIRED_IMPACT' : 'NOT_APPLICABLE'],
                     'composer_archive_exclude' => [
                         'status' => $archiveExclude === [] ? 'NOT_APPLICABLE' : 'APPLIED_NO_REQUIRED_IMPACT',
@@ -1014,20 +1055,28 @@ final class ReleaseArtifactVerifier
             }
         }
 
-        // Full candidate correspondence: every extracted regular file (inside or outside required paths)
-        // must exist in the candidate tree with identical SHA-256 bytes.
+        // Full candidate & parsed-vs-materialized correspondence (including .git and symlinks)
         $unexpected = [];
         $differingSet = array_flip($differing);
-        foreach (ReleaseContract::listFiles($extractDir) as $extractedRel) {
+        $materialized = $this->listAllMaterializedEntries($extractDir);
+        foreach ($materialized['links'] as $linkRel) {
+            $unsupportedTypes[] = $linkRel . ' (symlink)';
+        }
+        foreach ($materialized['files'] as $extractedRel) {
             $extractedFile = $extractDir . '/' . $extractedRel;
             $treeFile = $treeDir . '/' . $extractedRel;
-            if (is_link($extractedFile)) {
-                $unsupportedTypes[] = $extractedRel . ' (symlink)';
+            if (! isset($archiveFiles[$extractedRel])) {
+                $unexpected[] = $extractedRel . ' (not in parsed tar)';
             } elseif (! is_file($treeFile)) {
                 $unexpected[] = $extractedRel;
             } elseif (! isset($differingSet[$extractedRel]) && hash_file('sha256', $treeFile) !== hash_file('sha256', $extractedFile)) {
                 $differing[] = $extractedRel;
                 $differingSet[$extractedRel] = true;
+            }
+        }
+        foreach (array_keys($archiveFiles) as $parsedFile) {
+            if (! in_array($parsedFile, $materialized['files'], true) && ! in_array($parsedFile, $materialized['links'], true)) {
+                $missing[] = $parsedFile . ' (parsed but not materialized)';
             }
         }
 
@@ -1066,7 +1115,42 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Lossless 512-byte POSIX/USTAR/PAX tar header parser (no newline-delimited CLI text parsing).
+     * Walks all materialized entries under $root without skipping `.git` or symlinks.
+     *
+     * @return array{files: list<string>, links: list<string>}
+     */
+    private function listAllMaterializedEntries(string $root): array
+    {
+        $files = [];
+        $links = [];
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        $prefixLen = strlen(rtrim($root, '/')) + 1;
+        /** @var \SplFileInfo $info */
+        foreach ($it as $info) {
+            $rel = str_replace('\\', '/', substr($info->getPathname(), $prefixLen));
+            if ($info->isLink()) {
+                $links[] = $rel;
+            } elseif ($info->isFile()) {
+                $files[] = $rel;
+            }
+        }
+        sort($files);
+        sort($links);
+
+        return ['files' => $files, 'links' => $links];
+    }
+
+    /**
+     * Strict, fail-closed 512-byte POSIX/USTAR/PAX tar header parser for the supported
+     * git-archive / composer-archive dialect:
+     * - Verifies 512-byte header checksums and strict octal sizes.
+     * - Parses PAX records strictly (rejects malformed lengths/delimiters).
+     * - Permits global PAX (`g`) only with `comment` (git-archive commit metadata); rejects any path/type/size override in `g`.
+     * - Permits local PAX (`x`) only with known safe keys (`path`, `comment`, `mtime`, `size`, `uid`, `gid`, `uname`, `gname`).
+     * - Verifies EOF zero-block trailer contains no hidden trailing non-zero data.
      *
      * @return array{error: ?string, entries: list<array{path: string, typeflag: string}>}
      */
@@ -1080,6 +1164,7 @@ final class ReleaseArtifactVerifier
         $entries = [];
         $nextPaxPath = null;
         $nextLongName = null;
+        $sawZeroTrailer = false;
 
         try {
             while (! feof($fh)) {
@@ -1091,16 +1176,44 @@ final class ReleaseArtifactVerifier
                     return ['error' => 'truncated tar header block', 'entries' => []];
                 }
                 if ($header === str_repeat("\0", 512)) {
+                    $sawZeroTrailer = true;
+                    while (! feof($fh)) {
+                        $rest = fread($fh, 8192);
+                        if ($rest === false || $rest === '') {
+                            break;
+                        }
+                        if (trim($rest, "\0") !== '') {
+                            return ['error' => 'non-zero data after tar EOF zero block', 'entries' => []];
+                        }
+                    }
                     break;
                 }
 
+                // Verify 512-byte header checksum (bytes 148..155)
+                $chksumRaw = trim(str_replace("\0", '', substr($header, 148, 8)));
+                if ($chksumRaw === '' || preg_match('/^[0-7]+$/', $chksumRaw) !== 1) {
+                    return ['error' => 'invalid tar header checksum field', 'entries' => []];
+                }
+                $expectedSum = (int) octdec($chksumRaw);
+                $headerForSum = substr($header, 0, 148) . '        ' . substr($header, 156);
+                $actualSum = 0;
+                for ($i = 0; $i < 512; $i++) {
+                    $actualSum += ord($headerForSum[$i]);
+                }
+                if ($actualSum !== $expectedSum) {
+                    return ['error' => 'tar header checksum mismatch', 'entries' => []];
+                }
+
                 $nameRaw = substr($header, 0, 100);
-                $name = rtrim(explode("\0", $nameRaw, 2)[0], "\0");
+                $name = explode("\0", $nameRaw, 2)[0];
                 $sizeOctal = trim(str_replace("\0", '', substr($header, 124, 12)));
+                if ($sizeOctal !== '' && preg_match('/^[0-7]+$/', $sizeOctal) !== 1) {
+                    return ['error' => 'invalid octal size in tar header', 'entries' => []];
+                }
                 $size = $sizeOctal === '' ? 0 : (int) octdec($sizeOctal);
                 $typeFlag = $header[156];
                 $prefixRaw = substr($header, 345, 155);
-                $prefix = rtrim(explode("\0", $prefixRaw, 2)[0], "\0");
+                $prefix = explode("\0", $prefixRaw, 2)[0];
                 $fullName = $prefix !== '' ? $prefix . '/' . $name : $name;
 
                 $paddedSize = (int) (ceil($size / 512) * 512);
@@ -1110,29 +1223,33 @@ final class ReleaseArtifactVerifier
                 }
                 $payload = $size > 0 && is_string($data) ? substr($data, 0, $size) : '';
 
-                if ($typeFlag === 'x') {
-                    // Parse PAX extended header records: "<len> <key>=<value>\n"
-                    $offset = 0;
-                    $len = strlen($payload);
-                    while ($offset < $len) {
-                        $sp = strpos($payload, ' ', $offset);
-                        if ($sp === false) {
-                            break;
+                if ($typeFlag === 'g') {
+                    $pax = $this->parsePaxRecords($payload);
+                    if ($pax['error'] !== null) {
+                        return ['error' => 'malformed global PAX header: ' . $pax['error'], 'entries' => []];
+                    }
+                    foreach (array_keys($pax['records']) as $k) {
+                        if ($k !== 'comment') {
+                            return ['error' => sprintf('unsupported global PAX override key "%s"', $k), 'entries' => []];
                         }
-                        $recLen = (int) substr($payload, $offset, $sp - $offset);
-                        if ($recLen <= 0 || $offset + $recLen > $len) {
-                            break;
-                        }
-                        $rec = substr($payload, $sp + 1, $recLen - ($sp - $offset) - 2);
-                        if (str_starts_with($rec, 'path=')) {
-                            $nextPaxPath = substr($rec, 5);
-                        }
-                        $offset += $recLen;
                     }
                     continue;
                 }
 
-                if ($typeFlag === 'g') {
+                if ($typeFlag === 'x') {
+                    $pax = $this->parsePaxRecords($payload);
+                    if ($pax['error'] !== null) {
+                        return ['error' => 'malformed local PAX header: ' . $pax['error'], 'entries' => []];
+                    }
+                    $allowedLocalKeys = ['path', 'comment', 'mtime', 'size', 'uid', 'gid', 'uname', 'gname'];
+                    foreach ($pax['records'] as $k => $v) {
+                        if (! in_array($k, $allowedLocalKeys, true)) {
+                            return ['error' => sprintf('unsupported local PAX key "%s"', $k), 'entries' => []];
+                        }
+                        if ($k === 'path') {
+                            $nextPaxPath = $v;
+                        }
+                    }
                     continue;
                 }
 
@@ -1154,7 +1271,48 @@ final class ReleaseArtifactVerifier
             fclose($fh);
         }
 
+        if (! $sawZeroTrailer || $nextPaxPath !== null || $nextLongName !== null) {
+            return ['error' => 'incomplete tar trailer or dangling extended header', 'entries' => []];
+        }
+
         return ['error' => null, 'entries' => $entries];
+    }
+
+    /**
+     * @return array{error: ?string, records: array<string, string>}
+     */
+    private function parsePaxRecords(string $payload): array
+    {
+        $records = [];
+        $offset = 0;
+        $len = strlen($payload);
+        while ($offset < $len) {
+            $sp = strpos($payload, ' ', $offset);
+            if ($sp === false) {
+                return ['error' => 'missing length delimiter', 'records' => []];
+            }
+            $lenStr = substr($payload, $offset, $sp - $offset);
+            if ($lenStr === '' || preg_match('/^[0-9]+$/', $lenStr) !== 1) {
+                return ['error' => 'invalid record length', 'records' => []];
+            }
+            $recLen = (int) $lenStr;
+            if ($recLen < 5 || $offset + $recLen > $len) {
+                return ['error' => 'out-of-bounds record length', 'records' => []];
+            }
+            $rec = substr($payload, $offset, $recLen);
+            if (! str_ends_with($rec, "\n")) {
+                return ['error' => 'record missing trailing newline', 'records' => []];
+            }
+            $body = substr($rec, $sp - $offset + 1, -1);
+            $eq = strpos($body, '=');
+            if ($eq === false || $eq === 0) {
+                return ['error' => 'record missing key=value separator', 'records' => []];
+            }
+            $records[substr($body, 0, $eq)] = substr($body, $eq + 1);
+            $offset += $recLen;
+        }
+
+        return ['error' => null, 'records' => $records];
     }
 
     /**
@@ -1485,6 +1643,7 @@ final class ReleaseArtifactVerifier
         $reviewer = is_scalar($data['reviewer'] ?? null) ? (string) $data['reviewer'] : '';
         $reviewedAt = is_scalar($data['reviewed_at'] ?? null) ? (string) $data['reviewed_at'] : '';
         $workRecordRef = is_scalar($data['work_record_ref'] ?? null) ? trim((string) $data['work_record_ref']) : '';
+        $collectionSha256 = is_scalar($data['collection_sha256'] ?? null) ? trim((string) $data['collection_sha256']) : '';
         $claims = $data['claims'] ?? null;
 
         if ($recordedSchema !== self::SEMANTIC_REVIEW_SCHEMA_VERSION) {
@@ -1540,6 +1699,20 @@ final class ReleaseArtifactVerifier
             return [
                 'status' => 'FAIL',
                 'message' => 'Semantic review evidence must include non-empty work_record_ref binding to an ordinary work record.',
+            ];
+        }
+
+        if (! ReleaseContract::isSha256($collectionSha256)) {
+            return [
+                'status' => 'FAIL',
+                'message' => 'Semantic review evidence must include valid 64-hex collection_sha256 binding to mechanical.json.',
+            ];
+        }
+        $expectedCollectionSha = is_string($archiveDetails['collection_sha256'] ?? null) ? $archiveDetails['collection_sha256'] : null;
+        if ($expectedCollectionSha !== null && $collectionSha256 !== $expectedCollectionSha) {
+            return [
+                'status' => 'FAIL',
+                'message' => 'Semantic review collection_sha256 does not match the retained mechanical.json collection.',
             ];
         }
 
@@ -1652,6 +1825,7 @@ final class ReleaseArtifactVerifier
                 'reviewer' => $reviewer,
                 'reviewed_at' => $reviewedAt,
                 'work_record_ref' => $workRecordRef,
+                'collection_sha256' => $collectionSha256,
                 'disposition' => $disposition,
                 'reviewed_files' => is_array($reviewedFiles) ? $reviewedFiles : [],
                 'reviewed_archives' => is_array($reviewedArchives) ? $reviewedArchives : [],

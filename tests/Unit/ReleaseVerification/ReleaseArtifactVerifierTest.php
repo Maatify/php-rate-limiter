@@ -431,6 +431,7 @@ final class ReleaseArtifactVerifierTest extends TestCase
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => '2026-10-06T20:00:00Z',
             'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
+            'collection_sha256' => hash('sha256', 'fixture-collection'),
             'disposition' => 'APPROVED',
             'claims' => [
                 'readme.release_artifact_identity' => 'CONFIRMED',

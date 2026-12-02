@@ -249,7 +249,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
             'target' => self::TARGET,
             'candidate_sha' => $candidate,
             'repo_path' => $this->repo->path,
-            'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate),
+            'semantic_review_file' => $this->repo->semanticReviewFile(self::TARGET, $candidate, '2026-01-01T00:00:00Z', 'source-only'),
             'reviewed_archives_dir' => $this->repo->retainedArchivesDir(),
             'delivery_policy' => 'source-only',
             'source_only_decision_id' => self::ID,

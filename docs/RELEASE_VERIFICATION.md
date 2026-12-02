@@ -118,7 +118,7 @@ The clean checked-out worktree is still required, but no check reads a filesyste
 Pre-acceptance collection (retains `git-candidate.tar`, `composer-candidate.tar`, and mechanical JSON outside the repo; returns `INSPECTION_ONLY`, never `PASS`):
 
 ```bash
-php scripts/release/verify-release-artifact.php --mode=collect --target=<target> --candidate-sha=<candidate-sha> --output-evidence=<mechanical-json-path> [options]
+php scripts/release/verify-release-artifact.php --mode=collect --target=<target> --candidate-sha=<candidate-sha> --output-evidence=<bundle-dir>/mechanical.json [options]
 ```
 
 Qualifying verification (after Lead review, binding acceptance to the exact reviewed files, archives, and work-record reference):
@@ -162,10 +162,11 @@ One canonical schema (`QualificationEvidenceSchema`) is produced by RAV and enfo
 | `qualification_started_at`, `qualified_at` | strict UTC `YYYY-MM-DDTHH:MM:SSZ`; `semantic_review.reviewed_at ≤ qualification_started_at ≤ qualified_at` |
 | `delivery_policy` | `dist` or `source-only`; anything else fails |
 | `approved_distribution_channel` | credential-free **HTTPS** URL; for `dist` must equal the package-approved channel |
-| `semantic_review` | schema `1.0.0`, matching `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `APPROVED`, `reviewer`, `work_record_ref`, strict-UTC `reviewed_at <= qualification_started_at`, `reviewed_files === content_manifest`, `reviewed_archives` matching `git_archive` & `composer_archive` hashes, all 9 claims `CONFIRMED` |
+| `semantic_review` | schema `1.0.0`, matching `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `APPROVED`, `reviewer`, `work_record_ref`, `collection_sha256` (SHA-256 of `mechanical.json`), strict-UTC `reviewed_at <= qualification_started_at`, `reviewed_files === content_manifest`, `reviewed_archives` matching `git_archive` & `composer_archive` hashes, all 9 claims `CONFIRMED` |
 | `content_manifest` | SHA-256 of exactly the 10 required paths; no malformed/ambiguous paths, no missing or extra entries |
 | `distribution_evidence` | both `git_archive` and `composer_archive` verified (`command`, `exit_code=0`, `archive_sha256`, `entry_count`, `unsupported_entry_types=[]`, `required_files_missing=[]`, `unexpected_entries=[]`, `forbidden_entries=[]`, `archive_content_matches_tree=true`, `release_facing_hashes === content_manifest`), plus `.gitattributes` and `composer.json` `archive.exclude` impact |
-| `rp_obligations` | all 10 LP §20.2 `RP-*` identifiers (`scope=CENTRAL`, authoritative `minimum_components`, `mechanical_checks`, `semantic_claims`, `status=PASS`, confirmed claims) |
+| `mechanical_checks` | retained mechanical check ledger containing all 10 `MANDATORY_MECHANICAL_CHECKS` (`target_version_syntax`, `candidate_sha_and_git`, `package_identity_and_manifest`, `required_files`, `distribution_safety`, `candidate_archive_export`, `readme_artifact_identity`, `changelog_target_allocation`, `security_lifecycle`, `delivery_policy`), each `status=PASS` with non-empty `message` |
+| `rp_obligations` | all 10 LP §20.2 `RP-*` identifiers (`scope=CENTRAL`, authoritative `minimum_components`, `mechanical_checks`, `semantic_claims`, `status=PASS`, confirmed claims & passing mechanical checks) |
 | `source_only_decision` | `null` for `dist`; complete immutable qualification-time evidence for `source-only` (§2.6) |
 
 Missing, empty, malformed, wrong-schema, wrong-target/SHA, partial-manifest, future-dated-review, or incoherent/contradictory evidence is rejected by PAV before any Composer work.
@@ -193,6 +194,7 @@ Pattern matching cannot replace human review of documentation truth, so qualifyi
   "reviewer": "Lead Reviewer",
   "reviewed_at": "YYYY-MM-DDTHH:MM:SSZ",
   "work_record_ref": "https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-...",
+  "collection_sha256": "<sha256-of-mechanical.json>",
   "disposition": "APPROVED",
   "reviewed_files": {
     "CHANGELOG.md": "<sha256>",
@@ -355,11 +357,9 @@ The mode is proven from Composer's installed-package metadata (`installation-sou
 
 When `dist` is installed, every installed release-facing path is compared against its hash in the qualified `composer_archive.release_facing_hashes`; when `source-only` is installed, required files are compared against the qualified `content_manifest` (Git tree blobs). Every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file, reject sensitive/development material, generated investigation outputs, and symbolic links, and retain the proprietary license without a static version in `composer.json`.
 
-On PAV `FAIL`, the cause is classified strictly on evidence (`fault_classification`), defaulting to `undetermined` when cause cannot be established mechanically:
-- `distribution_channel_fault`: only when positive channel/mode/reference evidence shows a channel-layer defect (e.g. exposed `dist` fell back to `source`, or channel served a wrong commit SHA) while qualified content and local Composer setup are intact (channel repair + re-PAV; no new release required).
-- `undetermined`: incomplete/invalid qualification evidence, local/tool/config failure, resolution failure, or installed byte mismatch without independent corroboration (remains `NOT PASS`; ordinary operator reconciliation determines whether channel cache/mirror repair or a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7 is required — never retagging).
+On PAV `FAIL`, without independent corroborating proof, PAV retains all observed symptoms (`checks`, `delivery_evidence`) and classifies `fault_classification` as `undetermined` (`NOT PASS`). Ordinary operator reconciliation determines whether the cause is a distribution-channel fault (channel repair + re-PAV; no new release required) or an immutable published-content fault (requires a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7; never retagging).
 
-PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_VERDICT` by default); only when PAV exposes credible contradiction of exact target package availability (exact package not found on the bound channel or resolved version mismatch — never generic 404s, transitive dependency errors, or local/tool failures), it records `RE-VERIFY` to trigger re-verification under `LIBRARY_PRESENTATION_STANDARD.md` §8.1.2 without automatically declaring Published or Unpublished.
+PAV does not own Publication State (`publication_state_disposition` is `NO_AUTO_VERDICT` by default); only when PAV exposes credible contradiction of exact target package availability (exact package identifier not found on the bound channel or coherent Composer metadata resolved a different version for the exact package — never generic 404s, similarly named packages, missing/ambiguous metadata, or local/tool failures), it records `RE-VERIFY` to trigger re-verification under `LIBRARY_PRESENTATION_STANDARD.md` §8.1.2 without automatically declaring Published or Unpublished.
 
 ---
 

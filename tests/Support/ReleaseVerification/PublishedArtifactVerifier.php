@@ -1145,14 +1145,12 @@ final class PublishedArtifactVerifier
 
     /**
      * Classifies PAV failure cause strictly on evidence under CI_WORKFLOW_STANDARD.md §2.6:
-     * - Default on FAIL is `undetermined` when cause cannot be established mechanically
-     *   (including installed byte mismatches without independent corroboration, and resolution failures).
-     * - `distribution_channel_fault`: only when positive channel/mode/reference evidence shows
-     *   a channel-layer defect (e.g. exposed dist fell back to source, or channel served wrong SHA)
-     *   while qualified content and local Composer setup are intact.
+     * - Without independent corroborating channel/content proof, PAV retains all observed
+     *   symptoms and classifies `undetermined` for ordinary operator reconciliation.
      * - `RE-VERIFY`: triggered only on credible contradiction of exact target package availability
-     *   (exact package not found on bound channel or resolved version mismatch), never on generic
-     *   404s, transitive dependency errors, or local/tool failures.
+     *   (exact package boundary not found on bound channel, or coherent Composer metadata resolved
+     *   a different version for the exact package), never on generic 404s, similarly named packages,
+     *   missing/ambiguous metadata, or local/tool failures.
      *
      * @param array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}> $checks
      * @return array{fault_classification: 'distribution_channel_fault'|'published_content_fault'|'undetermined'|null, publication_state_disposition: 'NO_AUTO_VERDICT'|'RE-VERIFY'}
@@ -1173,47 +1171,35 @@ final class PublishedArtifactVerifier
             }
         }
 
-        $resolutionMsg = strtolower($checks['composer_resolution']['message'] ?? '');
-        $pkgLower = strtolower($package);
+        $resolutionMsg = $checks['composer_resolution']['message'] ?? '';
+        $pkgPattern = preg_quote($package, '/');
         $exactPackageUnavailable = in_array('composer_resolution', $failed, true)
-            && (
-                str_contains($resolutionMsg, 'could not find package ' . $pkgLower)
-                || str_contains($resolutionMsg, 'the requested package ' . $pkgLower . ' could not be found')
-                || str_contains($resolutionMsg, 'no matching package found for ' . $pkgLower)
-            );
-        $disposition = ($exactPackageUnavailable || in_array('resolved_version', $failed, true))
+            && preg_match('/(?:could not find package|the requested package|no matching package found for)\s+' . $pkgPattern . '(?=\s|:|$)/i', $resolutionMsg) === 1;
+
+        $coherentVersionMismatch = false;
+        if (in_array('resolved_version', $failed, true)) {
+            $rvDetails = is_array($checks['resolved_version']['details'] ?? null) ? $checks['resolved_version']['details'] : [];
+            $instPkg = is_string($rvDetails['installed_package'] ?? null) ? $rvDetails['installed_package'] : '';
+            $resVer = is_string($rvDetails['resolved_version'] ?? null) ? $rvDetails['resolved_version'] : '';
+            $lockVer = is_string($rvDetails['lock_version'] ?? null) ? $rvDetails['lock_version'] : null;
+            $reqVer = is_string($rvDetails['requested_version'] ?? null) ? $rvDetails['requested_version'] : '';
+            if (
+                $instPkg === $package
+                && $resVer !== ''
+                && $reqVer !== ''
+                && ($lockVer === null || ReleaseContract::normalizeVersion($lockVer) === ReleaseContract::normalizeVersion($resVer))
+                && ReleaseContract::normalizeVersion($resVer) !== ReleaseContract::normalizeVersion($reqVer)
+            ) {
+                $coherentVersionMismatch = true;
+            }
+        }
+
+        $disposition = ($exactPackageUnavailable || $coherentVersionMismatch)
             ? 'RE-VERIFY'
             : 'NO_AUTO_VERDICT';
 
-        $localOrPreconditionKeys = [
-            'qualification_evidence',
-            'approved_channel',
-            'source_only_decision',
-            'composer_version_evidence',
-            'preferred_install_evidence',
-            'composer_resolution',
-            'installed_metadata',
-            'installed_path',
-            'installed_path_exists',
-            'report_persistence',
-        ];
-        if (array_intersect($failed, $localOrPreconditionKeys) !== [] || $failed === []) {
-            return [
-                'fault_classification' => 'undetermined',
-                'publication_state_disposition' => $disposition,
-            ];
-        }
-
-        $channelKeys = ['installation_mode', 'qualified_reference'];
-        $contentKeys = ['installed_required_files', 'installed_forbidden_content', 'installed_composer_manifest', 'installed_readme_identity', 'content_manifest_correspondence'];
-
-        $hasChannelEvidence = array_intersect($failed, $channelKeys) !== [];
-        $hasContentSymptom = array_intersect($failed, $contentKeys) !== [];
-
-        $fault = ($hasChannelEvidence && ! $hasContentSymptom) ? 'distribution_channel_fault' : 'undetermined';
-
         return [
-            'fault_classification' => $fault,
+            'fault_classification' => 'undetermined',
             'publication_state_disposition' => $disposition,
         ];
     }

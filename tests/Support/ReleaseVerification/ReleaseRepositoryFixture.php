@@ -96,7 +96,7 @@ final class ReleaseRepositoryFixture
      * Writes a semantic review record OUTSIDE the repository (the worktree must stay clean)
      * and retains the collected mechanical.json + dual tar archives for exact binding.
      */
-    public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z'): string
+    public function semanticReviewFile(string $target, string $sha, string $reviewedAt = '2026-01-01T00:00:00Z', string $deliveryPolicy = 'dist'): string
     {
         $retainDir = $this->retainedArchivesDir();
         ReleaseContract::removeTree($retainDir);
@@ -106,10 +106,13 @@ final class ReleaseRepositoryFixture
             'target' => $target,
             'candidate_sha' => $sha,
             'repo_path' => $this->path,
+            'delivery_policy' => $deliveryPolicy,
             'is_qualifying' => false,
             'retain_artifacts_dir' => $retainDir,
         ]);
-        file_put_contents($retainDir . '/mechanical.json', (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $mechanicalPath = $retainDir . '/mechanical.json';
+        file_put_contents($mechanicalPath, (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $collectionSha256 = (string) hash_file('sha256', $mechanicalPath);
 
         $contentManifest = $collected['content_manifest'] ?? [];
         $dist = $collected['distribution_evidence'] ?? [];
@@ -126,6 +129,7 @@ final class ReleaseRepositoryFixture
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => $reviewedAt,
             'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
+            'collection_sha256' => $collectionSha256,
             'disposition' => 'APPROVED',
             'reviewed_files' => $contentManifest,
             'reviewed_archives' => [

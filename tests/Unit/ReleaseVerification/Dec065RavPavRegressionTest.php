@@ -121,7 +121,7 @@ final class Dec065RavPavRegressionTest extends TestCase
             self::assertFileExists($collectDir . '/git-candidate.tar');
             self::assertFileExists($collectDir . '/composer-candidate.tar');
 
-            // Collision: a second collect into the same dir with a new JSON name must FAIL rather than overwrite tarballs
+            // Collision: a second collect into the same dir must FAIL (either EvidenceWriter or existing tarballs)
             $collisionProc = ProcessRunner::run([
                 PHP_BINARY,
                 $cli,
@@ -129,11 +129,11 @@ final class Dec065RavPavRegressionTest extends TestCase
                 '--target=1.2.3',
                 '--candidate-sha=' . $sha,
                 '--repo-path=' . $repo->path,
-                '--output-evidence=' . $collectDir . '/mechanical-2.json',
+                '--output-evidence=' . $mechanicalJson,
                 '--format=json',
-            ]);
+            ], null, null, null, true);
             self::assertNotSame(0, $collisionProc['code']);
-            self::assertStringContainsString('Refusing to overwrite', $collisionProc['output']);
+            self::assertStringContainsString('already exists', $collisionProc['output']);
 
             $collected = json_decode((string) file_get_contents($mechanicalJson), true);
             self::assertIsArray($collected);
@@ -153,6 +153,7 @@ final class Dec065RavPavRegressionTest extends TestCase
                 'reviewer' => 'Lead Reviewer',
                 'reviewed_at' => '2026-01-01T00:00:00Z',
                 'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-test',
+                'collection_sha256' => (string) hash_file('sha256', $mechanicalJson),
                 'disposition' => 'APPROVED',
                 'reviewed_files' => $collected['content_manifest'] ?? [],
                 'reviewed_archives' => [
@@ -163,6 +164,18 @@ final class Dec065RavPavRegressionTest extends TestCase
                 ],
                 'claims' => array_fill_keys(ReleaseContract::REQUIRED_SEMANTIC_CLAIMS, 'CONFIRMED'),
             ], JSON_THROW_ON_ERROR));
+
+            // Absent retained dir on verifyQualifying() must fail closed
+            $noRetainedOut = $this->tempDir . '/no-retained/evidence.json';
+            mkdir(dirname($noRetainedOut), 0777, true);
+            $noRetainedRes = (new ReleaseArtifactVerifier())->verifyQualifying([
+                'target' => '1.2.3',
+                'candidate_sha' => $sha,
+                'repo_path' => $repo->path,
+                'semantic_review_file' => $reviewPath,
+            ], $noRetainedOut);
+            self::assertSame('FAIL', $noRetainedRes['status']);
+            self::assertSame('FAIL', $noRetainedRes['checks']['candidate_archive_export']['status']);
 
             $qualifiedJson = $this->tempDir . '/qualified/evidence.json';
             mkdir(dirname($qualifiedJson), 0777, true);
@@ -181,6 +194,21 @@ final class Dec065RavPavRegressionTest extends TestCase
             $qualified = json_decode((string) file_get_contents($qualifiedJson), true);
             self::assertIsArray($qualified);
             self::assertSame('PASS', $qualified['status'] ?? null);
+
+            // Tamper mechanical.json target_version with unchanged tar hashes -> FAIL
+            $mechData = json_decode((string) file_get_contents($mechanicalJson), true);
+            self::assertIsArray($mechData);
+            $mechData['target_version'] = '9.9.9';
+            file_put_contents($mechanicalJson, (string) json_encode($mechData, JSON_THROW_ON_ERROR));
+            $tamperedRes = (new ReleaseArtifactVerifier())->verify([
+                'target' => '1.2.3',
+                'candidate_sha' => $sha,
+                'repo_path' => $repo->path,
+                'semantic_review_file' => $reviewPath,
+                'reviewed_archives_dir' => $collectDir,
+            ]);
+            self::assertSame('FAIL', $tamperedRes['status']);
+            self::assertSame('FAIL', $tamperedRes['checks']['candidate_archive_export']['status']);
         } finally {
             $repo->cleanup();
         }
@@ -247,10 +275,10 @@ final class Dec065RavPavRegressionTest extends TestCase
                 'target' => '1.2.3',
                 'candidate_sha' => $sha,
                 'repo_path' => $repo->path,
-                'semantic_review_file' => $repo->semanticReviewFile('1.2.3', $sha),
+                'is_qualifying' => false,
             ]);
 
-            self::assertSame('FAIL', $result['status']);
+            self::assertSame('INSPECTION_ONLY', $result['status']);
             self::assertSame('FAIL', $result['checks']['candidate_archive_export']['status']);
             self::assertStringContainsString('composer archive', $result['checks']['candidate_archive_export']['message']);
             $rpDist = $result['rp_obligations']['RP-DIST'] ?? null;
@@ -296,7 +324,22 @@ final class Dec065RavPavRegressionTest extends TestCase
 
         $errors3 = QualificationEvidenceSchema::validate($ev3);
         self::assertNotSame([], $errors3);
-        self::assertStringContainsString('composer_archive_sha256 does not match', implode(' | ', $errors3));
+        // Missing/failing non-RP mandatory check (candidate_sha_and_git) must fail schema & before PAV Composer
+        $ev4 = EvidenceFixtures::validDist('1.2.3');
+        $mech4 = is_array($ev4['mechanical_checks'] ?? null) ? $ev4['mechanical_checks'] : [];
+        $mech4['candidate_sha_and_git'] = ['status' => 'FAIL', 'message' => 'dirty'];
+        $ev4['mechanical_checks'] = $mech4;
+
+        $errors4 = QualificationEvidenceSchema::validate($ev4);
+        self::assertNotSame([], $errors4);
+        self::assertStringContainsString('mandatory check "candidate_sha_and_git"', implode(' | ', $errors4));
+
+        $marker = $this->tempDir . '/non-rp-composer.marker';
+        $pavFail = (new PublishedArtifactVerifier($this->buildFakeComposer($this->tempDir, 'ok', $marker)))->verify([
+            'qualification_evidence' => $ev4,
+        ]);
+        self::assertSame('FAIL', $pavFail['status']);
+        self::assertFileDoesNotExist($marker, 'Composer must not run when mandatory mechanical check failed');
     }
 
     public function testIncompleteLegacySchema200EvidenceIsRejectedBeforePav(): void
@@ -375,23 +418,23 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertSame('undetermined', $notFoundResult['fault_classification']);
         self::assertSame('RE-VERIFY', $notFoundResult['publication_state_disposition']);
 
-        // 4. Generic 404 / unrelated dependency error -> NO_AUTO_VERDICT, undetermined
-        $fakeGeneric404 = $this->buildFakeComposer($fixture, 'resolve-generic-404');
-        $generic404Result = (new PublishedArtifactVerifier($fakeGeneric404))->verify([
+        // 4. Similarly named package or generic 404 -> NO_AUTO_VERDICT, undetermined
+        $fakeSimilarPkg = $this->buildFakeComposer($fixture, 'resolve-similar-pkg');
+        $similarResult = (new PublishedArtifactVerifier($fakeSimilarPkg))->verify([
             'qualification_evidence' => $coherentEvidence,
         ]);
-        self::assertSame('FAIL', $generic404Result['status']);
-        self::assertSame('undetermined', $generic404Result['fault_classification']);
-        self::assertSame('NO_AUTO_VERDICT', $generic404Result['publication_state_disposition']);
+        self::assertSame('FAIL', $similarResult['status']);
+        self::assertSame('undetermined', $similarResult['fault_classification']);
+        self::assertSame('NO_AUTO_VERDICT', $similarResult['publication_state_disposition']);
 
-        // 5. Proven channel fallback (dist exposed, source installed) with intact content -> distribution_channel_fault
+        // 5. Observed source fallback without independent cause proof -> undetermined, NO_AUTO_VERDICT
         $fallbackFixture = $this->buildInstalledFixture('1.2.3', $sha, 'source');
         $fakeFallback = $this->buildFakeComposer($fallbackFixture, 'ok');
         $fallbackResult = (new PublishedArtifactVerifier($fakeFallback))->verify([
             'qualification_evidence' => $coherentEvidence,
         ]);
         self::assertSame('FAIL', $fallbackResult['status']);
-        self::assertSame('distribution_channel_fault', $fallbackResult['fault_classification']);
+        self::assertSame('undetermined', $fallbackResult['fault_classification']);
         self::assertSame('NO_AUTO_VERDICT', $fallbackResult['publication_state_disposition']);
     }
 
@@ -416,7 +459,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         copy($treeDir . '/docs/NOTE.md', $archOutside . '/docs/NOTE.md');
         file_put_contents($archOutside . '/extra/Injected.txt', "unexpected\n");
         $outsideTar = $this->tempDir . '/outside.tar';
-        ProcessRunner::run(['tar', '-cf', $outsideTar, '-C', $archOutside, 'composer.json', 'src', 'docs', 'extra']);
+        ProcessRunner::run(['tar', '--format=ustar', '-cf', $outsideTar, '-C', $archOutside, 'composer.json', 'src', 'docs', 'extra']);
 
         $extract1 = $this->tempDir . '/ex1';
         mkdir($extract1, 0777, true);
@@ -432,7 +475,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         copy($treeDir . '/src/A.php', $archChanged . '/src/A.php');
         file_put_contents($archChanged . '/docs/NOTE.md', "Drifted note\n");
         $changedTar = $this->tempDir . '/changed.tar';
-        ProcessRunner::run(['tar', '-cf', $changedTar, '-C', $archChanged, 'composer.json', 'src', 'docs']);
+        ProcessRunner::run(['tar', '--format=ustar', '-cf', $changedTar, '-C', $archChanged, 'composer.json', 'src', 'docs']);
 
         $extract2 = $this->tempDir . '/ex2';
         mkdir($extract2, 0777, true);
@@ -444,8 +487,8 @@ final class Dec065RavPavRegressionTest extends TestCase
         $part1 = $this->tempDir . '/part1.tar';
         $part2 = $this->tempDir . '/part2.tar';
         $dupTar = $this->tempDir . '/dup.tar';
-        ProcessRunner::run(['tar', '-cf', $part1, '-C', $treeDir, 'composer.json', 'src']);
-        ProcessRunner::run(['tar', '-cf', $part2, '-C', $treeDir, 'composer.json']);
+        ProcessRunner::run(['tar', '--format=ustar', '-cf', $part1, '-C', $treeDir, 'composer.json', 'src']);
+        ProcessRunner::run(['tar', '--format=ustar', '-cf', $part2, '-C', $treeDir, 'composer.json']);
         // Concatenate tar archives (strip trailing 1024-byte EOF zero blocks from part1)
         $p1Bytes = (string) file_get_contents($part1);
         $p1Trimmed = rtrim($p1Bytes, "\0");
@@ -465,7 +508,7 @@ final class Dec065RavPavRegressionTest extends TestCase
         copy($treeDir . '/composer.json', $symSrc . '/composer.json');
         symlink('/etc/passwd', $symSrc . '/src/evil-link');
         $symTar = $this->tempDir . '/sym.tar';
-        ProcessRunner::run(['tar', '-cf', $symTar, '-C', $symSrc, 'composer.json', 'src']);
+        ProcessRunner::run(['tar', '--format=ustar', '-cf', $symTar, '-C', $symSrc, 'composer.json', 'src']);
 
         $extract4 = $this->tempDir . '/ex4';
         mkdir($extract4, 0777, true);
@@ -473,6 +516,52 @@ final class Dec065RavPavRegressionTest extends TestCase
         self::assertNotSame([], $resSym['problems']);
         self::assertStringContainsString('unsupported entry type', implode(' ', $resSym['problems']));
         self::assertFileDoesNotExist($extract4 . '/src/evil-link', 'Symlink tar must never be extracted');
+
+        // 5. Global PAX ("g") path= override -> rejected BEFORE extraction (no extractor disagreement)
+        $paxGlobalTar = $this->tempDir . '/global-pax.tar';
+        $paxPayload = "18 path=other.txt\n";
+        $paxArchiveBytes = $this->buildRawTarBlock('pax_global_header', 'g', $paxPayload)
+            . $this->buildRawTarBlock('original.txt', '0', 'test')
+            . str_repeat("\0", 1024);
+        file_put_contents($paxGlobalTar, $paxArchiveBytes);
+
+        $extract5 = $this->tempDir . '/ex5';
+        mkdir($extract5, 0777, true);
+        $resGlobalPax = $verifier->inspectTarArchive($paxGlobalTar, $extract5, $treeDir, ['composer.json', 'src/A.php'], 'test', 'git-archive', 'tar', 0);
+        self::assertNotSame([], $resGlobalPax['problems']);
+        self::assertStringContainsString('unsupported global PAX override', implode(' ', $resGlobalPax['problems']));
+        self::assertFileDoesNotExist($extract5 . '/original.txt');
+        self::assertFileDoesNotExist($extract5 . '/other.txt');
+    }
+
+    private function buildRawTarBlock(string $name, string $typeFlag, string $payload): string
+    {
+        $size = strlen($payload);
+        $header = str_pad(substr($name, 0, 100), 100, "\0")
+            . str_pad('0000644', 7, '0', STR_PAD_LEFT) . "\0"
+            . str_pad('0000000', 7, '0', STR_PAD_LEFT) . "\0"
+            . str_pad('0000000', 7, '0', STR_PAD_LEFT) . "\0"
+            . str_pad(decoct($size), 11, '0', STR_PAD_LEFT) . "\0"
+            . str_pad(decoct(0), 11, '0', STR_PAD_LEFT) . "\0"
+            . '        '
+            . $typeFlag
+            . str_repeat("\0", 100)
+            . "ustar\0" . '00'
+            . str_repeat("\0", 32)
+            . str_repeat("\0", 32)
+            . str_repeat("\0", 8)
+            . str_repeat("\0", 8)
+            . str_repeat("\0", 155)
+            . str_repeat("\0", 12);
+        $sum = 0;
+        for ($i = 0; $i < 512; $i++) {
+            $sum += ord($header[$i]);
+        }
+        $chk = str_pad(decoct($sum), 6, '0', STR_PAD_LEFT) . "\0 ";
+        $header = substr($header, 0, 148) . $chk . substr($header, 156);
+        $paddedLen = (int) (ceil($size / 512) * 512);
+
+        return $header . str_pad($payload, $paddedLen, "\0");
     }
 
     public function testRpClStructEnforcesUniquenessAndPositionWithoutMixingBAndRpInstallRequiresExactCommand(): void
@@ -547,8 +636,8 @@ final class Dec065RavPavRegressionTest extends TestCase
                   echo "Could not find package maatify/php-rate-limiter at version 1.2.3"
                   exit 2
                 fi
-                if [ "%s" = "resolve-generic-404" ]; then
-                  echo "The https://repo.example.test/p2/other/dep.json file could not be downloaded (HTTP/2 404)"
+                if [ "%s" = "resolve-similar-pkg" ]; then
+                  echo "Could not find package maatify/php-rate-limiter-extra at version 1.2.3"
                   exit 2
                 fi
                 cp -R "%s/." "$PWD/" ;;

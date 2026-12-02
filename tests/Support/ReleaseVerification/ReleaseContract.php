@@ -136,6 +136,24 @@ final class ReleaseContract
         ],
     ];
 
+    /**
+     * All mandatory mechanical checks that must be present and PASS in qualifying evidence.
+     *
+     * @var list<string>
+     */
+    public const array MANDATORY_MECHANICAL_CHECKS = [
+        'target_version_syntax',
+        'candidate_sha_and_git',
+        'package_identity_and_manifest',
+        'required_files',
+        'distribution_safety',
+        'candidate_archive_export',
+        'readme_artifact_identity',
+        'changelog_target_allocation',
+        'security_lifecycle',
+        'delivery_policy',
+    ];
+
     public static function isSha(string $value): bool
     {
         return (bool) preg_match('/^[0-9a-f]{40}$/iD', $value);

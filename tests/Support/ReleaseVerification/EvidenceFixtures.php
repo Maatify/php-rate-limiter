@@ -23,6 +23,12 @@ final class EvidenceFixtures
 
         $rpObligations = [];
         $mechanicalChecks = [];
+        foreach (ReleaseContract::MANDATORY_MECHANICAL_CHECKS as $checkKey) {
+            $mechanicalChecks[$checkKey] = [
+                'status' => 'PASS',
+                'message' => 'Verified ' . $checkKey . '.',
+            ];
+        }
         foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $rpObligations[$id] = [
                 'scope' => $spec['scope'],
@@ -31,12 +37,6 @@ final class EvidenceFixtures
                 'mechanical_checks' => $spec['mechanical_checks'],
                 'semantic_claims' => $spec['semantic_claims'],
             ];
-            foreach ($spec['mechanical_checks'] as $checkKey) {
-                $mechanicalChecks[$checkKey] = [
-                    'status' => 'PASS',
-                    'message' => 'Verified ' . $checkKey . '.',
-                ];
-            }
         }
 
         $gitArchiveSha256 = hash('sha256', 'git-archive:' . $target . ':' . $sha);
@@ -79,6 +79,7 @@ final class EvidenceFixtures
                 'reviewer' => 'Lead Reviewer',
                 'reviewed_at' => '2026-10-06T19:00:00Z',
                 'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
+                'collection_sha256' => hash('sha256', 'collection:' . $target . ':' . $sha),
                 'disposition' => 'APPROVED',
                 'reviewed_files' => $manifest,
                 'reviewed_archives' => [

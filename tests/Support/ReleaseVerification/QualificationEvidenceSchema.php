@@ -192,6 +192,9 @@ final class QualificationEvidenceSchema
         if (trim($get('work_record_ref')) === '') {
             $errors[] = 'semantic_review lacks work_record_ref binding to an ordinary work record';
         }
+        if (! ReleaseContract::isSha256($get('collection_sha256'))) {
+            $errors[] = 'semantic_review collection_sha256 is missing or invalid';
+        }
         $reviewedAt = ReleaseContract::parseTimestamp($get('reviewed_at'));
         if ($get('reviewer') === '' || $reviewedAt === null) {
             $errors[] = 'semantic_review lacks reviewer identity or a valid reviewed_at timestamp';
@@ -356,6 +359,12 @@ final class QualificationEvidenceSchema
         }
         $claims = is_array($review['claims'] ?? null) ? $review['claims'] : [];
         $errors = [];
+        foreach (ReleaseContract::MANDATORY_MECHANICAL_CHECKS as $mandatoryKey) {
+            $node = $mechanicalChecks[$mandatoryKey] ?? null;
+            if (! is_array($node) || ($node['status'] ?? null) !== 'PASS' || ! is_string($node['message'] ?? null) || trim($node['message']) === '') {
+                $errors[] = sprintf('mechanical_checks missing or non-PASS mandatory check "%s"', $mandatoryKey);
+            }
+        }
         foreach (ReleaseContract::RP_OBLIGATION_SPEC as $id => $spec) {
             $entry = $obligations[$id] ?? null;
             if (! is_array($entry)) {

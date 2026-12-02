@@ -111,10 +111,17 @@ if ($mode === 'collect') {
         fwrite(STDERR, $collectDest['message'] . "\n");
         exit(2);
     }
-    $verifyOptions['retain_artifacts_dir'] = dirname((string) $collectDest['path']);
+    if (basename((string) $collectDest['path']) !== 'mechanical.json') {
+        fwrite(STDERR, "In collect mode, --output-evidence must end with /mechanical.json so the retained bundle matches --reviewed-archives-dir.\n");
+        exit(2);
+    }
+    $bundleDir = dirname((string) $collectDest['path']);
+    $verifyOptions['retain_artifacts_dir'] = $bundleDir;
     $result = $verifier->verify($verifyOptions);
     $write = $writer->write($evidenceDestination, $result, $repoRoot);
     if ($write['status'] === 'FAIL') {
+        @unlink($bundleDir . '/git-candidate.tar');
+        @unlink($bundleDir . '/composer-candidate.tar');
         fwrite(STDERR, $write['message'] . "\n");
         exit(1);
     }

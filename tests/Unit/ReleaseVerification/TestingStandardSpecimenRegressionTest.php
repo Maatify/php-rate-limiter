@@ -515,7 +515,9 @@ PHP;
             'is_qualifying' => false,
             'retain_artifacts_dir' => $retainDir,
         ]);
-        file_put_contents($retainDir . '/mechanical.json', (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $mechanicalPath = $retainDir . '/mechanical.json';
+        file_put_contents($mechanicalPath, (string) json_encode($collected, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $collectionSha256 = (string) hash_file('sha256', $mechanicalPath);
         $contentManifest = $collected['content_manifest'] ?? [];
         $dist = $collected['distribution_evidence'] ?? [];
         $gitArch = is_array($dist['git_archive'] ?? null) ? $dist['git_archive'] : [];
@@ -530,6 +532,7 @@ PHP;
             'reviewer' => 'Lead Reviewer <lead@maatify.dev>',
             'reviewed_at' => '2026-12-01T20:00:00Z',
             'work_record_ref' => 'https://github.com/Maatify/php-rate-limiter/issues/334#issuecomment-fixture',
+            'collection_sha256' => $collectionSha256,
             'disposition' => $disposition,
             'reviewed_files' => $contentManifest,
             'reviewed_archives' => [
