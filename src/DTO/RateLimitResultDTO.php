@@ -19,14 +19,14 @@ final readonly class RateLimitResultDTO implements \JsonSerializable
      * @param string $decision One of the DECISION_* constants.
      * @param ?int $blockLevel Applied level, or null when no block was selected.
      * @param ?int $retryAfter Seconds until retry, when applicable.
-     * @param string $failureMode NORMAL, DEGRADED_MODE, or FAIL_OPEN/FAIL_CLOSED.
+     * @param string $failureMode One of `NORMAL`, `DEGRADED_MODE`, `FAIL_OPEN`, or `FAIL_CLOSED`.
      * @param ?RateLimitMetadataDTO $metadata Optional outcome diagnostics.
      */
     public function __construct(
         public string $decision,
         public ?int $blockLevel,
         public ?int $retryAfter, // in seconds
-        public string $failureMode, // NORMAL, DEGRADED, FAIL_OPEN
+        public string $failureMode, // NORMAL, DEGRADED_MODE, FAIL_OPEN, FAIL_CLOSED
         public ?RateLimitMetadataDTO $metadata = null,
     ) {}
 

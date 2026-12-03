@@ -100,8 +100,10 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * Run one request of an opted policy (lane, evaluation and reservation) as one atomic save when the store offers it
-     * (DEC-037); other stores run it as it is.
+     * Run one request of an opted policy (lane, evaluation and reservation) inside one request-atomic scope when the
+     * admission store offers `RequestAtomicStoreInterface` (DEC-037 / DEC-051); other stores run sequentially.
+     * Whole-request atomicity across both admission and pipeline state holds only when both share the same
+     * `RequestAtomicStoreInterface` instance; separate store instances do not form a cross-store transaction.
      *
      * @template T
      * @param callable(): T $request
@@ -251,8 +253,10 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Verify the v2 permit and its context commitment before touching the store, then atomically claim the permit with
-     * the outcome (DEC-048 D6). Returns the lane of the admission when the claim is accepted (the store has applied the
-     * outcome and the caller scores it exactly once), or the non-applied result of the claim (no scoring, no exception).
+     * the outcome (DEC-048 D6). Returns the lane of the admission when the claim is accepted (enabling at-most-once
+     * committed scoring under the normal pipeline contract; the independent claim/settlement is already committed
+     * even if a subsequent scoring save is refused or has an unknown transport outcome per DEC-051), or the
+     * non-applied result of the claim (no scoring, no exception).
      */
     public function applyOutcome(
         string $policyName,

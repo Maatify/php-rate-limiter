@@ -265,8 +265,14 @@ class EvaluationPipeline
     /**
      * Evaluate a command and return the winning allow or block decision.
      *
-     * Normal candidates are aggregated before budget enforcement, and only
-     * winning candidates are persisted as blocks.
+     * Normal candidates are aggregated before budget enforcement: winning-class
+     * selection determines the returned decision, block level, and retryAfter,
+     * and normally only winning-class candidates are persisted as blocks, with
+     * two deliberate exceptions: `API_OVERUSE` policies persist all scope-specific
+     * candidates, and trusted-authentication advisory K1 blocks are persisted
+     * independently (even when the final decision is `ALLOW`) to protect
+     * untrusted traffic. Budget `SOFT_BLOCK` does not contribute to `HARD_BLOCK`
+     * aggregation and is not persisted as a block.
      *
      * The optional admission lane is a call parameter, never object state.
      * `null` is today's behaviour, byte for byte, and ignores any instance id
@@ -279,11 +285,13 @@ class EvaluationPipeline
      * instance id when the device carries one.
      *
      * When the store implements `RequestAtomicStoreInterface` and is also the correlation store (`requestStore()`),
-     * the whole evaluation runs through `transactRequest()`: every write is held back and saved together, or not at
-     * all, and the evaluation is repeated from a fresh read when another request changed state it read (DEC-037).
-     * Any other store keeps the sequential writes. A lane given for a policy without the admission capability is
-     * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
-     * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
+     * the evaluation runs through `transactRequest()`: held writes within that shared store are buffered and
+     * committed together, or discarded when the commit check fails or recalculation attempts are exhausted
+     * (DEC-037 / DEC-051; independent out-of-band operations such as prior admission permit settlement remain
+     * committed). Any other store (or separate store/correlation instances) keeps sequential writes. A lane given
+     * for a policy without the admission capability is refused with `RateLimiterException` before any store access.
+     * When the store's recalculation bound is reached, `RateLimitConcurrencyException` is thrown with no held
+     * writes saved; the engine answers it with its concurrency block.
      */
     public function process(
         BlockPolicyInterface $policy,
@@ -2451,16 +2459,21 @@ class EvaluationPipeline
     }
 
     /**
-     * Persists the blocks of the winning candidates.
+     * Persists block candidates according to the active persistence mode:
+     * normally only winning-class candidates (`$persistAllCandidates === false`),
+     * or all scope-specific candidates for `API_OVERUSE` (`$persistAllCandidates === true`).
+     * Trusted-authentication advisory K1 candidates are persisted via a separate call.
      *
      * DEC-029: the K4 punishment publication behind the DEC-007 generation
      * fence makes at most PUBLICATION_ATTEMPTS calls and reads the coherent
      * snapshot between calls (so at most one read fewer than calls). It never
-     * throws RateLimitConcurrencyException: by then the request's K4 mutation
-     * and K5 increment are committed, so the failure must not be reported as
-     * "nothing recorded". A publication that is still not applied is reported
-     * per key in the return value and the block is left to the first later
-     * publisher that succeeds; no committed write is rolled back.
+     * throws RateLimitConcurrencyException: on sequential stores the request's
+     * K4 mutation and K5 increment are already committed (while inside a
+     * request-atomic overlay they remain held until final commit), so the
+     * bounded K4 publication deferral must not be misreported as a concurrency
+     * exhaustion. A publication that is still not applied is reported per key in
+     * the return value and the block is left to the first later publisher that
+     * succeeds; no already-committed sequential write is rolled back.
      *
      * - PUBLICATION_DEFERRED: the budget is exhausted, or no snapshot is
      *   readable. The caller keeps the decision it computed from the state

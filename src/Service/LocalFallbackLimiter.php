@@ -51,12 +51,17 @@ class LocalFallbackLimiter
     private static array $trackedSubjectExpiries = [];
 
     /**
-     * Return whether the fallback window still permits the request.
+     * Evaluate and consume the process-local fallback window for the request.
      *
-     * Each rule in the policy's effective configuration is evaluated
-     * independently and namespaced by policy identity, so different reusable
-     * policies never share process-local counters even when their numeric
-     * values are identical.
+     * This method mutates process-local fallback counters (and performs expired-entry
+     * GC) when `$mode` is `DEGRADED_MODE` or `FAIL_OPEN`; it is NOT a read-only
+     * pre-check and must not be called in a check-then-consume pattern or treated as
+     * a standalone policy decision. When `$mode` is neither `DEGRADED_MODE` nor
+     * `FAIL_OPEN` (including `FAIL_CLOSED`), `evaluate()` returns `null` (no fallback
+     * quota is applied, so `check()` returns `true`); the engine handles `FAIL_CLOSED`
+     * without calling this method. When a policy has no applicable fallback rules in
+     * `DEGRADED_MODE`/`FAIL_OPEN`, it denies conservatively. Each rule is evaluated
+     * independently and namespaced by policy identity.
      */
     public static function check(ClockInterface $clock, BlockPolicyInterface $policy, string $mode, string $ip, ?string $accountId = null, string $ua = ''): bool
     {

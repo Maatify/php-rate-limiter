@@ -23,7 +23,14 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * independently of outer key, fingerprint, and state secrets: the current binding key signs, and the current
  * and at most one previous binding key verify. Legacy v1 tokens are unconditionally rejected.
  *
- * Verification never throws on a bad credential; it returns a verdict. Anything but VALID means "not proven".
+ * Consumer-facing API: Hosts use `encode()` and `verify()` for admission credentials.
+ * The low-level permit helpers (`signPermitToken()` / `verifyPermitToken()`) provide
+ * bounded MAC framing only for internal runtime use (`AdmissionRuntime` owns permit
+ * JSON schema, token version, lane, commitment, and atomic store claim verification);
+ * Hosts must not mint or accept permits directly.
+ *
+ * Verification never throws on a bad credential; it returns a verdict (only a negative
+ * `$now` raises `RateLimiterException`). Anything other than VALID means "not proven".
  */
 final class AdmissionCredentialCodec
 {
@@ -202,8 +209,9 @@ final class AdmissionCredentialCodec
     }
 
     /**
-     * Sign a bounded v2 permit-token payload with the current binding key under the framed permit MAC domain
-     * (DEC-048 D5/D6), enforcing the 512-character maximum token length.
+     * Low-level internal helper: sign an opaque v2 permit-token payload with the current binding key under the framed
+     * permit MAC domain (DEC-048 D5/D6), enforcing the 512-character maximum token length. Does not construct or
+     * validate the permit JSON schema; Hosts must not mint permits directly.
      *
      * @throws RateLimiterException when the encoded signed permit token exceeds 512 characters.
      */
@@ -219,8 +227,12 @@ final class AdmissionCredentialCodec
     }
 
     /**
-     * Return the payload of a bounded v2 permit token signed by the current or previous binding key within this
-     * trust context, else null (never throws). Rejects tokens over 512 characters and all legacy v1 tokens.
+     * Low-level internal helper: verify size, framing, base64url encoding, and v2 permit MAC under the current or
+     * previous binding key and return the raw payload string, or `null` (never throws). Rejects tokens over 512
+     * characters and all legacy v1 tokens.
+     *
+     * A non-null return proves MAC authenticity only—NOT a valid permit verdict. Permit JSON schema, token version,
+     * lane, context commitment, deadline/retention, and atomic claim status are enforced by `AdmissionRuntime`.
      */
     public function verifyPermitToken(string $token): ?string
     {

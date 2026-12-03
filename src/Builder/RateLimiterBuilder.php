@@ -319,14 +319,14 @@ final class RateLimiterBuilder
      * never uses. It also does not weaken or change build() or any of its
      * fail-fast behavior.
      *
-     * It does require the one capability Operational Read uses: the read-only
-     * block and budget reads of OperationalReadOnlyStoreInterface, which leave an
-     * expired key where it is (#185, F-185-26, DEC-032). A store without it fails
-     * here, with a message that names the interface; there is no fallback to
-     * checkBlock()/getBudget(), which delete an expired key as they read it.
+     * It requires the read-only block and budget reads of `OperationalReadOnlyStoreInterface`
+     * on both the root store and its E1 account view (`E1KeyspaceStoreInterface`), leaving
+     * expired keys untouched (#185, F-185-26, DEC-032). A store without `OperationalReadOnlyStoreInterface`
+     * or without a compatible E1 account view fails here; there is no fallback to `checkBlock()`/`getBudget()`,
+     * which may delete expired keys on read.
      *
-     * @throws RateLimiterException When the rate-limit store does not implement
-     *     OperationalReadOnlyStoreInterface.
+     * @throws RateLimiterException When the rate-limit store or its E1 account view does not
+     *     implement `OperationalReadOnlyStoreInterface` or `E1KeyspaceStoreInterface`.
      */
     public function buildOperationalReader(): CompositeRateLimitOperationalReaderInterface
     {

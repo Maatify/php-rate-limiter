@@ -22,11 +22,21 @@ interface SimpleRateLimiterInterface
      * decision. The default cost preserves existing callers; limit and
      * remaining are quota/consumption units, not merely call counts.
      *
+     * On a normal completed consume (whether allowed or quota-denied), the full
+     * cost is persisted. However, if adding `$cost` to the active (or seeded)
+     * counter would exceed the native PHP integer bound (`PHP_INT_MAX`), the
+     * store refuses the operation before mutating state rather than wrapping or
+     * silently denying as a normal quota exhaustion; that refusal propagates as
+     * an exception (not a quota denial and not a typed `FAIL_CLOSED` result;
+     * on Redis executors, server error replies propagate according to the
+     * configured executor's exception type per DEC-018).
+     *
      * @throws RateLimiterException When the policy name is unregistered, the
      *     subject is blank, cost is not positive, a required rotation-
-     *     migration storage capability is missing, or the effective reset
-     *     boundary cannot be represented as a PHP integer. Contract failures
-     *     are exceptions, not quota decisions or FAIL_CLOSED results.
+     *     migration storage capability is missing, the effective reset
+     *     boundary or resulting counter cannot be represented as a PHP integer,
+     *     or persisted state is malformed. Contract failures are exceptions,
+     *     not quota decisions or FAIL_CLOSED results.
      */
     public function consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO;
 }

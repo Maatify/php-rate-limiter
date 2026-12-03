@@ -31,8 +31,13 @@ use Maatify\RateLimiter\Service\KeyPreimageFraming;
  * stored state is a Lua error reply `malformed admission state: …`, returned before any write. The reference test executor
  * (`RespRedisCommandExecutor`) raises it as `RateLimiterException`; a Host executor whose client throws on an error reply
  * (phpredis: `RedisException`) propagates that exception unchanged, as `RedisCommandExecutorInterface` requires. It is
- * never a `BackendFailureException` and never a fallback. A refusal writes nothing, never prunes, and a previous
- * generation is never written. Every key carries the namespace hash tag, so all admission keys of a namespace (hence of
+ * never a `BackendFailureException` and never a fallback. A refusal writes nothing, never prunes, and a `previousKey`
+ * passed for read-only rotation fallback during reservation is never written. As a deliberate narrow exception on
+ * outcome settlement (DEC-049 §4), when a proven-lane permit was issued under a previous outer key secret,
+ * `AdmissionRuntime` attaches an explicit release scope for the distinct previous-derived pending-permit (`ppend`) key
+ * so settlement removes the permit member from that key as well (direct storage primitives operate strictly on the
+ * scopes supplied; runtime outcome scope selection decides which scopes are attached, e.g. proven-lane D8 success does
+ * not attach the failure-set scope). Every key carries the namespace hash tag, so all admission keys of a namespace (hence of
  * every verifier class) share one hash slot on the single, non-clustered Redis the store supports.
  *
  * Failure classification stays with the Host executor: `BackendFailureException` and every other throwable propagate

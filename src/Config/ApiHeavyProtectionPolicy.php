@@ -38,7 +38,16 @@ class ApiHeavyProtectionPolicy implements BlockPolicyInterface, PolicyCapability
     private array $limits;
 
     /**
-     * @param array<string, int> $limits
+     * Configure score thresholds for the API-heavy scopes (`k1`, `k2`, `k3`).
+     *
+     * Recognized keys and defaults: `'k2' => 120` (L1 only; L2/L3 disabled),
+     * `'k3' => 300` (L1/L2; L3 disabled), `'k1' => 600` (L1/L2/L3). Partial maps
+     * override only the supplied keys and keep defaults for the rest; unknown keys
+     * have no effect. Values are score thresholds (not guaranteed request counts
+     * and not local-fallback limits) and are validated when the policy is
+     * registered with `RateLimiterEngine`.
+     *
+     * @param array{k1?: int, k2?: int, k3?: int}|array<string, int> $limits
      */
     public function __construct(array $limits = [])
     {

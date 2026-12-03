@@ -8,15 +8,19 @@ namespace Maatify\RateLimiter\Repository\Redis;
  * Lua building blocks of the request-atomic transaction used by
  * {@see RedisFullCapabilityStore::transactRequest()}.
  *
- * Every store script of one request runs unchanged against a request overlay:
+ * Store scripts executed inside an active overlay run unchanged against the
+ * request overlay (direct out-of-band operations such as `PING` and independent
+ * admission permit claim/settlement bypass the overlay and execute directly):
  * `redis.call` / `redis.pcall` are replaced by an implementation that reads
  * live state once per key, keeps every later read and write in the overlay,
  * and never issues a write command. Each evaluation returns the changed or
- * newly read key states, which PHP keeps and sends back with the next call, so
- * every step sees the results of the earlier steps exactly as it would after a
- * real write. When the whole request has been evaluated, one commit script
- * compares every key it read with the state it was built on, and only if all
- * of them still match applies every change in one batch.
+ * newly read key states (or an incomplete-load marker if a live read fails,
+ * per DEC-051), which PHP keeps and sends back with the next call. When the
+ * whole request has been evaluated with a complete read set, one commit script
+ * validates physical Redis `TIME`, compares every read key's fingerprint,
+ * checks exact-expiry and write-plan invariants, and only if all checks pass
+ * applies the held writes in one batch (no rollback is promised once Redis
+ * begins applying writes).
  *
  * @internal
  */

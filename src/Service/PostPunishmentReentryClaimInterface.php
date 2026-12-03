@@ -10,13 +10,17 @@ use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 interface PostPunishmentReentryClaimInterface
 {
     /**
-     * Atomically consumes the supplied public lifecycle identity for a policy.
+     * Atomically consumes the supplied public lifecycle identity at most once for a policy (DEC-007).
      *
      * The context and policy select the logical current/previous K4 namespace.
-     * A stale, expired, mismatched, absent, or already-consumed identity
-     * returns false; valid evidence returns true and cannot be claimed again.
-     * Backend corruption or an unavailable required capability follows the
-     * package exception/failure path.
+     * - `true`: the one-shot marker was accepted and consumed by this call; the Host
+     *   may now perform its own application-side handoff (which is NOT atomic with
+     *   the package marker).
+     * - `false`: the identity was stale, expired, mismatched, absent, or already
+     *   consumed; `false` does NOT confirm that a prior Host-side effect completed.
+     * - Exception: malformed persisted state, missing capability, or backend/transport
+     *   failure follows the package exception path; an exception or lost reply does
+     *   not guarantee that the marker remained unconsumed.
      */
     public function claimPostPunishmentReentry(RateLimitContextDTO $context, string $policyName, string $reentryId): bool;
 }

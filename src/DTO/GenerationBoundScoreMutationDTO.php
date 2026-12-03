@@ -16,7 +16,9 @@ final readonly class GenerationBoundScoreMutationDTO implements \JsonSerializabl
     /**
      * @param bool $applied Whether the optimistic mutation won its state fence.
      * @param ?GenerationBoundScoreStateDTO $state The new state only when
-     * applied is true.
+     * applied is true; must be null when applied is false.
+     *
+     * @throws \InvalidArgumentException When `$applied` and `$state !== null` disagree.
      */
     public function __construct(public bool $applied, public ?GenerationBoundScoreStateDTO $state)
     {

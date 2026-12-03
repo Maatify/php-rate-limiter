@@ -23,7 +23,14 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
     ) {}
 
     /**
-     * Resolve normalized identity, confidence, and generation provenance.
+     * Resolve normalized identity, confidence (`HIGH` for trusted session, `MEDIUM` for
+     * client fingerprint, `LOW` otherwise), and current/previous generation hashes.
+     *
+     * Fingerprints are correlation signals only and never confer authentication.
+     * Rejects invalid client fingerprint payloads (non-scalar values or non-finite floats)
+     * with `RateLimiterException`.
+     *
+     * @throws RateLimiterException
      */
     public function resolve(RateLimitContextDTO $context): DeviceIdentityDTO
     {
