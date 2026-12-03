@@ -322,7 +322,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
         );
         $cooldownRemainingSeconds = $cooldown === null
             ? 0
-            : max(0, $cooldown->updatedAt + $config->cooldown_seconds - $this->hostNow()->getTimestamp());
+            : self::remainingCooldownSeconds($cooldown->updatedAt, $config->cooldown_seconds, $this->hostNow()->getTimestamp());
 
         return new RateLimitOperationalBudgetDTO(
             $accountBudget,
@@ -390,7 +390,20 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
 
     private function isWithinBudgetEpoch(BudgetStateDTO $state): bool
     {
-        return $state->epochStart + self::BUDGET_EPOCH_SECONDS > $this->hostNow()->getTimestamp();
+        $now = $this->hostNow()->getTimestamp();
+
+        return $now < $state->epochStart || ($now - $state->epochStart) < self::BUDGET_EPOCH_SECONDS;
+    }
+
+    private static function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds, int $now): int
+    {
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining');
     }
 
     private function microCapKey(string $policyName, string $accountId, ?string $k5Material, string $secret, ?AdmissionLaneEnum $lane): ?string

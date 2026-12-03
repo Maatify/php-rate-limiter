@@ -397,6 +397,9 @@ class CircuitBreaker implements OwnedResources
 
         $signals = [FailureSignalDTO::TYPE_CB_OPENED];
         if (count($reEntries) > self::RE_ENTRY_LIMIT && $failClosedUntil <= $now) {
+            if ($now > PHP_INT_MAX - self::FAIL_CLOSED_DURATION) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker fail-closed guard expiry is not representable as a native integer.');
+            }
             $failClosedUntil = $now + self::FAIL_CLOSED_DURATION;
             $signals[] = FailureSignalDTO::TYPE_CB_RE_ENTRY_VIOLATION;
         }
@@ -482,6 +485,9 @@ class CircuitBreaker implements OwnedResources
             if ($expiresAt > $now) {
                 return false;
             }
+            if ($now > PHP_INT_MAX - self::PROBE_LEASE) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker local probe lease expiry is not representable as a native integer.');
+            }
 
             $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
 
@@ -498,6 +504,9 @@ class CircuitBreaker implements OwnedResources
             $expiresAt = $this->emergencyProbeLeases[$policyName] ?? 0;
             if ($expiresAt > $now) {
                 return false;
+            }
+            if ($now > PHP_INT_MAX - self::PROBE_LEASE) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker local probe lease expiry is not representable as a native integer.');
             }
             $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
 

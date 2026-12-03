@@ -221,9 +221,14 @@ class LocalFallbackLimiter
                 unset(self::$counters[$bucketKey]);
             }
         }
-        foreach (self::$trackedSubjects as $populationKey => $_subjects) {
-            $expiry = self::$trackedSubjectExpiries[$populationKey] ?? null;
-            if ($expiry === null || self::hasExpired($now, $expiry['createdAt'], $expiry['lifetime'])) {
+        foreach (self::$trackedSubjects as $populationKey => $subjects) {
+            foreach (array_keys($subjects) as $subject) {
+                $bucketKey = "{$populationKey}:subject:" . hash('sha256', (string) $subject);
+                if (! isset(self::$counters[$bucketKey])) {
+                    unset(self::$trackedSubjects[$populationKey][$subject]);
+                }
+            }
+            if (self::$trackedSubjects[$populationKey] === []) {
                 unset(self::$trackedSubjects[$populationKey]);
                 unset(self::$trackedSubjectExpiries[$populationKey]);
             }

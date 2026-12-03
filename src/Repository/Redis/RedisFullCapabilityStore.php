@@ -439,9 +439,42 @@ LUA;
      * stored text ('' for none) and the new state. 1 = written, 0 = the stored state changed (nothing written).
      */
     private const CIRCUIT_SAVE_IF_VERSION = <<<'LUA'
+local function validNonNegativeIntNumber(v)
+  return type(v) == 'number' and v >= 0 and v == math.floor(v) and v <= 9223372036854775807
+end
+local function validIntList(list)
+  if type(list) ~= 'table' then return false end
+  local count = 0
+  for k, v in pairs(list) do
+    if type(k) ~= 'number' or k < 1 or k ~= math.floor(k) or not validNonNegativeIntNumber(v) then return false end
+    count = count + 1
+  end
+  return count == #list
+end
+local function validCircuitStateJson(raw)
+  if raw == '' then return false end
+  local ok, data = pcall(cjson.decode, raw)
+  if not ok or type(data) ~= 'table' then return false end
+  if data.status ~= 'CLOSED' and data.status ~= 'OPEN' and data.status ~= 'HALF_OPEN' then return false end
+  if not validNonNegativeIntNumber(data.lastFailure)
+    or not validNonNegativeIntNumber(data.openSince)
+    or not validNonNegativeIntNumber(data.lastSuccess)
+    or not validNonNegativeIntNumber(data.failClosedUntil) then
+    return false
+  end
+  if not validIntList(data.failures) or not validIntList(data.reEntries) then return false end
+  return true
+end
 local reply = redis.call('GET', KEYS[1])
-local current = reply or ''
-if current ~= ARGV[1] then return 0 end
+if reply == false then
+  if ARGV[1] ~= '' then return 0 end
+  redis.call('SET', KEYS[1], ARGV[2])
+  return 1
+end
+if type(reply) ~= 'string' or not validCircuitStateJson(reply) then
+  return redis.error_reply('malformed circuit-breaker state')
+end
+if reply ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2])
 return 1
 LUA;
@@ -1177,7 +1210,9 @@ if not validNonNegativeInteger(ARGV[2]) or not epochDuration or epochDuration <=
 if epochDuration > exactIntegerMax then return redis.error_reply('seed expiry exceeds Redis Lua exact integer range') end
 local seedEnd = addDecimalStrings(ARGV[2], ARGV[1])
 if compareDecimalStrings(nowStr, seedEnd) < 0 then
+  if not validNonNegativeInteger(ARGV[3]) then return redis.error_reply('malformed budget seed count') end
   if ARGV[6] == '1' then return redis.error_reply('seeded budget count overflow') end
+  if not validNonNegativeInteger(ARGV[5]) then return redis.error_reply('malformed budget seed count') end
   if resetBoundaryMax and compareDecimalStrings(seedEnd, resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
   local remaining = subtractDecimalStrings(seedEnd, nowStr)
   if not ttlBackendRepresentable(remaining) then return redis.error_reply('seed expiry exceeds Redis backend expiry representability') end
@@ -3916,11 +3951,27 @@ LUA;
      */
     private function circuitTimestampsNonNegative(CircuitBreakerStateDTO $state): bool
     {
-        foreach ([$state->lastFailure, $state->openSince, $state->lastSuccess, $state->failClosedUntil, ...$state->failures, ...$state->reEntries] as $timestamp) {
+        if (! in_array($state->status, ['CLOSED', 'OPEN', 'HALF_OPEN'], true)) {
+            return false;
+        }
+        foreach ([$state->lastFailure, $state->openSince, $state->lastSuccess, $state->failClosedUntil] as $timestamp) {
             if ($timestamp < 0) {
                 return false;
             }
         }
+        foreach ($state->failures as $timestamp) {
+            /** @phpstan-ignore function.alreadyNarrowedType */
+            if (! is_int($timestamp) || $timestamp < 0) {
+                return false;
+            }
+        }
+        foreach ($state->reEntries as $timestamp) {
+            /** @phpstan-ignore function.alreadyNarrowedType */
+            if (! is_int($timestamp) || $timestamp < 0) {
+                return false;
+            }
+        }
+
         return true;
     }
 

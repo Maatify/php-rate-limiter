@@ -2836,7 +2836,7 @@ class EvaluationPipeline
         if ($currentMarker !== null) {
             return [
                 'issued' => false,
-                'retryAfter' => max(0, $currentMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                'retryAfter' => self::remainingCooldownSeconds($currentMarker->updatedAt, $cooldownSeconds, $this->clock->now()->getTimestamp()),
             ];
         }
 
@@ -2852,7 +2852,7 @@ class EvaluationPipeline
                 if ($previousMarker !== null) {
                     return [
                         'issued' => false,
-                        'retryAfter' => max(0, $previousMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                        'retryAfter' => self::remainingCooldownSeconds($previousMarker->updatedAt, $cooldownSeconds, $this->clock->now()->getTimestamp()),
                     ];
                 }
             }
@@ -3536,6 +3536,17 @@ class EvaluationPipeline
         return $levelsByThreshold;
     }
 
+    private static function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds, int $now): int
+    {
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining');
+    }
+
     private function determineLevel(int $score, string $keyType, BlockPolicyInterface $policy): int
     {
         $dto = $this->getScopedThresholds($keyType, $policy);
@@ -3543,10 +3554,11 @@ class EvaluationPipeline
             return 0;
         }
 
-        if ($score >= $dto->l3) {
+        $isOfficialApiHeavy = $policy instanceof \Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy;
+        if ((! $isOfficialApiHeavy || ($keyType !== 'k2' && $keyType !== 'k3')) && $score >= $dto->l3) {
             return 3;
         }
-        if ($score >= $dto->l2) {
+        if ((! $isOfficialApiHeavy || $keyType !== 'k2') && $score >= $dto->l2) {
             return 2;
         }
         if ($score >= $dto->l1) {
