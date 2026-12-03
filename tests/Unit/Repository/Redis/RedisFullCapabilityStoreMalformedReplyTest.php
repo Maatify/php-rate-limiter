@@ -129,8 +129,10 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
     public static function malformedLifecyclePublishReplies(): iterable
     {
         yield 'truncated [1]' => [[1]];
-        yield 'invalid applied flag 2' => [[1, 1, 0, 0, 1700000060, 2, '0123456789abcdef0123456789abcdef', 1700000600, 1]];
-        yield 'invalid cycle flag 2' => [[2, 1, 0, 0, 1700000060, 1, '0123456789abcdef0123456789abcdef', 1700000600, 1]];
+        yield 'legacy 9-tuple missing block level' => [[1, 1, 0, 0, 1700000060, 1, '0123456789abcdef0123456789abcdef', 1700000600, 1]];
+        yield 'invalid applied flag 2' => [[1, 1, 0, 0, 1700000060, 2, '0123456789abcdef0123456789abcdef', 1700000600, 1, 2]];
+        yield 'invalid cycle flag 2' => [[2, 1, 0, 0, 1700000060, 1, '0123456789abcdef0123456789abcdef', 1700000600, 1, 2]];
+        yield 'invalid block level 7' => [[1, 1, 0, 0, 1700000060, 1, '0123456789abcdef0123456789abcdef', 1700000600, 1, 7]];
         yield 'miss with extra field' => [[0, 0]];
     }
 
@@ -141,6 +143,41 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         try {
             $store->blockWithPunishmentLifecycleTrackingAt('k', null, 1, '0123456789abcdef0123456789abcdef', 2, 60, 3600, 2, 600, 86400, 1_700_000_000);
             self::fail('Expected RateLimiterException for malformed lifecycle publication reply.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+        }
+    }
+
+    #[DataProvider('invalidBinaryFlags')]
+    public function testClaimPostPunishmentReentryRejectsNonBinaryReply(mixed $reply): void
+    {
+        $store = $this->storeReturning($reply);
+        try {
+            $store->claimPostPunishmentReentryAtMilliseconds('k', null, '0123456789abcdef0123456789abcdef', '1700000000000');
+            self::fail('Expected RateLimiterException for malformed claim reply.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+        }
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function malformedBoundedSnapshotReplies(): iterable
+    {
+        yield 'rejected yet added with member present' => [[1, 0, 1, '1100', 'member']];
+        yield 'duplicate members' => [[2, 1, 1, '1100', 'member', 'member']];
+        yield 'accepted without member' => [[1, 1, 0, '1100', 'other']];
+        yield 'rejected below capacity' => [[1, 0, 0, '1100', 'other']];
+        yield 'count exceeds maxDistinct' => [[3, 1, 1, '1100', 'member', 'a', 'b']];
+        yield 'associative array' => [['c' => 1, 'a' => 1, 'add' => 1, 'e' => '1100', 'm' => 'member']];
+    }
+
+    #[DataProvider('malformedBoundedSnapshotReplies')]
+    public function testAddDistinctBoundedWithSnapshotRejectsImpossibleSemantics(mixed $reply): void
+    {
+        $store = $this->storeReturning($reply);
+        try {
+            $store->addDistinctBoundedWithSnapshotAt('k', 'member', 600, 2, 1000);
+            self::fail('Expected RateLimiterException for impossible bounded snapshot reply.');
         } catch (\Throwable $e) {
             self::assertSame(RateLimiterException::class, $e::class);
         }

@@ -50,7 +50,7 @@ class DecayCalculator implements OwnedResources
             return 0;
         }
 
-        $decayAmount = (int) floor($elapsed / $this->effectiveInterval($scope, $currentBlockLevel));
+        $decayAmount = intdiv($elapsed, $this->effectiveInterval($scope, $currentBlockLevel));
 
         return $decayAmount;
     }
@@ -97,11 +97,9 @@ class DecayCalculator implements OwnedResources
         // above `PHP_INT_MAX`). The duration is computed with explicit bounds and saturates at `PHP_INT_MAX`; any
         // representable result is unchanged.
         try {
-            $remaining = ScoreArithmetic::difference(
-                ScoreArithmetic::product($remainingPoints, $interval, 'decay retry-after'),
-                $elapsed % $interval,
-                'decay retry-after',
-            );
+            $firstPartialInterval = $interval - ($elapsed % $interval);
+            $remainingFull = ScoreArithmetic::product($remainingPoints - 1, $interval, 'decay retry-after');
+            $remaining = ScoreArithmetic::sum($remainingFull, $firstPartialInterval, 'decay retry-after');
 
             return ScoreArithmetic::sum($remaining, max(0, $activePauseUntil - $now), 'decay retry-after');
         } catch (RateLimiterException) {

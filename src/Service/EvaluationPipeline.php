@@ -34,6 +34,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Service\EphemeralBucket;
 use Maatify\RateLimiter\DTO\DeviceIdentityDTO;
 use Maatify\RateLimiter\Command\RateLimitCommand;
+use Maatify\RateLimiter\DTO\GenerationBoundScoreStateDTO;
 use Maatify\RateLimiter\DTO\PipelineScoreDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\DTO\RateLimitResultDTO;
@@ -389,23 +390,36 @@ class EvaluationPipeline
 
         // 5. Fetch & Decay Scores (Using Effective Keys)
         $rawScores = $this->fetchScores($effectiveKeysV2, $effectiveKeysV1);
+
+        $servedReentry = null;
+        $k4LifecycleState = null;
+        if ($policy instanceof PostPunishmentReentryPolicyInterface
+            && $this->accountStore instanceof PunishmentLifecycleStoreInterface
+            && ($k4 = $realKeysV2['k4'] ?? null) !== null) {
+            $k4LifecycleState = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $k4, $realKeysV1['k4'] ?? null, $this->clock->now());
+            // D100: authoritative lifecycle snapshot governs opted K4/K4P; null means absent/logically expired.
+            $rawScores['k4'] = $k4LifecycleState === null
+                ? null
+                : new PipelineScoreDTO(
+                    $k4LifecycleState->value,
+                    $k4LifecycleState->updatedAt,
+                    $k4LifecycleState->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS,
+                );
+        }
+
         $decayedScores = $this->applyDecay($rawScores, $effectiveKeysV2, $effectiveKeysV1);
         if (! $request->isPreCheck && ($request->isFailure || $this->policyValue('getScoreDeltas', fn() => $policy->getScoreDeltas())->access > 0)) {
             $this->assertScoreUpdatesRepresentable($policy, $context, $request, $device, $isEphemeral, $effectiveKeysV2, $rawScores, $decayedScores);
         }
 
-        $servedReentry = null;
-        if ($policy instanceof PostPunishmentReentryPolicyInterface
-            && $this->accountStore instanceof PunishmentLifecycleStoreInterface
-            && ($k4 = $realKeysV2['k4'] ?? null) !== null) {
-            $state = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $k4, $realKeysV1['k4'] ?? null, $this->clock->now());
+        if ($k4LifecycleState !== null) {
             $now = $this->clock->now()->getTimestamp();
-            if ($state?->generation !== null && $state->postPunishmentReentry !== null
-                && $state->postPunishmentReentry->validUntil > $now
-                && $state->expiresAt > $now) {
+            if ($k4LifecycleState->generation !== null && $k4LifecycleState->postPunishmentReentry !== null
+                && $k4LifecycleState->postPunishmentReentry->validUntil > $now
+                && $k4LifecycleState->expiresAt > $now) {
                 $servedReentry = new PostPunishmentReentryMetadataDTO(
-                    $state->postPunishmentReentry->id,
-                    $state->postPunishmentReentry->validUntil,
+                    $k4LifecycleState->postPunishmentReentry->id,
+                    $k4LifecycleState->postPunishmentReentry->validUntil,
                 );
                 $decayedScores['k4'] = 0;
             }
@@ -2075,8 +2089,8 @@ class EvaluationPipeline
                     && $this->accountStore instanceof PunishmentLifecycleStoreInterface) {
                     for ($attempt = 0; $attempt < 3; $attempt++) {
                         $expected = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $key, $keysV1[$keyType] ?? null, $this->clock->now());
-                        $observedValue = $expected === null ? $rawVal : $expected->value;
-                        $observedAt = $expected === null ? $updatedAt : $expected->updatedAt;
+                        $observedValue = $expected === null ? 0 : $expected->value;
+                        $observedAt = $expected === null ? $this->clock->now()->getTimestamp() : $expected->updatedAt;
                         $decayed = $this->calculateDecayedScore($observedValue, $observedAt, $keyType, $key, $keysV1[$keyType] ?? null);
                         $mutation = CallerTimeStore::mutateGenerationBoundScore($this->accountStore, $key, $keysV1[$keyType] ?? null, $expected, 86400, ScoreArithmetic::sum($decayed, $delta, 'k4 decayed score + delta'), $this->clock->now());
                         if ($mutation->applied) {
@@ -2621,6 +2635,10 @@ class EvaluationPipeline
             $candidate['decision'] = $level >= 2
                 ? RateLimitResultDTO::DECISION_HARD_BLOCK
                 : RateLimitResultDTO::DECISION_SOFT_BLOCK;
+            $candidate['scopes'] = array_values(array_filter(
+                $candidate['scopes'],
+                static fn(string $scope): bool => $scope !== self::SCOPE_ACCOUNT,
+            ));
             $remaining[] = $candidate;
         }
 
@@ -3083,10 +3101,11 @@ class EvaluationPipeline
                 continue;
             }
             $level = max(array_map(static fn(array $p): int => $p['level'], $persistence));
+            $retryAfter = max(array_map(static fn(array $p): int => $p['retryAfter'], $persistence));
             $out[] = $this->candidate(
                 $level >= 2 ? RateLimitResultDTO::DECISION_HARD_BLOCK : RateLimitResultDTO::DECISION_SOFT_BLOCK,
                 $level,
-                PenaltyLadder::getDuration($level),
+                $retryAfter,
                 $candidate['source'],
                 $persistence,
                 [self::SCOPE_DEVICE],
