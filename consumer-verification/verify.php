@@ -1121,12 +1121,11 @@ $phpRedis->close();
 
 // ---- Admission layer (stage 5-c, 5c/PLAN.md §7.6.5): the Login opt-in variant through the public builder on real Redis ----
 $admissionStore = new RedisFullCapabilityStore($executor, 'consumer-admission');
-// The admission compositions run on one controlled clock (#173). The admission scopes count in fixed windows of
-// intdiv(now, 600) and of the UTC day, so on the system clock a check whose admissions straddle a wall-clock boundary
-// split their count over two windows. On this clock CVH-1 … CVH-6 run at one instant, independent of when the run
-// starts; no check here needs time to pass, so the clock never moves (any future step is an explicit setNow with its
-// reason). A frozen caller clock is safe here since #153 phase 2 (#158): the bounded correlation snapshots take their
-// expiry from the caller's clock, not Redis TIME, so real time passing no longer invalidates them.
+// The admission compositions run on one controlled clock (#173) so CVH-1 … CVH-7 execute at one deterministic
+// caller instant without membership or expiry drift as wall-clock time advances under continuous sliding windows
+// (DEC-033: members are scored by `now + ttl` on the caller clock, while Redis physical TTL remains relative).
+// No check here needs caller time to advance, so the clock stays fixed (any future step is an explicit setNow
+// with its reason). Bounded correlation snapshots also take their expiry from the caller clock (#153 phase 2).
 $admissionClock = new FixedClock(new DateTimeImmutable('now', new DateTimeZone('UTC')));
 $admissionTrustDomain = 'consumer-verification-auth-realm';
 $admissionStateSecret = 'consumer-verification-state-secret-32-bytes!';

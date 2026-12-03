@@ -58,9 +58,9 @@ be replaced by an older Composer release that cannot evaluate that model.
 
 ```bash
 composer validate --strict
-composer update --no-interaction --prefer-dist --no-progress
-composer dump-autoload --optimize --strict-psr
-composer check-platform-reqs
+php scripts/ci/check-composer-php-boundary.php
+php scripts/ci/check-php-runtime-security.php
+bash scripts/ci/composer-update-actual-platform.sh
 composer format:check
 composer format
 composer analyse
@@ -69,6 +69,7 @@ composer test:unit
 composer test:integration
 composer test:core
 composer test:archive
+bash scripts/ci/run-phpunit-32bit.sh
 composer audit --no-interaction --abandoned=fail
 bash scripts/ci/run-consumer-verification.sh
 bash scripts/ci/check-php-syntax.sh
@@ -77,6 +78,8 @@ bash scripts/ci/run-examples.sh
 bash scripts/ci/check-whitespace.sh
 ACTIONLINT_BIN=/path/to/actionlint bash scripts/ci/lint-workflows.sh
 ```
+
+Note on `composer.json` `config.platform.php`: because the repository pins `config.platform.php` to `8.4.0` for lowest-supported floor resolution, plain `composer update` resolves against PHP 8.4.0 rather than the local interpreter. Use `bash scripts/ci/composer-update-actual-platform.sh` to verify latest-compatible dependency resolution against the actual local PHP runtime without leaving `composer.json` modified. `php scripts/ci/check-composer-php-boundary.php` verifies the technical minimum vs security-floor Composer boundary, and `php scripts/ci/check-php-runtime-security.php` verifies the runtime PHP security floor.
 
 `composer format:check` is the complete non-mutating PER Coding Style 3.1
 verification command: it checks the PHP-CS-Fixer PER-CS 3.0 baseline and the
@@ -89,10 +92,14 @@ through the repository's canonical Redis lifecycle. It therefore requires
 Docker with Compose support for the repository-owned disposable Redis 7.0.15
 service. `composer test:unit` runs the Unit suite without Redis or Docker, and
 `composer test:integration` is the focused canonical entrypoint for the
-Integration suite through that same lifecycle. The Integration suite also
-requires PHP `pcntl` because its Redis concurrency proofs use independent
-forked PHP workers, but `ext-pcntl` is not a package runtime dependency.
-`ext-redis` and Predis are not required.
+Integration suite through that same lifecycle. The Integration suite requires
+both PHP `ext-pcntl` (for forked PHP worker concurrency proofs) and PHP
+`ext-redis` (`RedisFullCapabilityStoreExtRedisIntegrationTest` fails explicitly
+if `ext-redis` is absent under Redis orchestration); neither `ext-pcntl`,
+`ext-redis`, nor Predis is a package runtime dependency in `composer.json`.
+`bash scripts/ci/run-phpunit-32bit.sh` runs PHPUnit on an actual 32-bit PHP
+(`linux/386`) container against an isolated Redis container (requires Docker with
+`linux/386` emulation/support).
 System tests are included
 in the full `composer test` run and protect end-to-end engine workflows and
 behavioral contracts.
@@ -111,11 +118,15 @@ Run the consumer verification harness twice from clean consumer directories:
 bash scripts/ci/run-consumer-verification.sh
 ```
 
-The harness requires Docker with Compose support and reuses the repository-owned
-Redis 7.0.15 Compose contract. Each of its two runs creates a fresh disposable
-Redis state and cleans it afterward. It validates the package as an external
-Composer consumer, including autoloading and the public runtime surface.
-`ext-redis` and Predis are not required.
+The harness requires Docker with Compose support and PHP `ext-redis` (the
+consumer verification fixture requires `ext-redis` in
+`consumer-verification/composer.json.template` and exercises real phpredis
+interoperability in `consumer-verification/verify.php`), while the package
+itself does not require `ext-redis` or Predis at runtime. It reuses the
+repository-owned Redis 7.0.15 Compose contract; each of its two runs creates a
+fresh disposable Redis state and cleans it afterward. It validates the package
+as an external Composer consumer, including autoloading and the public runtime
+surface.
 
 To verify the lowest supported dependency bounds on PHP 8.4, run:
 
@@ -129,20 +140,19 @@ composer test:integration
 ```
 
 After lowest-supported verification, restore the latest-compatible dependency
-state before continuing work:
+state against the actual local PHP platform before continuing work:
 
 ```bash
-composer update --no-interaction --prefer-dist --no-progress
-composer dump-autoload --optimize --strict-psr
+bash scripts/ci/composer-update-actual-platform.sh
 ```
 
 The CI verification mapping is intentionally split across its gates:
 
-- The `composer test:core` matrix runs on PHP 8.4 and 8.5: the full Unit, Integration, and System suite except the `archive` group, on both versions.
-- The `composer test:archive` matrix (Archive Replay Suite) runs the `archive` group on PHP 8.4 and 8.5; the Final Gate requires it, so `composer test:core` and `composer test:archive` together are the complete `composer test` in CI on both versions.
-- The focused `composer test:integration` job runs independently on PHP 8.4.
+- The `composer test:core` matrix runs on PHP 8.4, 8.5, and 8.6 (plus the dedicated 32-bit PHP job via `scripts/ci/run-phpunit-32bit.sh`): the full Unit, Integration, and System suite except the `archive` group.
+- The `composer test:archive` matrix (Archive Replay Suite) runs the `archive` group on PHP 8.4, 8.5, and 8.6; the Final Gate requires it, so `composer test:core` and `composer test:archive` together are the complete `composer test` in CI.
+- The focused `composer test:integration` job runs independently on PHP 8.4 (with `ext-redis` and `ext-pcntl`).
 - The lowest-supported dependency job runs the complete `composer test` as its two parts in sequence, `composer test:core` then `composer test:archive`, the `archive` group included; `composer test:archive` also runs when `composer test:core` fails, so both parts report their failures, as the single `composer test` run did.
-- PHP syntax, PHPStan, Composer audit, Consumer Verification, and lowest-supported dependency verification run on PHP 8.4.
+- PHP syntax, PHPStan, Composer audit, Consumer Verification (with `ext-redis`), runtime-security/boundary checks, and lowest-supported dependency verification run on PHP 8.4.
 - The PHP coding-style gate runs on PHP 8.5.
 - Workflow lint and whitespace are repository-level gates, not PHP compatibility-matrix jobs.
 

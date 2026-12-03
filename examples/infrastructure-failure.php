@@ -261,10 +261,18 @@ $context = new RateLimitContextDTO(
 
 for ($attempt = 1; $attempt <= 3; $attempt++) {
     $result = $limiter->limit($context, RateLimitCommand::checkOnly('login_protection'));
+    $expectedMode = $attempt < 3 ? 'FAIL_CLOSED' : 'DEGRADED_MODE';
+    if ($result->failureMode !== $expectedMode) {
+        throw new RuntimeException("Expected {$expectedMode} failureMode on backend outage attempt {$attempt}, got: {$result->failureMode}");
+    }
     echo 'attempt=' . $attempt
         . ' decision=' . $result->decision
         . ' failureMode=' . $result->failureMode
         . PHP_EOL;
+}
+
+if ($signalEmitter->signals === []) {
+    throw new RuntimeException('Expected at least one failure signal to be emitted during backend outage.');
 }
 
 echo 'emittedSignals=' . implode(',', array_map(

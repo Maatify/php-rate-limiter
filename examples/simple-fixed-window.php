@@ -30,11 +30,11 @@ use Maatify\RateLimiter\Repository\OperationalReadOnlyStoreInterface;
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 /**
- * Minimal in-memory adapter for RateLimitStoreInterface plus the additive
- * PunishmentLifecycleStoreInterface capability required by the package's
- * default login_protection/otp_protection policies. Replace this with the
- * host application's atomic storage integration in production; see
- * examples/basic-rate-limit.php for a fully annotated version.
+ * Synthetic offline illustration fixture for this simple-throttle `consume()`
+ * demo only — NOT a production custom adapter. Unused score-runtime lifecycle
+ * methods are non-functional stubs here to satisfy Builder preflight while this
+ * sample exercises only `consume()` and `readSimpleThrottle()`. In production,
+ * use `RedisFullCapabilityStore` via `RateLimiterBuilder::fromFullCapabilityStore()`.
  */
 final class SimpleThrottleExampleStore implements PunishmentLifecycleStoreInterface, SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, OperationalReadOnlyStoreInterface, \Maatify\RateLimiter\Repository\E1KeyspaceStoreInterface
 {

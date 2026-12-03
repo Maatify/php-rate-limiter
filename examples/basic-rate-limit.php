@@ -62,9 +62,12 @@ final class ExampleDeterministicClock implements ClockInterface
 }
 
 /**
- * This example supplies small in-memory adapters for the package contracts.
- * Replace these adapters with the host application's atomic storage and
- * observability integrations in production.
+ * Synthetic offline illustration fixture only — NOT a production custom adapter
+ * or E1 conformance reference (its in-memory `e1Keyspace()` clone isolates
+ * arrays instead of sharing a real backing store/transaction). In production,
+ * use the official `RedisFullCapabilityStore` via
+ * `RateLimiterBuilder::fromFullCapabilityStore()` or a fully conformant atomic
+ * Host storage adapter.
  */
 final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, OperationalReadOnlyStoreInterface, \Maatify\RateLimiter\Repository\E1KeyspaceStoreInterface
 {
@@ -817,15 +820,29 @@ $context = new RateLimitContextDTO(
     headers: ['Accept' => 'application/json'],
 );
 
+/**
+ * Explicit Host-side diagnostic projection (USAGE_GUIDE.md §Host-Owned Diagnostic Logging):
+ * never log raw `json_encode($result)` or opaque `metadata` (`permit` / `postPunishmentReentry`).
+ *
+ * @return array{decision: string, blockLevel: ?int, retryAfter: ?int, failureMode: string}
+ */
+$diagnosticSummary = static fn(\Maatify\RateLimiter\DTO\RateLimitResultDTO $r): array => [
+    'decision' => $r->decision,
+    'blockLevel' => $r->blockLevel,
+    'retryAfter' => $r->retryAfter,
+    'failureMode' => $r->failureMode,
+];
+
 $results = [
     'pre_check' => $limiter->limit($context, RateLimitCommand::checkOnly('login_protection')),
     'first_failure' => $limiter->limit($context, RateLimitCommand::recordFailure('login_protection')),
     'second_failure' => $limiter->limit($context, RateLimitCommand::recordFailure('login_protection')),
     'success' => $limiter->limit($context, RateLimitCommand::recordSuccess('login_protection')),
+    'api_heavy_check' => $limiter->limit($context, RateLimitCommand::checkOnly('api_heavy_protection')),
 ];
 
 foreach ($results as $name => $result) {
-    echo $name . ': ' . json_encode($result, JSON_THROW_ON_ERROR) . PHP_EOL;
+    echo $name . ': ' . json_encode($diagnosticSummary($result), JSON_THROW_ON_ERROR) . PHP_EOL;
 }
 
 $limiter->limit($context, RateLimitCommand::recordFailure('otp_protection'));
@@ -837,7 +854,13 @@ if ($reentryId === null) {
     throw new RuntimeException('Expected post-punishment re-entry metadata after the served punishment.');
 }
 
-echo 'punishment: ' . json_encode($punishment, JSON_THROW_ON_ERROR) . PHP_EOL;
-echo 're_entry_check: ' . json_encode($reentry, JSON_THROW_ON_ERROR) . PHP_EOL;
-echo 'first_claim: ' . json_encode($limiter->claimPostPunishmentReentry($context, 'otp_protection', $reentryId), JSON_THROW_ON_ERROR) . PHP_EOL;
-echo 'replay_claim: ' . json_encode($limiter->claimPostPunishmentReentry($context, 'otp_protection', $reentryId), JSON_THROW_ON_ERROR) . PHP_EOL;
+$firstClaim = $limiter->claimPostPunishmentReentry($context, 'otp_protection', $reentryId);
+$replayClaim = $limiter->claimPostPunishmentReentry($context, 'otp_protection', $reentryId);
+if ($firstClaim !== true || $replayClaim !== false) {
+    throw new RuntimeException('Expected one-shot post-punishment claim to return true once and false on replay.');
+}
+
+echo 'punishment: ' . json_encode($diagnosticSummary($punishment), JSON_THROW_ON_ERROR) . PHP_EOL;
+echo 're_entry_check: ' . json_encode($diagnosticSummary($reentry) + ['hasReentryMetadata' => true], JSON_THROW_ON_ERROR) . PHP_EOL;
+echo 'first_claim: ' . json_encode($firstClaim, JSON_THROW_ON_ERROR) . PHP_EOL;
+echo 'replay_claim: ' . json_encode($replayClaim, JSON_THROW_ON_ERROR) . PHP_EOL;

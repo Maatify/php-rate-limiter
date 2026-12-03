@@ -51,7 +51,7 @@ Required arguments:
 Options:
   --mode=<collect|qualify>        Execution mode (default: qualify)
   --reviewed-archives-dir=<dir>   Directory containing retained mechanical.json, git-candidate.tar, and composer-candidate.tar (required in qualify mode)
-  --repo-path=<path>              Repository root path (default: current directory)
+  --repo-path=<path>              Repository root path (default: repository root resolved relative to this script)
   --delivery-policy=<mode>        Intended delivery policy (dist or source-only, default: dist)
   --source-only-decision-id=<id>  Decision ID when delivery policy is source-only (e.g. DEC-019)
   --source-only-decision-file=<f> Path to source-only Decision Record file

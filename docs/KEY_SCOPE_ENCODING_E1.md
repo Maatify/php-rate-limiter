@@ -420,7 +420,7 @@ remains a separate migration decision.
 | D-2 | Set A is the E1 scope. Set B is derivative. The families and findings in §5.3 and §5.4 stay separate. |
 | D-3 | `RateLimiterBuilder::withKeyScopeEncoding()` selects the encoding explicitly once per builder. V2 is the default. |
 | D-4 | Option (a) is accepted. `E1KeyspaceStoreInterface::e1Keyspace()` is the view of the same store (§6.2), retaining the plain-string and single-transaction guarantees. |
-| D-5 | The Host grants read and write access to the `e1` key prefix before using E1 (historical opt-in note; E1 is now sole and mandatory under DEC-046). See the [Usage Guide](guides/USAGE_GUIDE.md#mandatory-e1-account-key-encoding-dec-046). |
+| D-5 | The Host grants read and write access to the `e1` key prefix before using E1 (historical opt-in note; E1 is now sole and mandatory under DEC-046). See the [Usage Guide](guides/USAGE_GUIDE.md#account-scope-e1-and-the-breaking-pre-stable-boundary-dec-046). |
 | D-6 | [KEY_STRATEGY](KEY_STRATEGY.md) and the [Package Reference](../RATE_LIMITER_PACKAGE_REFERENCE.md) incorporate the opt-in contract. The security review required by KEY_STRATEGY §10 is accepted in [PR #295](https://github.com/Maatify/php-rate-limiter/pull/295). |
 | D-7 | Existing-traffic migration, V2 block reads, seeding E1 from V2, window policy and retirement of V2 remain separate. Any migration must preserve active blocks (§8). |
 

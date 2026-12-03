@@ -2,18 +2,24 @@
 
 declare(strict_types=1);
 
-// #173 (investigations/cvh2-window-173/PLAN.md §4, §9): deterministic reproduction of the CVH-2 window split.
-// The source capacity counts in fixed windows of intdiv(t, 600) on the runtime's clock. This script runs the
+// HISTORICAL DIAGNOSTIC ARTIFACT — UNSUPPORTED ON CURRENT BASELINE (DEC-033 / DEC-048):
+// Preserved verbatim as the historical #173 (investigations/cvh2-window-173/PLAN.md §4, §9) reproducer for the
+// pre-DEC-033 fixed-window (`intdiv(t, 600)`) CVH-2 split. Current admission uses continuous sliding windows
+// (DEC-033) and requires explicit `admissionTrustDomain` + `admissionStateSecret` (DEC-048), so this script
+// is NOT part of the current Consumer Verification Harness (`verify.php`) and will not reproduce the historical
+// fixed-window split on current `main`.
+//
+// Original #173 description (historical):
+// The source capacity counted in fixed windows of intdiv(t, 600) on the runtime's clock. This script ran the
 // CVH-2 sequence of verify.php (24 admissions from one source, then a 25th) on an admission runtime whose
-// FixedClock it moves itself, 20 times per clock position, each in its own environment (own Redis keys).
+// FixedClock it moved itself, 20 times per clock position, each in its own environment (own Redis keys).
 //
 //   CVH2_REPRO_MODE=crossing   the clock starts 1 s before a 600 s boundary and moves 2 s forward after the
 //                              12th admission: the count splits and the 25th is ALLOWED (the phenomenon, (a))
 //   CVH2_REPRO_MODE=positions  the clock stays fixed (no advance) at five positions around a boundary: the 25th
 //                              is refused, SOFT_BLOCK level 1 source_capacity / source, at every position ((b))
 //
-// It prints one JSON line per sequence and a summary, and exits 0 only if every sequence matched its mode.
-// Run through scripts/ci/run-single-consumer-verification.sh with CONSUMER_VERIFICATION_SCRIPT set to this file.
+// It printed one JSON line per sequence and a summary on the historical #173 baseline.
 
 use ConsumerVerification\FixedClock;
 use ConsumerVerification\RecordingFailureSignalEmitter;
