@@ -101,6 +101,10 @@ final class SourceOnlyDecisionVerifier
             return $this->fail(sprintf('Decision "%s" is not indexed as ACTIVE at the candidate qualification boundary.', $decisionId));
         }
 
+        if ($record['ambiguities'] !== []) {
+            return $this->fail(sprintf('Decision "%s" contains ambiguous duplicate declarations: %s.', $decisionId, implode('; ', $record['ambiguities'])));
+        }
+
         $declaration = $record['declaration'];
         if ($declaration === null) {
             return $this->fail(sprintf('Decision "%s" has no "Source-Only Delivery Declaration" section.', $decisionId));
@@ -335,15 +339,19 @@ final class SourceOnlyDecisionVerifier
     }
 
     /**
-     * @return array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>}
+     * @return array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>, ambiguities: list<string>}
      */
     public function parseRecord(string $markdown): array
     {
         $sections = [];
+        $ambiguities = [];
         $current = null;
         foreach (preg_split('/\R/', $markdown) ?: [] as $line) {
             if ((bool) preg_match('/^##\s+(.+?)\s*$/', $line, $m)) {
                 $current = $m[1];
+                if (array_key_exists($current, $sections)) {
+                    $ambiguities[] = 'duplicate section "## ' . $current . '"';
+                }
                 $sections[$current] = '';
             } elseif ($current !== null) {
                 $sections[$current] .= $line . "\n";
@@ -359,7 +367,11 @@ final class SourceOnlyDecisionVerifier
             $declaration = [];
             foreach (explode("\n", $sections['Source-Only Delivery Declaration']) as $line) {
                 if ((bool) preg_match('/^\s*[-*]\s+([A-Za-z][A-Za-z \-]*?)\s*:\s*(.*?)\s*$/', $line, $m)) {
-                    $declaration[$m[1]] = $clean($m[2]);
+                    $key = $m[1];
+                    if (array_key_exists($key, $declaration)) {
+                        $ambiguities[] = 'duplicate declaration key "' . $key . '"';
+                    }
+                    $declaration[$key] = $clean($m[2]);
                 }
             }
         }
@@ -371,6 +383,7 @@ final class SourceOnlyDecisionVerifier
             'declaration' => $declaration,
             'supersedes' => $this->extractIds($sections['Supersedes'] ?? ''),
             'superseded_by' => $this->extractIds($sections['Superseded By'] ?? ''),
+            'ambiguities' => $ambiguities,
         ];
     }
 

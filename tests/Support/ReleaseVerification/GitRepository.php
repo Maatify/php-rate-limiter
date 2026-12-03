@@ -192,12 +192,18 @@ final class GitRepository
                 if (! is_dir($targetDir) && ! mkdir($targetDir, 0777, true) && ! is_dir($targetDir)) {
                     throw new RuntimeException('Unable to create ' . $targetDir);
                 }
-                file_put_contents($target, $content);
+                $written = @file_put_contents($target, $content);
+                if ($written === false || $written !== strlen($content) || ! is_file($target)) {
+                    throw new RuntimeException('Unable to write snapshot file ' . $entryPath);
+                }
             }
         } finally {
             fclose($stdin);
             fclose($stdout);
-            proc_close($process);
+            $exitCode = proc_close($process);
+        }
+        if ($exitCode !== 0) {
+            throw new RuntimeException('git cat-file exited with status ' . $exitCode);
         }
 
         $files = array_keys($blobs);

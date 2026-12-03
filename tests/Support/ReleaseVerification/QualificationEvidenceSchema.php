@@ -8,11 +8,12 @@ namespace Maatify\RateLimiter\Tests\Support\ReleaseVerification;
  * The single canonical RAV qualification-evidence schema.
  *
  * RAV validates the evidence it emits against this schema, and PAV rejects anything
- * that does not satisfy it (before any network work). Shape (schema_version 2.0.0):
+ * that does not satisfy it (before any network work). Shape (schema_version 3.0.0):
  *
  *   schema_version, status=PASS, package_name, target_version, candidate_sha,
  *   candidate_tree_sha, qualification_started_at, qualified_at, delivery_policy,
- *   approved_distribution_channel, semantic_review{...}, content_manifest{path: sha256},
+ *   approved_distribution_channel, rp_obligations{...}, mechanical_checks{...},
+ *   semantic_review{...}, content_manifest{path: sha256},
  *   distribution_evidence{...}, source_only_decision (null for dist; complete object for source-only)
  */
 final class QualificationEvidenceSchema
@@ -313,6 +314,13 @@ final class QualificationEvidenceSchema
             $count = $archive['required_files_in_archive'] ?? null;
             if (! is_int($count) || $count < 1) {
                 $errors[] = sprintf('distribution_evidence.%s.required_files_in_archive is missing', $key);
+            } elseif (is_int($entryCount) && $entryCount >= 1 && $count > $entryCount) {
+                $errors[] = sprintf(
+                    'distribution_evidence.%s.required_files_in_archive (%d) exceeds archive_entry_count (%d)',
+                    $key,
+                    $count,
+                    $entryCount,
+                );
             }
             if (($archive['required_files_missing'] ?? null) !== []) {
                 $errors[] = sprintf('distribution_evidence.%s reports required files missing from the archive', $key);
