@@ -30,7 +30,10 @@ interface BlockPolicyInterface
     public function getScoreDeltas(): ScoreDeltasDTO;
 
     /**
-     * Return the backend-failure mode, normally `FAIL_CLOSED` or `FAIL_OPEN`.
+     * Return the backend-failure mode: must be strictly `FAIL_CLOSED` or `FAIL_OPEN`.
+     *
+     * `RateLimiterEngine` rejects any other value at policy registration and restricts
+     * `FAIL_OPEN` (with bounded local fallback) to policies declaring `API_OVERUSE`.
      */
     public function getFailureMode(): string;
 

@@ -16,10 +16,15 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * readable and is upgraded on its first real mutation without resetting its
  * score or remaining TTL. Generated state must carry authoritative expiry.
  * Mutation methods use optimistic state identity: a stale snapshot returns an
- * unapplied result, while malformed generated state raises the backend failure
- * path. Lifecycle publication atomically couples the hard block, cycle/pause
- * accounting, and generation evidence; the later public claim creates and
- * consumes an independent Current-only one-shot marker.
+ * unapplied result. Malformed or structurally corrupted persisted state must
+ * raise an explicit contract/data exception (e.g. `RateLimiterException`), NOT
+ * a typed `BackendFailureException`, so it is never misclassified as an
+ * infrastructure outage or routed to circuit-breaker fallback (DEC-015).
+ * Only genuine backend transport/infrastructure failures raise
+ * `BackendFailureException`. Lifecycle publication atomically couples the hard
+ * block, cycle/pause accounting, and generation evidence; the later public
+ * claim creates and consumes an independent Current-only one-shot marker (while
+ * honoring a read-only Previous claim check across outer-key rotation).
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
@@ -148,11 +153,13 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
     ): PunishmentLifecycleTransitionDTO;
 
     /**
-     * Claims one published lifecycle identity exactly once.
+     * Claims one published lifecycle identity at most once (atomic one-shot marker).
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
-     * Structural corruption raises the storage failure path.
+     * Malformed or structurally corrupted persisted state raises an explicit
+     * contract/data exception (not `BackendFailureException`, per DEC-015);
+     * infrastructure outages raise `BackendFailureException`.
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

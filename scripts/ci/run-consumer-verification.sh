@@ -4,6 +4,11 @@ set -euo pipefail
 package_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 fixture_root="$package_root/consumer-verification"
 
+if [[ -n "${CONSUMER_VERIFICATION_SCRIPT+x}" ]]; then
+    echo 'FAIL: CONSUMER_VERIFICATION_SCRIPT override is prohibited in canonical run-consumer-verification.sh.' >&2
+    exit 1
+fi
+
 if [[ ! -f "$fixture_root/composer.json.template" || ! -f "$fixture_root/verify.php" ]]; then
     echo 'Consumer verification fixture is incomplete.' >&2
     exit 1

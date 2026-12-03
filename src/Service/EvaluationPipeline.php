@@ -34,6 +34,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Service\EphemeralBucket;
 use Maatify\RateLimiter\DTO\DeviceIdentityDTO;
 use Maatify\RateLimiter\Command\RateLimitCommand;
+use Maatify\RateLimiter\DTO\GenerationBoundScoreStateDTO;
 use Maatify\RateLimiter\DTO\PipelineScoreDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\DTO\RateLimitResultDTO;
@@ -264,8 +265,14 @@ class EvaluationPipeline
     /**
      * Evaluate a command and return the winning allow or block decision.
      *
-     * Normal candidates are aggregated before budget enforcement, and only
-     * winning candidates are persisted as blocks.
+     * Normal candidates are aggregated before budget enforcement: winning-class
+     * selection determines the returned decision, block level, and retryAfter,
+     * and normally only winning-class candidates are persisted as blocks, with
+     * two deliberate exceptions: `API_OVERUSE` policies persist all scope-specific
+     * candidates, and trusted-authentication advisory K1 blocks are persisted
+     * independently (even when the final decision is `ALLOW`) to protect
+     * untrusted traffic. Budget `SOFT_BLOCK` does not contribute to `HARD_BLOCK`
+     * aggregation and is not persisted as a block.
      *
      * The optional admission lane is a call parameter, never object state.
      * `null` is today's behaviour, byte for byte, and ignores any instance id
@@ -278,11 +285,13 @@ class EvaluationPipeline
      * instance id when the device carries one.
      *
      * When the store implements `RequestAtomicStoreInterface` and is also the correlation store (`requestStore()`),
-     * the whole evaluation runs through `transactRequest()`: every write is held back and saved together, or not at
-     * all, and the evaluation is repeated from a fresh read when another request changed state it read (DEC-037).
-     * Any other store keeps the sequential writes. A lane given for a policy without the admission capability is
-     * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
-     * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
+     * the evaluation runs through `transactRequest()`: held writes within that shared store are buffered and
+     * committed together, or discarded when the commit check fails or recalculation attempts are exhausted
+     * (DEC-037 / DEC-051; independent out-of-band operations such as prior admission permit settlement remain
+     * committed). Any other store (or separate store/correlation instances) keeps sequential writes. A lane given
+     * for a policy without the admission capability is refused with `RateLimiterException` before any store access.
+     * When the store's recalculation bound is reached, `RateLimitConcurrencyException` is thrown with no held
+     * writes saved; the engine answers it with its concurrency block.
      */
     public function process(
         BlockPolicyInterface $policy,
@@ -389,23 +398,36 @@ class EvaluationPipeline
 
         // 5. Fetch & Decay Scores (Using Effective Keys)
         $rawScores = $this->fetchScores($effectiveKeysV2, $effectiveKeysV1);
+
+        $servedReentry = null;
+        $k4LifecycleState = null;
+        if ($policy instanceof PostPunishmentReentryPolicyInterface
+            && $this->accountStore instanceof PunishmentLifecycleStoreInterface
+            && ($k4 = $realKeysV2['k4'] ?? null) !== null) {
+            $k4LifecycleState = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $k4, $realKeysV1['k4'] ?? null, $this->clock->now());
+            // D100: authoritative lifecycle snapshot governs opted K4/K4P; null means absent/logically expired.
+            $rawScores['k4'] = $k4LifecycleState === null
+                ? null
+                : new PipelineScoreDTO(
+                    $k4LifecycleState->value,
+                    $k4LifecycleState->updatedAt,
+                    $k4LifecycleState->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS,
+                );
+        }
+
         $decayedScores = $this->applyDecay($rawScores, $effectiveKeysV2, $effectiveKeysV1);
         if (! $request->isPreCheck && ($request->isFailure || $this->policyValue('getScoreDeltas', fn() => $policy->getScoreDeltas())->access > 0)) {
             $this->assertScoreUpdatesRepresentable($policy, $context, $request, $device, $isEphemeral, $effectiveKeysV2, $rawScores, $decayedScores);
         }
 
-        $servedReentry = null;
-        if ($policy instanceof PostPunishmentReentryPolicyInterface
-            && $this->accountStore instanceof PunishmentLifecycleStoreInterface
-            && ($k4 = $realKeysV2['k4'] ?? null) !== null) {
-            $state = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $k4, $realKeysV1['k4'] ?? null, $this->clock->now());
+        if ($k4LifecycleState !== null) {
             $now = $this->clock->now()->getTimestamp();
-            if ($state?->generation !== null && $state->postPunishmentReentry !== null
-                && $state->postPunishmentReentry->validUntil > $now
-                && $state->expiresAt > $now) {
+            if ($k4LifecycleState->generation !== null && $k4LifecycleState->postPunishmentReentry !== null
+                && $k4LifecycleState->postPunishmentReentry->validUntil > $now
+                && $k4LifecycleState->expiresAt > $now) {
                 $servedReentry = new PostPunishmentReentryMetadataDTO(
-                    $state->postPunishmentReentry->id,
-                    $state->postPunishmentReentry->validUntil,
+                    $k4LifecycleState->postPunishmentReentry->id,
+                    $k4LifecycleState->postPunishmentReentry->validUntil,
                 );
                 $decayedScores['k4'] = 0;
             }
@@ -2075,8 +2097,8 @@ class EvaluationPipeline
                     && $this->accountStore instanceof PunishmentLifecycleStoreInterface) {
                     for ($attempt = 0; $attempt < 3; $attempt++) {
                         $expected = CallerTimeStore::readGenerationBoundScoreState($this->accountStore, $key, $keysV1[$keyType] ?? null, $this->clock->now());
-                        $observedValue = $expected === null ? $rawVal : $expected->value;
-                        $observedAt = $expected === null ? $updatedAt : $expected->updatedAt;
+                        $observedValue = $expected === null ? 0 : $expected->value;
+                        $observedAt = $expected === null ? $this->clock->now()->getTimestamp() : $expected->updatedAt;
                         $decayed = $this->calculateDecayedScore($observedValue, $observedAt, $keyType, $key, $keysV1[$keyType] ?? null);
                         $mutation = CallerTimeStore::mutateGenerationBoundScore($this->accountStore, $key, $keysV1[$keyType] ?? null, $expected, 86400, ScoreArithmetic::sum($decayed, $delta, 'k4 decayed score + delta'), $this->clock->now());
                         if ($mutation->applied) {
@@ -2437,16 +2459,21 @@ class EvaluationPipeline
     }
 
     /**
-     * Persists the blocks of the winning candidates.
+     * Persists block candidates according to the active persistence mode:
+     * normally only winning-class candidates (`$persistAllCandidates === false`),
+     * or all scope-specific candidates for `API_OVERUSE` (`$persistAllCandidates === true`).
+     * Trusted-authentication advisory K1 candidates are persisted via a separate call.
      *
      * DEC-029: the K4 punishment publication behind the DEC-007 generation
      * fence makes at most PUBLICATION_ATTEMPTS calls and reads the coherent
      * snapshot between calls (so at most one read fewer than calls). It never
-     * throws RateLimitConcurrencyException: by then the request's K4 mutation
-     * and K5 increment are committed, so the failure must not be reported as
-     * "nothing recorded". A publication that is still not applied is reported
-     * per key in the return value and the block is left to the first later
-     * publisher that succeeds; no committed write is rolled back.
+     * throws RateLimitConcurrencyException: on sequential stores the request's
+     * K4 mutation and K5 increment are already committed (while inside a
+     * request-atomic overlay they remain held until final commit), so the
+     * bounded K4 publication deferral must not be misreported as a concurrency
+     * exhaustion. A publication that is still not applied is reported per key in
+     * the return value and the block is left to the first later publisher that
+     * succeeds; no already-committed sequential write is rolled back.
      *
      * - PUBLICATION_DEFERRED: the budget is exhausted, or no snapshot is
      *   readable. The caller keeps the decision it computed from the state
@@ -2621,6 +2648,10 @@ class EvaluationPipeline
             $candidate['decision'] = $level >= 2
                 ? RateLimitResultDTO::DECISION_HARD_BLOCK
                 : RateLimitResultDTO::DECISION_SOFT_BLOCK;
+            $candidate['scopes'] = array_values(array_filter(
+                $candidate['scopes'],
+                static fn(string $scope): bool => $scope !== self::SCOPE_ACCOUNT,
+            ));
             $remaining[] = $candidate;
         }
 
@@ -2818,7 +2849,7 @@ class EvaluationPipeline
         if ($currentMarker !== null) {
             return [
                 'issued' => false,
-                'retryAfter' => max(0, $currentMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                'retryAfter' => self::remainingCooldownSeconds($currentMarker->updatedAt, $cooldownSeconds, $this->clock->now()->getTimestamp()),
             ];
         }
 
@@ -2834,7 +2865,7 @@ class EvaluationPipeline
                 if ($previousMarker !== null) {
                     return [
                         'issued' => false,
-                        'retryAfter' => max(0, $previousMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                        'retryAfter' => self::remainingCooldownSeconds($previousMarker->updatedAt, $cooldownSeconds, $this->clock->now()->getTimestamp()),
                     ];
                 }
             }
@@ -3083,10 +3114,11 @@ class EvaluationPipeline
                 continue;
             }
             $level = max(array_map(static fn(array $p): int => $p['level'], $persistence));
+            $retryAfter = max(array_map(static fn(array $p): int => $p['retryAfter'], $persistence));
             $out[] = $this->candidate(
                 $level >= 2 ? RateLimitResultDTO::DECISION_HARD_BLOCK : RateLimitResultDTO::DECISION_SOFT_BLOCK,
                 $level,
-                PenaltyLadder::getDuration($level),
+                $retryAfter,
                 $candidate['source'],
                 $persistence,
                 [self::SCOPE_DEVICE],
@@ -3517,6 +3549,17 @@ class EvaluationPipeline
         return $levelsByThreshold;
     }
 
+    private static function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds, int $now): int
+    {
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining');
+    }
+
     private function determineLevel(int $score, string $keyType, BlockPolicyInterface $policy): int
     {
         $dto = $this->getScopedThresholds($keyType, $policy);
@@ -3524,10 +3567,11 @@ class EvaluationPipeline
             return 0;
         }
 
-        if ($score >= $dto->l3) {
+        $isOfficialApiHeavy = $policy instanceof \Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy;
+        if ((! $isOfficialApiHeavy || ($keyType !== 'k2' && $keyType !== 'k3')) && $score >= $dto->l3) {
             return 3;
         }
-        if ($score >= $dto->l2) {
+        if ((! $isOfficialApiHeavy || $keyType !== 'k2') && $score >= $dto->l2) {
             return 2;
         }
         if ($score >= $dto->l1) {

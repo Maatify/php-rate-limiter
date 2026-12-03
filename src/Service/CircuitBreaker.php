@@ -185,14 +185,28 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * Attempt the next eligible read-only recovery probe.
+     * Evaluate whether the caller may proceed with normal backend traffic, running
+     * the next eligible read-only recovery probe when the circuit is degraded.
      *
-     * The callback is invoked only after the minimum degraded/healthy interval
-     * and after atomic lease acquisition. An explicit false result or a typed
-     * BackendFailureException is an unhealthy probe; unknown exceptions,
-     * programming errors, and TypeError preserve their provenance and escape.
-     * The return value is true only when a HALF_OPEN probe has closed the
-     * circuit and the current request may continue normally.
+     * Return value semantics: `true` grants permission to proceed normally (it is
+     * NOT proof that `$probe` ran). Specifically:
+     * - When an active fail-closed guard is in effect, returns `false` without probing.
+     * - When the circuit is `CLOSED` (with no active guard), takes the fast path
+     *   and returns `true` without acquiring a lease or invoking `$probe`.
+     * - When `OPEN` or `HALF_OPEN` and ineligible (interval not elapsed or lease
+     *   refused), returns `false`.
+     * - When eligible, acquires a probe lease (distributed via the store when
+     *   healthy, or process-local during emergency/typed persistence failure), then
+     *   invokes `$probe`: an explicit `false` or typed `BackendFailureException` is
+     *   an unhealthy probe (`false`); unknown exceptions, programming errors,
+     *   `TypeError`, or a throwing `FailureSignalEmitterInterface::emit()` propagate
+     *   unchanged. A healthy probe from `OPEN` transitions to `HALF_OPEN` and
+     *   returns `false`; a healthy probe from `HALF_OPEN` closes the circuit and
+     *   returns `true`.
+     *
+     * Note on `getState()`: absent persistent state or a typed load failure with no
+     * retained emergency state defaults to `CLOSED`, so `getState()` alone is not
+     * proof of backend health or a cluster-wide snapshot.
      *
      * @param callable():bool $probe Read-only backend health probe.
      * @throws RateLimiterException When an eligible probe lacks the lease capability.
@@ -397,6 +411,9 @@ class CircuitBreaker implements OwnedResources
 
         $signals = [FailureSignalDTO::TYPE_CB_OPENED];
         if (count($reEntries) > self::RE_ENTRY_LIMIT && $failClosedUntil <= $now) {
+            if ($now > PHP_INT_MAX - self::FAIL_CLOSED_DURATION) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker fail-closed guard expiry is not representable as a native integer.');
+            }
             $failClosedUntil = $now + self::FAIL_CLOSED_DURATION;
             $signals[] = FailureSignalDTO::TYPE_CB_RE_ENTRY_VIOLATION;
         }
@@ -482,6 +499,9 @@ class CircuitBreaker implements OwnedResources
             if ($expiresAt > $now) {
                 return false;
             }
+            if ($now > PHP_INT_MAX - self::PROBE_LEASE) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker local probe lease expiry is not representable as a native integer.');
+            }
 
             $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
 
@@ -498,6 +518,9 @@ class CircuitBreaker implements OwnedResources
             $expiresAt = $this->emergencyProbeLeases[$policyName] ?? 0;
             if ($expiresAt > $now) {
                 return false;
+            }
+            if ($now > PHP_INT_MAX - self::PROBE_LEASE) {
+                throw new \Maatify\RateLimiter\Exception\RateLimiterException('Circuit-breaker local probe lease expiry is not representable as a native integer.');
             }
             $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
 

@@ -75,10 +75,16 @@ for a complete in-memory assembly.
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var BlockPolicyInterface|null $customPolicy */
 
 $config = new RateLimiterConfig(
     keySecret: $activeKeySecret,
@@ -86,13 +92,15 @@ $config = new RateLimiterConfig(
     environmentScope: 'production',
 );
 
-$limiter = RateLimiterBuilder::fromFullCapabilityStore(
+$builder = RateLimiterBuilder::fromFullCapabilityStore(
     $config,
     $fullCapabilityStore,
     $failureSignalEmitter,
-)
-    ->withPolicy($customPolicy) // Optional typed policy extension.
-    ->build();
+);
+if ($customPolicy !== null) {
+    $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
+}
+$limiter = $builder->build();
 ```
 
 For the official Redis adapter, construct `RedisFullCapabilityStore` with the
@@ -108,12 +116,18 @@ lower-level multi-store constructor:
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Command\RateLimitCommand;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
 /** @var RateLimitStoreInterface $rateLimitStore */
 /** @var CorrelationStoreInterface $correlationStore */
 /** @var CircuitBreakerStoreInterface $circuitBreakerStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig($activeKeySecret, $activeFingerprintSecret, 'production'),
@@ -160,18 +174,14 @@ may type-hint `RateLimiterRuntimeInterface` and call
 `checkOnly` result. API Heavy and non-opt-in policies retain normal score/decay
 behavior.
 
-The public runtime surface also includes the `login_protection`, `otp_protection`, and `api_heavy_protection` policy presets; typed context, command, result, identity, state, operational snapshot, and metadata DTOs; `RateLimitOperationalReaderInterface::read()` for read-only point-in-time operational inspection; and extension contracts for rate-limit storage, the aggregate full-capability storage contract (`FullCapabilityStoreInterface`), atomic L2+ hard-block cycle tracking (`HardBlockCycleStoreInterface`), correlation storage, circuit-breaker state, failure signals, device identity resolution, and custom policies. A base-only rate-limit store remains compatible for reads and L1 writes, but L2+ persistence requires the additive hard-block cycle capability.
+The public runtime surface also includes the `login_protection`, `otp_protection`, and `api_heavy_protection` policy presets; typed context, command, result, identity, state, operational snapshot, and metadata DTOs; `RateLimitOperationalReaderInterface::read()` for point-in-time operational inspection; and extension contracts for rate-limit storage, the aggregate full-capability storage contract (`FullCapabilityStoreInterface`), atomic L2+ hard-block cycle tracking (`HardBlockCycleStoreInterface`), correlation storage, circuit-breaker state, failure signals, device identity resolution, and custom policies. While `RateLimitStoreInterface` defines the base direct-primitive boundary, full score-runtime graph composition (`RateLimiterBuilder::build()`) and `EvaluationPipeline` unconditionally require `HardBlockCycleStoreInterface` and `E1KeyspaceStoreInterface` (plus the other graph-preflight capabilities documented in `RATE_LIMITER_PACKAGE_REFERENCE.md`), and `buildOperationalReader()` requires `OperationalReadOnlyStoreInterface` and `E1KeyspaceStoreInterface`.
 
 `RateLimiterBuilder::buildOperationalReader()` (DEC-012) is the Production Default Read Path for Operational Read: it returns `CompositeRateLimitOperationalReaderInterface`, built from the Builder's own current registered state, so `readScorePolicy(context, policyName)` and `readSimpleThrottle(policyName, subject)` resolve the exact same score/simple policy definitions, clock, device resolver, and key configuration the Builder's `build()` enforces with — no Host reconstruction of policy semantics and no second `BlockPolicyInterface` needed. The existing `RateLimitOperationalReaderInterface`/`RateLimitOperationalReader` remain fully available as the Advanced Path. Simple fixed-window persisted state (DEC-013) is included in the Operational Read classification via `SimpleRateLimitOperationalReaderInterface`/`SimpleRateLimitOperationalReader` and `SimpleRateLimitOperationalSnapshotDTO`; this is a read-only inspection, not a second `consume()`.
 
 For DEC-007, the Redis lifecycle primitive atomically couples the generation-bound
 K4 score, L2+ block, score-expiry evidence, and generation fence. Reads use a
 coherent current/previous snapshot at the request's time (the Host clock, read once per call); active blocks suppress
-evidence for every command. The claim does not consume punishment satisfaction
-or evidence; it consumes only the one-shot application handoff marker, so replay
-is safe. Custom opt-in authentication policies
-must implement the policy marker and lifecycle capability; API Heavy remains
-outside this flow.
+evidence for every command. The claim does not consume punishment satisfaction or evidence; it consumes only the one-shot application handoff marker at most once (`true` once for a valid retained lifecycle identity, `false` on stale/expired/mismatched/replayed evidence). Returning `false` does not confirm that a prior Host-side effect completed, and an exception or lost reply does not guarantee the marker remained unconsumed; the Host owns its own application handoff after a `true` claim. Custom opt-in authentication policies must implement the policy marker and lifecycle capability; API Heavy remains outside this flow.
 
 The [Package Reference](RATE_LIMITER_PACKAGE_REFERENCE.md) contains the complete public interface, command, DTO, concrete service, policy, and extension-boundary inventory. Runtime behavior is defined by the current source and the linked decision, policy, device, key, and failure documents.
 

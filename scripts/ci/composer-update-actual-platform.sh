@@ -12,11 +12,17 @@ php -v
 composer --version
 
 hash_file() {
+    local digest=""
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
+        digest="$(sha256sum "$1" | awk '{print $1}')"
     else
-        shasum -a 256 "$1" | awk '{print $1}'
+        digest="$(shasum -a 256 "$1" | awk '{print $1}')"
     fi
+    if [[ ! "$digest" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "FAIL: Unable to compute SHA-256 digest for '$1'." >&2
+        return 1
+    fi
+    printf '%s\n' "$digest"
 }
 
 ORIG_BACKUP="$(mktemp)"
@@ -25,19 +31,24 @@ ORIG_SHA256="$(hash_file composer.json)"
 
 restore_composer_json() {
     local rc=$?
-    if [[ -f "$ORIG_BACKUP" ]]; then
-        if ! cp "$ORIG_BACKUP" composer.json; then
-            echo "FAIL: Unable to restore composer.json from backup." >&2
-            rm -f "$ORIG_BACKUP"
-            exit 1
+    if [[ ! -f "$ORIG_BACKUP" ]]; then
+        echo "FAIL: Backup file '$ORIG_BACKUP' is missing; cannot verify composer.json restoration." >&2
+        if (( rc != 0 )); then
+            return "$rc"
         fi
-        local restored_sha256
-        restored_sha256="$(hash_file composer.json)"
+        exit 1
+    fi
+    if ! cp "$ORIG_BACKUP" composer.json; then
+        echo "FAIL: Unable to restore composer.json from backup." >&2
         rm -f "$ORIG_BACKUP"
-        if [[ "$restored_sha256" != "$ORIG_SHA256" ]]; then
-            echo "FAIL: Restored composer.json SHA-256 mismatch ($restored_sha256 != $ORIG_SHA256)." >&2
-            exit 1
-        fi
+        exit 1
+    fi
+    local restored_sha256
+    restored_sha256="$(hash_file composer.json)"
+    rm -f "$ORIG_BACKUP"
+    if [[ "$restored_sha256" != "$ORIG_SHA256" ]]; then
+        echo "FAIL: Restored composer.json SHA-256 mismatch ($restored_sha256 != $ORIG_SHA256)." >&2
+        exit 1
     fi
     return "$rc"
 }
@@ -54,5 +65,6 @@ trap - EXIT
 
 composer dump-autoload --optimize --strict-psr
 composer check-platform-reqs
-echo "composer.lock sha256: $(hash_file composer.lock)"
+LOCK_SHA256="$(hash_file composer.lock)"
+echo "composer.lock sha256: $LOCK_SHA256"
 composer show --no-ansi

@@ -482,7 +482,9 @@ final class ReleaseContract
                 continue;
             }
             $path = $dir . '/' . $item;
-            if (is_dir($path) && ! is_link($path)) {
+            if (is_link($path)) {
+                @unlink($path);
+            } elseif (is_dir($path)) {
                 self::removeTree($path);
             } else {
                 @chmod($path, 0666);
@@ -524,8 +526,9 @@ final class ReleaseContract
      */
     public static function redactSensitiveData(string $text): string
     {
-        $text = (string) preg_replace('/(Bearer\s+)[A-Za-z0-9_\-\.~+\/]+=*/i', '$1[REDACTED]', $text);
-        $text = (string) preg_replace('/(https?:\/\/)[^\/\s:@]+:[^@\s]+(@)/i', '$1[REDACTED]$2', $text);
+        $text = (string) preg_replace('/((?:Bearer|Basic)\s+)[A-Za-z0-9_\-\.~+\/]+=*/i', '$1[REDACTED]', $text);
+        $text = (string) preg_replace('/(Authorization\s*:\s*[A-Za-z0-9_\-]+\s+)[^\s,\r\n]+/i', '$1[REDACTED]', $text);
+        $text = (string) preg_replace('/(https?:\/\/)[^\/\s@]+(@)/i', '$1[REDACTED]$2', $text);
         $text = (string) preg_replace('/([?&](?:token|access_token|auth|key|password|secret|signature|sig)=)[^&\s]+/i', '$1[REDACTED]', $text);
 
         return (string) preg_replace('/(token|password|secret|auth)\s*[:=]\s*[^\s,]+/i', '$1=[REDACTED]', $text);

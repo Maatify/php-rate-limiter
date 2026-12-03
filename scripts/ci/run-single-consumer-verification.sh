@@ -23,6 +23,13 @@ fixture_root="$3"
 package_root="$4"
 # #173: an optional fixture script instead of verify.php (reproduce-cvh2-window.php only; CI never sets it).
 verification_script="${CONSUMER_VERIFICATION_SCRIPT:-verify.php}"
+case "$verification_script" in
+    verify.php|reproduce-cvh2-window.php) ;;
+    *)
+        echo "FAIL: Unsupported CONSUMER_VERIFICATION_SCRIPT '$verification_script'." >&2
+        exit 1
+        ;;
+esac
 
 echo "Consumer Verification Harness clean run #$run_number starting at $(date -u +%FT%TZ)"
 
@@ -30,7 +37,7 @@ cp -R "$fixture_root/." "$consumer_root/"
 sed "s|__PACKAGE_ROOT__|$package_root|g" \
     "$consumer_root/composer.json.template" > "$consumer_root/composer.json"
 
-bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -c '
+bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -euo pipefail -c '
     cd "$1"
     echo "Consumer Verification Harness clean run #$2"
     # The external fixture intentionally accepts any detached development ref from its path repository.
@@ -41,7 +48,11 @@ bash "$package_root/scripts/ci/run-with-redis-service.sh" bash -c '
     composer update --no-interaction --prefer-dist --no-progress
     composer dump-autoload --optimize --strict-psr
     composer check-platform-reqs
-    sha256sum composer.lock || shasum -a 256 composer.lock
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum composer.lock
+    else
+        shasum -a 256 composer.lock
+    fi
     composer show maatify/php-rate-limiter
     php "$3"
 ' _ "$consumer_root" "$run_number" "$verification_script" "$package_root"

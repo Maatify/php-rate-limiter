@@ -14,9 +14,15 @@ declare(strict_types=1);
  *   5. Re-establishing a fresh isolated `admissionTrustDomain` + new `admissionStateSecret` if persistent
  *      store continuity is ever lost (never reusing the prior state secret).
  *   6. When `REDIS_INTEGRATION_HOST` and `REDIS_INTEGRATION_PORT` are set (e.g. via
- *      `scripts/ci/run-with-redis-service.sh`), executes the full live `RedisFullCapabilityStore` runtime:
- *      opening the fleet fence, `checkOnly` + permit-bound outcome, reading `bindingEpoch()`, revoking an
- *      account (`revokeAccountBinding`), surviving an outer `keySecret` rotation, and verifying accept/refuse.
+ *      `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php`), executes the full live
+ *      `RedisFullCapabilityStore` runtime: opening the fleet fence, `checkOnly` + permit-bound outcome, reading
+ *      `bindingEpoch()`, revoking an account (`revokeAccountBinding`), surviving an outer `keySecret` rotation,
+ *      and verifying accept/refuse.
+ *
+ * SAFETY WARNING (live mode): run live mode ONLY against a disposable Redis instance (such as
+ * `scripts/ci/run-with-redis-service.sh`), NEVER against a shared or production Redis server. Durable Admission
+ * state keys (`pcfg`, `fence`, and `epoch`) carry NO TTL and persist indefinitely; the random per-run namespace
+ * isolates keys from each other but does NOT make them expire or clean them up.
  *
  * No custom/in-memory store adapter is implemented here; `RedisFullCapabilityStore` is the official store.
  */

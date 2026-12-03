@@ -10,9 +10,9 @@ namespace Maatify\RateLimiter\DTO;
 final readonly class EphemeralStateDTO implements \JsonSerializable
 {
     /**
-     * @param bool $isEphemeral Whether the request is routed through ephemeral mode.
-     * @param int $accountDeviceCount Distinct devices seen for the account/IP scope.
-     * @param int $ipDeviceCount Distinct devices seen for the IP scope.
+     * @param bool $isEphemeral Whether a bounded device-cap observation rejected a new member (routes to ephemeral mode).
+     * @param int $accountDeviceCount Bounded retained logical member count for the account scope (`0` when account observation was omitted).
+     * @param int $ipDeviceCount Bounded retained logical member count for the IP scope.
      */
     public function __construct(
         public bool $isEphemeral,

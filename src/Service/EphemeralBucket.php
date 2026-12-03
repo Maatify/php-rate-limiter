@@ -36,7 +36,24 @@ class EphemeralBucket implements OwnedResources
     }
 
     /**
-     * Observe both device-cap scopes exactly once.
+     * Mutate and classify bounded distinct-device membership for the IP scope
+     * (cap 50 / 900s) and, when provided, the account scope (cap 10 / 900s).
+     *
+     * This operation is NOT read-only: it attempts to insert the observed device
+     * member into each bounded set (refusing new members without eviction once at
+     * capacity, which sets `EphemeralStateDTO::$isEphemeral = true`). When
+     * `$accountObservation` is `null`, only the IP scope is observed and
+     * `accountDeviceCount` is `0`.
+     *
+     * When backed by `RedisFullCapabilityStore` with a clock, an account
+     * observation, and no previous rotation keys, both scopes run through
+     * `addDeviceCapPairAt()` (which may re-read/re-plan up to 3 attempts on
+     * conflict); otherwise account and IP scopes are observed sequentially (no
+     * cross-scope pair atomicity is guaranteed for arbitrary backends). The
+     * returned classification is an input to policy routing, not a standalone
+     * enforcement decision.
+     *
+     * @throws RateLimiterException When required bounded/rotation capabilities are missing or validation fails.
      */
     public function check(
         BoundedCorrelationObservationDTO $ipObservation,

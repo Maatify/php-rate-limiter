@@ -111,11 +111,14 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
      * @throws RateLimiterException When a configuration/contract validation
      *     fails: the policy is unregistered, the subject is blank, cost is not
      *     positive, a required previous-generation migration capability is
-     *     missing, or the effective fixed reset boundary is not representable
-     *     as a PHP integer, or a store call reports malformed persisted state
-     *     (#185, F-185-21). An operational backend failure
-     *     (BackendFailureException) is the typed FAIL_CLOSED result instead;
-     *     any other throwable from the store propagates unchanged.
+     *     missing, the effective fixed reset boundary or resulting counter
+     *     (`count + cost`, including seeded Current from Previous) is not
+     *     representable as a PHP integer, or a store call reports malformed
+     *     persisted state (#185, F-185-21). An operational backend failure
+     *     (`BackendFailureException`) is converted to a typed `FAIL_CLOSED`
+     *     result instead; any other throwable from the store (including
+     *     executor-specific exceptions for Redis server error replies on
+     *     overflow or malformed state, per DEC-018) propagates unchanged.
      */
     public function consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO
     {

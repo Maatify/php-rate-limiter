@@ -16,7 +16,7 @@ only the current `/64` K1 or `/64 + UA` K2 state.
 ## Requirements
 
 - PHP <code>^8.4</code>.
-- PHP extensions <code>filter</code>, <code>hash</code>, <code>json</code>, and <code>pcre</code>.
+- PHP extensions <code>date</code>, <code>filter</code>, <code>hash</code>, <code>json</code>, <code>pcre</code>, and <code>random</code>.
 - <code>maatify/exceptions</code> <code>^1.0</code>.
 - <code>maatify/shared-common</code> <code>^1.0</code>.
 - A Host-provided `FailureSignalEmitterInterface` and either the optional official Redis store with a Host-supplied command executor/client lifecycle or Host implementations of the storage contracts listed in [Integration Boundaries](#integration-boundaries).
@@ -39,10 +39,18 @@ identity resolver, and three policy presets.
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var string|null $previousKeySecret */
+/** @var string|null $previousFingerprintSecret */
+/** @var BlockPolicyInterface|null $customPolicy */
 
 $config = new RateLimiterConfig(
     keySecret: $activeKeySecret,
@@ -52,13 +60,15 @@ $config = new RateLimiterConfig(
     previousFingerprintSecret: $previousFingerprintSecret,
 );
 
-$limiter = RateLimiterBuilder::fromFullCapabilityStore(
+$builder = RateLimiterBuilder::fromFullCapabilityStore(
     $config,
     $fullCapabilityStore,
     $failureSignalEmitter,
-)
-    ->withPolicy($customPolicy) // Optional typed policy extension.
-    ->build();
+);
+if ($customPolicy !== null) {
+    $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
+}
+$limiter = $builder->build();
 ```
 
 For the official Redis adapter, construct `RedisFullCapabilityStore` with the
@@ -82,11 +92,19 @@ lower-level multi-store constructor:
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
 /** @var RateLimitStoreInterface $rateLimitStore */
 /** @var CorrelationStoreInterface $correlationStore */
 /** @var CircuitBreakerStoreInterface $circuitBreakerStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var string|null $previousKeySecret */
+/** @var string|null $previousFingerprintSecret */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig(
@@ -159,12 +177,30 @@ separately designed and approved migration contract before implementation.
 Beside the score-based model above, the package owns a first-class generic/simple fixed-window throttling capability (see `docs/SIMPLE_THROTTLING.md` for the complete contract). It answers a common, narrower requirement — allow up to N events in an interval, then deny until that interval ends — without translating the request into score thresholds, decay, or the progressive penalty ladder.
 
 ```php
+use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\FixedWindowThrottlePolicy;
+use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
+
+/** @var RateLimiterConfig $config */
+/** @var RateLimitStoreInterface $rateLimitStore */
+/** @var CorrelationStoreInterface $correlationStore */
+/** @var CircuitBreakerStoreInterface $circuitBreakerStore */
+/** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $customerId */
 
 $limiter = (new RateLimiterBuilder($config, $rateLimitStore, $correlationStore, $circuitBreakerStore, $failureSignalEmitter))
     ->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy(
         name: 'checkout_attempts',
         limit: 3,
+        intervalSeconds: 60,
+    ))
+    ->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy(
+        name: 'api_cost',
+        limit: 10,
         intervalSeconds: 60,
     ))
     ->build();
@@ -219,7 +255,7 @@ The returned <code>retryAfter</code> has four distinct contracts:
 - A budget result returns the remaining budget cooldown. Correlation, flood, credential-spray, and other non-score decisions retain their own existing retry rules.
 - A bounded local-fallback denial (<code>fallback_limit_exceeded</code>) returns the largest remaining fixed-window time among the fallback dimensions that denied the same evaluation. It is a wait hint, not an acceptance guarantee.
 
-Refused requests still count on K2 (API Heavy). In the API Heavy policy (<code>API_OVERUSE</code>), a request refused by a score-derived <code>SOFT_BLOCK</code> is still scored on K2, so the score-derived <code>retryAfter</code> grows with each refused attempt and has no upper bound while attempts continue (measured with a K2 threshold of 3: 180 seconds at the first refusal, then +180 per refused request, 1,980 seconds at the eleventh). This is intended behavior (#98, #183): counting refused attempts prevents probing. Hosts and clients must honor <code>retryAfter</code> and not retry before it. The same scoring path for other score keys and policies was not measured in #181. For policies that do not opt into admission, shared-key exposure behind NAT is the DEC-050 posture (superseding DEC-027).
+Refused requests still count on K2 (API Heavy). In the API Heavy policy (<code>API_OVERUSE</code>), a request refused by a score-derived <code>SOFT_BLOCK</code> is still scored on K2, so the score-derived <code>retryAfter</code> grows with each refused attempt without a small policy-specific ceiling while attempts continue, saturating at the native PHP integer ceiling <code>PHP_INT_MAX</code> on overflow (#185 F-185-14; measured in #181/#183 with a K2 threshold of 3: 180 seconds at the first refusal, then +180 per refused request, 1,980 seconds at the eleventh). This is intended behavior (#98, #183): counting refused attempts prevents probing. Hosts and clients must honor <code>retryAfter</code> and not retry before it. The same scoring path for other score keys and policies was not measured in #181. For policies that do not opt into admission, shared-key exposure behind NAT is the DEC-050 posture (superseding DEC-027).
 
 The response retry time is independent from persistence: score-derived results may use a decay wait while the persisted block continues to use the configured <code>PenaltyLadder</code> duration.
 
@@ -276,7 +312,7 @@ This is Host code, not a package class, and it is not a complete logging policy:
 The package supplies the optional official `RedisFullCapabilityStore` for one logical
 non-clustered Redis server running **Redis 7.0 or newer**. Request-atomic storage
 uses `PEXPIRETIME`, Redis `TIME` for physical key expiry, and `redis.acl_check_cmd`
-before applying the write plan. See [Redis account permissions](../FAILURE_SEMANTICS.md#27-request-save-and-the-redis-acl).
+before applying the write plan. See [Redis account permissions](../FAILURE_SEMANTICS.md#27-request-save-and-the-redis-acl-dec-042).
 Consumers selecting that store provide a
 `RedisCommandExecutorInterface` implementation, such as
 `CallableRedisCommandExecutor`, backed by a Host-owned Redis client and connection
@@ -304,7 +340,7 @@ implementations:
 - <code>OperationalReadOnlyStoreInterface</code> (caller-time mirror <code>CallerTimeOperationalReadOnlyStoreInterface</code>): block and budget reads that write nothing, for Operational Read; an expired key is absent and stays where it is. It is not part of <code>FullCapabilityStoreInterface</code>; <code>RedisFullCapabilityStore</code> implements it. <strong>Upgrade note for a custom store:</strong> <code>buildOperationalReader()</code> requires it and names it when it is missing; a store that never deletes on read can return its <code>checkBlock()</code> / <code>getBudget()</code> (#185, F-185-26, DEC-032).
 - <code>CallerTimeRateLimitStoreInterface</code>, <code>CallerTimeBudgetSeedStoreInterface</code>, <code>CallerTimeCorrelationStoreInterface</code>, <code>CallerTimeCorrelationRotationStoreInterface</code>, <code>CallerTimeBoundedCorrelationStoreInterface</code>, <code>CallerTimeBoundedCorrelationRotationStoreInterface</code>, <code>CallerTimeBoundedCorrelationSnapshotStoreInterface</code>, <code>CallerTimeBoundedCorrelationSnapshotRotationStoreInterface</code>, <code>CallerTimePunishmentLifecycleStoreInterface</code>: optional additive capabilities, one per contract above that has no time parameter (#153 phase 2, DEC-016 application note). Each method receives the request's time (`$now` in seconds, or `$nowMilliseconds` where the operation derives a millisecond lifetime), which is then the only time the store stores or compares. The runtime calls them when the store implements them, and the existing methods otherwise. The official Redis store implements all nine. A Host store that does not implement them keeps its own time source: if that time differs from the Host clock, the effects described in [Failure Semantics §2.5](../FAILURE_SEMANTICS.md) apply to that store, with the difference as their bound.
 - <code>CallerTimeDecimalMillisecondsCorrelationRotationStoreInterface</code>, <code>CallerTimeDecimalMillisecondsBoundedCorrelationRotationStoreInterface</code>, <code>CallerTimeDecimalMillisecondsBoundedCorrelationSnapshotRotationStoreInterface</code>, <code>CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface</code>: optional additive capabilities for the six operations above that take <code>int $nowMilliseconds</code> (DEC-039, #215). A current epoch value in milliseconds does not fit a native integer where <code>PHP_INT_SIZE</code> is 4, so each interface adds the same operation under a separately named method (<code>…AtMilliseconds</code>) that receives the time as a canonical decimal string: <code>0</code> or digits without a leading zero, at most <code>9007199254740991</code>; the second is the decimal without its last three digits (<code>0</code> when it has three digits or fewer). The runtime prefers it. A store that implements only the existing <code>CallerTime…</code> interface is called exactly as before when the value fits a native integer, which on 64-bit PHP is always; on 32-bit PHP, when it does not, the runtime throws <code>RateLimiterException</code> before calling it and never substitutes another clock. A store that implements neither keeps its own clock. <strong>Migration for a custom store:</strong> nothing on 64-bit; to support 32-bit, implement the decimal interface that mirrors each caller-time interface already implemented and keep the existing methods, which stay valid. The official Redis store implements all four.
-- <code>RequestAtomicStoreInterface</code>: optional capability that saves one whole evaluation request atomically (<code>transactRequest()</code>, DEC-051). <code>RedisFullCapabilityStore</code> implements it, and the pipeline uses it when the store and the correlation store are the same object. A custom store that implements it must hold writes back, save all or none and only over a complete provable unchanged read set, run the repeatable evaluation again after a verified conflict in trusted held state within a bound, and throw <code>RateLimitConcurrencyException</code> with nothing saved when the bound is reached; an error over state that is still current is thrown unchanged, and a <code>BackendFailureException</code> is not retried (raised before the save was applied it leaves nothing saved; raised while awaiting the save's reply, the save may have been applied in full, so the outcome is unknown, never partial). The limits of the official store (32 evaluations, a pause of up to 16 ms, a 500 ms default budget set by <code>requestRetryBudgetMilliseconds</code>) are its own, not part of the interface. A store that does not implement it keeps sequential writes.
+- <code>RequestAtomicStoreInterface</code>: optional capability that saves held evaluation writes of a request atomically (<code>transactRequest()</code>, DEC-051, superseding DEC-037). <code>RedisFullCapabilityStore</code> implements it, and the pipeline uses it when the store and the correlation store are the same object (separate store instances do not form a cross-store transaction). A custom store that implements it must hold evaluation writes back, save all or none of those held writes and only over a complete provable unchanged read set, run the repeatable evaluation again after a verified conflict in trusted held state within a bound, and throw <code>RateLimitConcurrencyException</code> with no held writes saved when the bound is reached (independent out-of-band operations such as prior admission permit claim/settlement remain committed per DEC-051 item 9); an error over state that is still current is thrown unchanged, and a <code>BackendFailureException</code> is not retried (raised before the save was applied it leaves no held writes saved; raised while awaiting the save's reply, the save may have been applied in full, so the outcome is unknown, never partial). The limits of the official store (32 evaluations, a pause of up to 16 ms, a 500 ms default budget set by <code>requestRetryBudgetMilliseconds</code>) are its own, not part of the interface. A store that does not implement it keeps sequential writes.
 
   A callback must not assume that catching an overlay step's error permits saving its other changes. The official Redis
   store rejects normal return after such an incomplete step with its first native/decoding/validation error, without
@@ -318,7 +354,7 @@ implementations:
   admission outcome claims, ownership and unknown outcome after a lost commit reply keep their documented boundaries.
   See [failure semantics](../FAILURE_SEMANTICS.md#261-complete-read-sets-before-request-save-dec-051) and DEC-051.
 
-- <code>ClockInterface</code> from <code>maatify/shared-common</code>: current time and timezone. The runtime reads it once per call and passes that value to every store operation. **Host duty: a fleet that shares one store shares one time source.** The offset between two Hosts' clocks (or a backward clock step) bounds the effects in [Failure Semantics §2.5](../FAILURE_SEMANTICS.md), including a `RateLimiterException` on the bounded correlation snapshot for at most that offset after a window is written.
+- <code>ClockInterface</code> from <code>maatify/shared-common</code>: current time and timezone. On the Builder enforcement path (`RateLimiterBuilder::build()`), the runtime wraps the Host clock in `RequestScopedClock` so it is sampled once per `limit()` call and passed to store operations that implement the optional `CallerTime*` capabilities (stores without those capabilities continue using their own store clock). Operational Read (`buildOperationalReader()` / `RateLimitOperationalReader`) and direct Advanced Path compositions read the supplied Host clock directly across operations rather than holding a single request-scoped sample (DEC-041 M6). **Host duty: a fleet that shares one store shares one time source.** The offset between two Hosts' clocks (or a backward clock step) bounds the effects in [Failure Semantics §2.5](../FAILURE_SEMANTICS.md), including a `RateLimiterException` on the bounded correlation snapshot for at most that offset after a window is written.
 
 The host may also provide a custom <code>DeviceIdentityResolverInterface</code> or a custom <code>BlockPolicyInterface</code> through the builder's targeted overrides. A same-name policy replaces the matching default, while a new name is added. A configured previous fingerprint generation is reachable either through <code>RateLimiterConfig::previousFingerprintSecret()</code> (consumed by the package default resolver) or through a Host-supplied custom resolver: <code>DeviceIdentityDTO</code> publicly permits a non-null <code>previousFingerprintHash</code> regardless of which resolver produced it, so the Builder conservatively treats a configured custom resolver as capable of producing one. <code>BudgetSeedStoreInterface</code> is an additive storage capability used when a host store supports atomic budget-epoch seeding during key rotation; the Builder rejects a rate-limit store missing it at <code>build()</code> whenever the configured graph can genuinely reach a previous-generation budget or simple-window migration (a previous outer-key generation with an account-budget policy or a registered simple throttle policy, or a reachable previous fingerprint generation with a known-device-micro-cap policy) — see [Build-time capability preflight](../../RATE_LIMITER_PACKAGE_REFERENCE.md#build-time-capability-preflight-dec-010) for the complete matrix.
 
@@ -329,20 +365,24 @@ The package owns enforcement decisions, key construction, scoring, decay, bounde
 Login and OTP default policies use DEC-007. Build them with a store that
 implements `PunishmentLifecycleStoreInterface`; the Builder fails early when
 that capability is missing. A valid `checkOnly` ALLOW may contain public
-`postPunishmentReentry` metadata, and an application handoff is completed
-exactly once through `RateLimiterRuntimeInterface::claimPostPunishmentReentry()`.
-Hosts must not reconstruct package keys or generation state. API Heavy and
-custom non-opt-in policies are unaffected.
+`postPunishmentReentry` metadata, and the one-shot claim marker is accepted at
+most once through `RateLimiterRuntimeInterface::claimPostPunishmentReentry()`;
+after receiving `true`, the Host completes its own application handoff (which is
+outside package atomicity). Hosts must not reconstruct package keys or generation
+state. API Heavy and custom non-opt-in policies are unaffected.
 
 This is a public workflow, not a storage recipe: `checkOnly()` may return
 `postPunishmentReentry` metadata only after a coherent unblocked generation
 check, and the host passes that metadata to
-`claimPostPunishmentReentry()`. The claim returns `true` once and `false` on
-replay while leaving evidence intact. A newer mutation, rotation mismatch, or
-active K4 block suppresses metadata. The Redis store judges these checks at the
-request's time (the Host clock, read once per call) inside one atomic
-publication primitive, so hosts must not reproduce them with separate reads and
-writes.
+`claimPostPunishmentReentry()`. For a valid retained lifecycle identity, the
+claim returns `true` at most once and `false` on stale, expired, mismatched,
+absent, or replayed evidence while leaving evidence intact (`false` does not
+confirm that a prior Host-side effect completed, and an exception or lost reply
+does not guarantee the marker remained unconsumed). A newer mutation, rotation
+mismatch, or active K4 block suppresses metadata. The Redis store judges these
+checks at the request's time (the Host clock, read once per enforcement call)
+inside one atomic publication primitive, so hosts must not reproduce them with
+separate reads and writes.
 
 The base correlation contract keeps its existing signatures and remains sufficient
 without a previous key secret. Its concrete implementation must establish the first
@@ -408,11 +448,13 @@ fingerprint-only, and both-rotated inputs never form Cartesian generation pairs.
 
 ## Admission-Reservation Policies
 
-A policy that declares `ADMISSION_RESERVATION` changes what `checkOnly` means. **For every enabled
-policy, one `checkOnly` is one admission**: it reserves capacity (source, failure set, account
-bucket, or the proven-lane counters) all-or-nothing, and it is **not read-only**. A Host that
-probes with `checkOnly` before the real attempt spends one admission per probe. Policies that did
-not opt in keep today's read-only pre-check.
+A policy that declares `ADMISSION_RESERVATION` changes what `checkOnly` means **while its fleet
+fence is open**: **one allowed `checkOnly` is one admission**: it reserves capacity (source, failure
+set, account bucket, or the proven-lane counters) all-or-nothing, and it is **not read-only**. A Host
+that probes with `checkOnly` while the fence is open spends one admission per probe. Policies that did
+not opt in (and opted-in policies while their fence is closed) do not reserve admission capacity,
+though pre-checks may still observe/update bounded correlation state (so `checkOnly` is not globally
+read-only; use Operational Read for point-in-time read-only inspection).
 
 **Opting in** (`DEC-024`, `DEC-026`, `DEC-048`, `DEC-049`, `DEC-050`; `POLICIES.md` §7.2): register `LoginProtectionAdmissionPolicy`
 with `withPolicy()` (it replaces `login_protection` under the same name, so the account and device
@@ -423,7 +465,7 @@ Non-opted consumers require none of these Admission parameters. `RateLimiterBuil
 The budgets are package constants (DEC-033, DEC-034, DEC-035). Under DEC-033, windowed counters and
 failure sets use sliding sorted sets scored by expiration. Short windows run for W (600 s) and
 daily windows for Day (86400 s). Only a Host that calls `checkOnly` and then records every outcome
-(`pre+out`) may opt in (DEC-023). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently. See [examples/admission-hardening.php](../../examples/admission-hardening.php) for the complete runnable end-to-end consumer walkthrough.
+(`pre+out`) may opt in (DEC-023). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently. See [examples/admission-hardening.php](../../examples/admission-hardening.php) for an offline codec/config demonstration and a live Redis walkthrough (run the live mode ONLY against a disposable Redis instance such as `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php`, never against a shared or production Redis, because `pcfg`, `fence`, and `epoch` keys have no TTL).
 
 Inputs (all optional on `RateLimitContextDTO`; ignored by every policy that did not opt in):
 
@@ -444,9 +486,13 @@ Outputs and duties:
   `RateLimiterException`.
 * The outcome must be sent with **the same admission context** as the pre-check: same canonical source (`IPv4` or `IPv6 /64` via `SourcePrefix`), account, effective subject, client instance, operation, budget group, and credential digest (`AdmissionKeyDeriver::permitContextCommitment()`). A mismatched commitment returns `permit_rejected` before touching the store, scores nothing, and leaves the original permit claimable once.
 * **Every admitted `checkOnly` on an opted policy is followed by an outcome command carrying its
-  permit**, using the outcome command above **before** the permit's deadline: 30 s after the
-  `checkOnly` (`D`, DEC-035). From 30 s to 630 s (`G = 600 s` retention window) the claim is `permit_late`, after that
-  `permit_unknown`; neither is scored, so a late outcome costs what a dropped one costs. This is a Host
+  permit**, using the outcome command above **before** the permit's settlement deadline: `D = 30 s`
+  after the `checkOnly` (`DEC-035`). After `D`, the permit record is retained for `G = 600 s`
+  (`D` to `D + G`, i.e., `30 s` to `630 s`) for classification only—not as an extended settlement
+  window. Verdict precedence on claim is: `permit_unknown` when `now >= deadline + grace` (or absent),
+  then `permit_rejected` on context/commitment mismatch, then `permit_duplicate` / `permit_conflict`
+  if already `CLAIMED`, and `permit_late` only for an `ISSUED` permit at or past `deadline` (`now >= deadline`);
+  neither `permit_late` nor `permit_unknown` is scored, so a late outcome costs what a dropped one costs. This is a Host
   duty (`DEC-023` A-2) and the library does not compensate for it: an admission whose outcome never
   arrives is a tombstone and changes no bound (the success refund never happens and the failure is
   never recorded). A Host that drops outcomes runs those attempts as a `pre` Host does, within the
@@ -512,7 +558,10 @@ Outputs and duties:
 * **Password change or recovery**: call `revokeAccountBinding($accountId)` (it bumps the account's
   epoch; every older credential stops verifying), read the new epoch with `bindingEpoch($accountId)`
   and issue a credential to the device that performed the change. Both are reached through
-  `instanceof AdmissionBindingControlInterface` / `AdmissionBindingEpochInterface`.
+  `AdmissionBindingControlInterface` / `AdmissionBindingEpochInterface` (note: both `RateLimiterEngine`
+  and `CompositeRateLimiterRuntime` always implement these interfaces, so `instanceof` proves only the
+  type shape—not that an admission runtime was wired/enabled; calling them when no admission policy
+  was opted in raises `RateLimiterException`).
 * **The subject** is `correlationId` when present, else `accountId` when present, else `null`
   (presence as in Identity inputs; #185, F-185-04), and must exist whether or not the account exists,
   so that a refusal never reveals whether an account exists.
@@ -532,10 +581,14 @@ The fleet fence (contract M2; `KEY_STRATEGY.md` §4.6; `DEC-048` D3–D4; `DEC-0
 until every worker can reserve. While it is closed, `checkOnly` and permit-less outcomes of an opted policy run the exact path of a policy
 that did not opt in (no admission reservation, no lane, no permit issued). However, under **`DEC-050` (D7)**, an explicit **permit-bearing outcome** of a healthy opted policy is always routed through permit verification and atomic claim even after the fence closes: a valid outstanding permit settles once before its deadline `D` (`30 s`) on its recorded lane (while `G = 600 s` retains the record to classify late, duplicate, or conflicting claims), whereas an old, invalid, or foreign-context permit returns `permit_unknown` / `permit_late` / `permit_rejected` and **never** scores in S0.
 
-1. **Roll the whole fleet** to a version that contains the admission runtime. While old and new
-   workers serve the same budget group, the old workers reserve nothing, so the bound is the
-   admitted count plus every call through an old worker (`UNPROVEN` as a bound; measured by NM-7).
-2. **Open the fence once per budget group** through the composite runtime:
+1. **Ensure a homogeneous compatible fleet** running the same compatible package/key-framing version
+   with the admission runtime configured (note: incompatible package/key-framing transitions such as
+   pre-G3/post-G3, V2/E1, or pre-f1/post-f1 are NOT rolling upgrades and prohibit mixed workers or live
+   rollback—see the breaking-boundary sections below; the historical NM-7 measurement studied only
+   mixed non-reserving/reserving workers within an otherwise compatible baseline).
+2. **Open the fence once per budget group** through the composite runtime (after confirming an
+   admission policy is wired, since `instanceof AdmissionFenceControlInterface` alone proves only the
+   type shape and not that admission is enabled):
    `if ($runtime instanceof AdmissionFenceControlInterface) { $runtime->openAdmissionFence('login'); }`.
    It returns the fence value (at least 1 means open).
 3. **Cost.** Every request of an opted policy reads the fence from the store (unless it is an explicit permit-bearing outcome routed directly to permit settlement under `DEC-050`), also while it is closed;
@@ -641,10 +694,13 @@ K4 thresholds, fail-closed semantics, and lifecycle-capable storage regardless
 of the policy's name.
 
 A custom policy's thresholds set only its score-derived decision. They do not disable the budget, the
-correlation rules or the fixed anti-equilibrium gate (three prior `SOFT_BLOCK` events within six hours), and
-they do not give an exact number of attempts before `HARD_BLOCK`; a `checkOnly` answered with `SOFT_BLOCK`
-counts toward the gate. See [Policies §6](../POLICIES.md#changing-thresholds-and-what-they-do-not-control)
-and the worked example in [Policies, Anti-Equilibrium Gate](../POLICIES.md#anti-equilibrium-gate).
+correlation rules or (for authentication-related or budget-bearing policies) the fixed anti-equilibrium
+gate (three prior `SOFT_BLOCK` events within six hours), and they do not give an exact number of attempts
+before `HARD_BLOCK`. For an applicable policy (non-null `BudgetConfigDTO` with a present account), an
+eligible normal-pipeline `SOFT_BLOCK` on `checkOnly` or `recordFailure` counts toward the gate; budgetless
+custom base policies, admission refusals, and degraded/fallback denials do not write to the watcher. See
+[Policies §6](../POLICIES.md#changing-thresholds-and-what-they-do-not-control) and the worked example in
+[Policies, Anti-Equilibrium Gate](../POLICIES.md#anti-equilibrium-gate).
 
 Backend-failure fallback is a separate typed DEC-011 concern from normal-runtime
 capabilities, declared through `FailureFallbackConfigurationProviderInterface`.
@@ -718,12 +774,9 @@ throws from a host-side storage adapter and prints the resulting failure mode an
 emitted signal. It demonstrates the current failure boundary without changing the
 runtime implementation.
 
-[admission-hardening.php](../../examples/admission-hardening.php) demonstrates the
-complete Admission-Reservation consumer flow (`DEC-048`, `DEC-049`, `DEC-050`): unified
-`RateLimiterConfig` + `AdmissionCredentialCodec::fromConfig($config)` setup, fence opening,
-`checkOnly` + permit-bound outcome, v2 credential issuance via `bindingEpoch()`, account
-revocation surviving independent outer and binding key rotations, and establishing a fresh
-isolated scope upon persistence loss.
+[admission-hardening.php](../../examples/admission-hardening.php) has two modes:
+- **Offline mode** (default, `php examples/admission-hardening.php`): demonstrates fail-fast config validation and v2 `AdmissionCredentialCodec::fromConfig($config)` encode/verify without Redis.
+- **Live Redis demonstration** (`bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php`, requires Docker + Compose + `ext-redis`): demonstrates fence opening, `checkOnly` + permit-bound outcome, v2 credential issuance via `bindingEpoch()`, account revocation surviving independent outer and binding key rotations, and establishing a fresh isolated scope upon persistence loss. **Safety warning:** run the live demonstration only against a disposable Redis instance (such as `scripts/ci/run-with-redis-service.sh`), never against a shared or production Redis service, because durable Admission keys (`pcfg`, `fence`, `epoch`) carry no TTL and remain persisted after the script exits.
 
 ## Operational Read / Reporting Boundary
 
@@ -731,9 +784,9 @@ This package is **In Scope** for Operational Read / Reporting because it owns th
 
 The recommended, Builder-coordinated entrypoint is <code>RateLimiterBuilder::buildOperationalReader(): CompositeRateLimitOperationalReaderInterface</code> (DEC-012). It is built from the same Builder instance's current registered state — score-policy registry, simple-policy registry, effective clock, effective device identity resolver, active/previous key configuration, environment scope, rate-limit store, and circuit-breaker store — so a Host customizing a policy through <code>withPolicy()</code>/<code>withSimpleThrottlePolicy()</code> gets that exact registered policy resolved by name, with no need to reconstruct or re-supply the policy object to read it. Building the reader is read-only and does not run <code>build()</code>'s mutation-only capability preflight.
 
-The stable, framework-agnostic score-read contract remains <code>RateLimitOperationalReaderInterface::read()</code>, implemented by <code>RateLimitOperationalReader</code> (the Advanced Path; unchanged public signature). It accepts a <code>RateLimitContextDTO</code> and <code>BlockPolicyInterface</code>, returns a typed <code>RateLimitOperationalSnapshotDTO</code>, and performs a point-in-time read without changing enforcement state. It is separate from <code>RateLimiterInterface::limit()</code>, which remains the consumer enforcement API.
+The stable, framework-agnostic score-read contract remains <code>RateLimitOperationalReaderInterface::read()</code>, implemented by <code>RateLimitOperationalReader</code> (the Advanced Path; unchanged public signature). It accepts a <code>RateLimitContextDTO</code> and <code>BlockPolicyInterface</code>, returns a typed <code>RateLimitOperationalSnapshotDTO</code>, and performs a point-in-time read without running enforcement (strict no-mutation—leaving expired keys untouched—is guaranteed when backed by <code>OperationalReadOnlyStoreInterface</code>, as enforced by <code>buildOperationalReader()</code>; direct Advanced Path construction against a legacy store without it falls back to <code>checkBlock()</code>/<code>getBudget()</code>, which may delete expired entries on read, per DEC-032). It is separate from <code>RateLimiterInterface::limit()</code>, which remains the consumer enforcement API.
 
-Simple fixed-window persisted state is inspected read-only through <code>CompositeRateLimitOperationalReaderInterface::readSimpleThrottle()</code> (or directly via <code>SimpleRateLimitOperationalReaderInterface::read()</code>), returning a typed <code>SimpleRateLimitOperationalSnapshotDTO</code>. This is strictly a read-only inspection of persisted state — it is **not** a second enforcement <code>check()</code>/<code>peek()</code>, not reservation or pre-authorization, and it never mutates state. Current always wins when its epoch is active; Previous is used only as a read-only fallback when Current is absent (<code>fromPreviousGeneration = true</code>), and there is never a <code>max()</code>/sum() merge.
+Simple fixed-window persisted state is inspected through <code>CompositeRateLimitOperationalReaderInterface::readSimpleThrottle()</code> (or directly via <code>SimpleRateLimitOperationalReaderInterface::read()</code>), returning a typed <code>SimpleRateLimitOperationalSnapshotDTO</code>. This is strictly a point-in-time inspection of persisted state — it is **not** a second enforcement <code>check()</code>/<code>peek()</code>, not reservation or pre-authorization, and it is strictly read-only when backed by <code>OperationalReadOnlyStoreInterface</code> (direct Advanced Path construction against a legacy store without it falls back to <code>getBudget()</code>, which may delete expired entries on read). Current always wins when its epoch is active; Previous is used only as a read-only fallback when Current is absent (<code>fromPreviousGeneration = true</code>), and there is never a <code>max()</code>/sum() merge.
 
 Correlation distinct-set members, watch-flag internals, churn sets, and dilution sets are intentionally unsupported because they are internal bounded enforcement structures without a stable operational reporting semantic. The read surface has no mutation/reset/unblock, global listing, arbitrary key lookup, raw-key exposure, historical audit store, Host joins, cross-package reporting, correlation-set inspection, or generic reporting/statistics API.
 

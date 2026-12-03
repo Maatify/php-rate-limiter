@@ -14,11 +14,17 @@ use Maatify\RateLimiter\DTO\RateLimitResultDTO;
 interface RateLimiterInterface
 {
     /**
-     * Evaluate a request against the rate limiter policies.
+     * Evaluate a request against the named registered policy.
      *
-     * @param RateLimitContextDTO $context
-     * @param RateLimitCommand $request
-     * @return RateLimitResultDTO
+     * Policy lookup uses `$request->policyName`; an unregistered policy or invalid
+     * execution intent raises `RateLimiterException`. Normal evaluation may mutate
+     * distributed scoring, correlation, block, budget, or (when opted-in with an
+     * open fence) admission state; typed backend failures follow the policy's
+     * circuit-breaker and failure-mode contract (`FAIL_CLOSED` or bounded
+     * `FAIL_OPEN`/`DEGRADED_MODE` fallback). Concurrent overlap on the same owned
+     * execution context is refused explicitly (DEC-041). When a write or commit
+     * outcome cannot be observed (e.g. transport error), callers must treat the
+     * distributed mutation outcome as unknown rather than assuming rollback.
      */
     public function limit(RateLimitContextDTO $context, RateLimitCommand $request): RateLimitResultDTO;
 }

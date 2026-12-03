@@ -50,7 +50,7 @@ class DecayCalculator implements OwnedResources
             return 0;
         }
 
-        $decayAmount = (int) floor($elapsed / $this->effectiveInterval($scope, $currentBlockLevel));
+        $decayAmount = intdiv($elapsed, $this->effectiveInterval($scope, $currentBlockLevel));
 
         return $decayAmount;
     }
@@ -59,9 +59,12 @@ class DecayCalculator implements OwnedResources
      * Calculate the time from now until the score is strictly below a threshold.
      *
      * The stored score and timestamp are used together so completed decay
-     * intervals and the partial current interval are both reflected. A
-     * non-positive threshold is invalid because score values are clamped at
-     * zero and cannot produce a meaningful "below threshold" wait.
+     * intervals and the partial current interval are both reflected. When an
+     * active decay pause (`$activePauseUntil > now`) is in effect, the remaining
+     * pause window is added before decay resumes. If the resulting wait exceeds
+     * `PHP_INT_MAX`, the returned duration saturates at `PHP_INT_MAX` (#185,
+     * F-185-14). A non-positive threshold is invalid because score values are
+     * clamped at zero and cannot produce a meaningful "below threshold" wait.
      *
      * @throws RateLimiterException When the threshold is not positive.
      */
@@ -97,11 +100,9 @@ class DecayCalculator implements OwnedResources
         // above `PHP_INT_MAX`). The duration is computed with explicit bounds and saturates at `PHP_INT_MAX`; any
         // representable result is unchanged.
         try {
-            $remaining = ScoreArithmetic::difference(
-                ScoreArithmetic::product($remainingPoints, $interval, 'decay retry-after'),
-                $elapsed % $interval,
-                'decay retry-after',
-            );
+            $firstPartialInterval = $interval - ($elapsed % $interval);
+            $remainingFull = ScoreArithmetic::product($remainingPoints - 1, $interval, 'decay retry-after');
+            $remaining = ScoreArithmetic::sum($remainingFull, $firstPartialInterval, 'decay retry-after');
 
             return ScoreArithmetic::sum($remaining, max(0, $activePauseUntil - $now), 'decay retry-after');
         } catch (RateLimiterException) {

@@ -89,7 +89,7 @@ explicitly supplied by its host, while remaining within this privacy contract.
 * Available on first request
 * Lowest confidence
 * Baseline signal only
-* MUST NOT be used alone for blocking decisions
+* MUST NOT be used alone for account-wide blocking decisions (collective K1 enforcement for untrusted traffic and API Heavy K1 L3 are separate source-scoped contracts; see `DECISION_MATRIX.md` §§5.4, 6.2)
 * MUST NOT be used for `HARD_BLOCK(DeviceFP)` decisions (see `DECISION_MATRIX.md` 5.3)
 
 ---
@@ -297,15 +297,17 @@ Current identity-layer shape:
 * `DeviceIdentityDTO` carries `fingerprintHash` and the nullable `previousFingerprintHash`
   (additive last field; `null` when no previous hasher is configured).
 
-When the Fingerprint HMAC secret is rotated, the same normalized raw identity produces two
-distinct hashes:
+When the Fingerprint HMAC secret is rotated to a genuinely independent key, the same normalized raw
+identity produces two distinct hashes:
 
 ```
 deviceFp_current  = HMAC(rawIdentity, currentFingerprintSecret)
 deviceFp_previous = HMAC(rawIdentity, previousFingerprintSecret)
 ```
 
-and therefore `deviceFp_current != deviceFp_previous` in general. This section fixes the
+and therefore `deviceFp_current != deviceFp_previous` in general (distinct secret byte strings are not
+a universal guarantee of distinct HMAC keys—for example, short keys that differ only by trailing NUL
+bytes normalize to the same HMAC key block). This section fixes the
 **identity-layer contract** that keeps historical enforcement readable across that rotation.
 
 `fingerprintHash` is the **current-generation** fingerprint component;
@@ -455,11 +457,12 @@ The bounded correlation contract is additive and preserves the unchanged
   50 distinct IP-scope members. Rejected new members do not grow the set.
 
 The pipeline constructs one real current generation and at most one previous generation.
-It performs the bounded device-cap observation once before score evaluation. Ephemeral mode
-is a routing classification: it removes K3/K5 from normal scoring writes but never creates a
-synthetic fingerprint key, does not erase active blocks, continues K4/flood handling, and
-leaves bounded churn correlation available. In ephemeral mode, per-fingerprint dilution
-state and confirmation are not created.
+For applicable policies and lanes (specifically excluding proven-lane `P` admission requests, which
+skip device-cap observation), it performs the bounded device-cap observation once before score
+evaluation. Ephemeral mode is a routing classification: it removes K3/K5 from normal scoring writes
+but never creates a synthetic fingerprint key, does not erase active blocks during normal evaluation,
+continues K4/flood handling, and leaves bounded churn correlation available. In ephemeral mode,
+per-fingerprint dilution state and confirmation are not created.
 
 #### 5.1.6 Rotation-Generation Invariant (No Overlapping Generations)
 
@@ -571,14 +574,14 @@ Ephemeral bucket MUST:
 
 #### 7.3.2 Critical Safety Invariants (Anti “Ephemeral Ghost”)
 
-Ephemeral bucket MUST NOT be a bypass:
+Ephemeral bucket MUST NOT be a bypass during normal pipeline evaluation:
 
-1. **Active blocks are always enforced**
-  * Pre-attempt hard-block checks (K4/K5/K3/K1) MUST run **before** deciding to route to ephemeral.
-  * If a request presents a DeviceFP that is already under active `HARD_BLOCK` (K3/K5), that block MUST apply.
+1. **Applicable active blocks are always enforced in normal evaluation**
+  * During normal healthy pipeline evaluation, pre-attempt hard-block checks for applicable scopes (K4/K5, and K3/K1 where applicable—excluding collective K1/K2/K3 blocks on proven lane `P` and advisory-only K1 for trusted-session authentication) MUST run **before** deciding to route to ephemeral. (When the backend is unavailable or a fail-closed guard is active, degraded/guard paths short-circuit before shared-store block reads.)
+  * If a request presents a DeviceFP that is already under an applicable active `HARD_BLOCK` (K3/K5), that block MUST apply.
 
 2. **Ephemeral routing cannot “erase” a block**
-  * Ephemeral mode may avoid creating new keys, but MUST still consult existing active block state.
+  * Ephemeral mode may avoid creating new keys, but MUST still consult existing applicable active block state during normal evaluation.
 
 3. **Ephemeral routing is scoped**
   * Ephemeral applies per (IP_PREFIX, AccountID) context; it MUST NOT become a global “unknown device” bucket.

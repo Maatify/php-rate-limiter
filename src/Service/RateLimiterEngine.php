@@ -59,8 +59,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      * @param FailureSignalEmitterInterface $emitter Failure transition sink.
      * @param ClockInterface $clock Source of fallback timestamps.
      * @param BlockPolicyInterface[] $policies Policies available by name.
-     * @param ?AdmissionRuntime $admission Internal admission runtime. Absent in the supported composition, so a policy
-     *                                     that declares the admission capability is rejected at registration.
+     * @param ?AdmissionRuntime $admission Internal admission runtime wired when an opted-in admission policy and its
+     *                                     required store/config capabilities are composed by the builder. When `null`,
+     *                                     registering a policy that declares `ADMISSION_RESERVATION` or invoking
+     *                                     admission control methods raises `RateLimiterException`.
      */
     public function __construct(
         private readonly DeviceIdentityResolverInterface $deviceResolver,
@@ -661,7 +663,8 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     /**
      * Settle an explicit permit-bearing outcome of a healthy opted policy (DEC-048 D6, DEC-050 D7): always routed
      * through permit verification and atomic claim even if the fleet fence has since closed, so a valid outstanding
-     * permit settles once within D/G while an old, invalid, or foreign permit never scores in S0.
+     * permit can settle once before its settlement deadline `D` (30s), while retention `G` (600s after `D`) supports
+     * late/duplicate/conflict classification and an old, invalid, or foreign permit never scores in S0.
      */
     private function settleAdmissionOutcome(
         AdmissionRuntime $admission,
@@ -702,8 +705,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
             return $this->settleAdmissionOutcome($admission, $policy, $group, $context, $request, $device, $settled);
         }
 
-        // The lane, the evaluation and the reservation of an allowed pre-check are one request: nothing is saved
-        // unless the whole of it completes (DEC-037).
+        // The lane, the evaluation and the reservation of an allowed pre-check share one request-atomic scope
+        // when the admission store and pipeline stores share the same RequestAtomicStoreInterface instance:
+        // held writes on that shared store are discarded unless the whole scope completes (DEC-037 / DEC-051).
+        // Separate store instances do not form a cross-store transaction.
         return $admission->atomically(function () use ($admission, $policy, $group, $context, $request, $device): RateLimitResultDTO {
             $lane = $admission->resolveLane($group, $context);
             $result = $this->pipeline->process($policy, $context, $request, $device, $lane->lane);

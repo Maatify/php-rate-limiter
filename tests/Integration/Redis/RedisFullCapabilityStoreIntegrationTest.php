@@ -3015,13 +3015,12 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
             [0, 9, 9],
             [7, 9, 7],
         ];
-        $script = dirname(__DIR__, 3) . '/scripts/ci/run-phpunit-with-redis.sh';
+        $script = dirname(__DIR__, 3) . '/scripts/ci/run-with-redis-service.sh';
         $fakeDocker = dirname(__DIR__, 2) . '/Support/Redis/fake-docker.sh';
 
         foreach ($cases as [$verificationStatus, $cleanupStatus, $expectedStatus]) {
             $environment = getenv();
             $environment['REDIS_INTEGRATION_DOCKER_BIN'] = $fakeDocker;
-            $environment['REDIS_INTEGRATION_TEST_STATUS'] = (string) $verificationStatus;
             $environment['REDIS_FAKE_COMPOSE_UP_STATUS'] = '0';
             $environment['REDIS_FAKE_COMPOSE_DOWN_STATUS'] = (string) $cleanupStatus;
             $descriptors = [
@@ -3029,7 +3028,8 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
                 1 => ['pipe', 'w'],
                 2 => ['pipe', 'w'],
             ];
-            $process = proc_open('bash ' . escapeshellarg($script), $descriptors, $pipes, dirname(__DIR__, 3), $environment);
+            $command = 'bash ' . escapeshellarg($script) . ' bash -c ' . escapeshellarg('exit "$1"') . ' _ ' . escapeshellarg((string) $verificationStatus);
+            $process = proc_open($command, $descriptors, $pipes, dirname(__DIR__, 3), $environment);
             if (! is_resource($process)) {
                 self::fail('Unable to start Redis integration script harness.');
             }

@@ -501,8 +501,7 @@ Custom policies MAY exist, but:
 
   * Account-level protection (if auth-related)
   * Device awareness
-  * Decay + budgets + anti-equilibrium gate
-  * Explicit failure semantics
+  * Decay, explicit failure semantics, and (for authentication-related or budget-bearing policies) budgets + the Anti-Equilibrium gate; non-authentication base policies MAY return `null` from `getBudgetConfig()`, in which case account-budget and Anti-Equilibrium watcher logic do not apply
 * MUST NOT weaken defaults
 * MUST NOT introduce renewable denial-of-owner vectors
 
@@ -518,20 +517,25 @@ correlation rules, Recovery Guard and the Anti-Equilibrium gate are separate mec
 own state and are not read from the thresholds. Therefore:
 
 * **Changing a K4 or K5 threshold does not disable any other protection.** Raising it leaves the
-  budget, the correlation rules, the penalty ladder and the Anti-Equilibrium gate in force, and
-  lowering it does not replace them.
+  budget, the correlation rules, the penalty ladder and the Anti-Equilibrium gate in force (where
+  applicable to the policy's capabilities and budget), and lowering it does not replace them.
 * **It does not give an exact number of attempts before `HARD_BLOCK`.** Either an eligible score
   level or an eligible Anti-Equilibrium history can produce a `HARD_BLOCK`, and the count depends on
   which commands were pre-checks, which were failures, the account's earlier state and its decay.
   No single formula (for example "the lower of the K4 threshold and the gate") describes the
   decision.
-* **The Anti-Equilibrium gate is fixed.** Three prior `SOFT_BLOCK` events within six hours, as stated
-  under [Anti-Equilibrium Gate](#anti-equilibrium-gate); a custom policy must include it, and the
-  contract offers no setting that disables or retunes it. A request for one is a design change for the
-  Owner, not a policy option.
+* **The Anti-Equilibrium gate parameters are fixed where applicable.** Three prior `SOFT_BLOCK` events
+  within six hours, as stated under [Anti-Equilibrium Gate](#anti-equilibrium-gate); authentication-related
+  policies MUST carry a `BudgetConfigDTO` and cannot disable or retune the gate. A non-authentication
+  custom base policy that returns `null` from `getBudgetConfig()` has no budget and therefore does not
+  read or record Anti-Equilibrium watcher state. A request to retune the gate parameters is a design
+  change for the Owner, not a policy option.
 
-A `SOFT_BLOCK` that the Host answers to a `checkOnly` counts toward the gate exactly as one answered
-to a `recordFailure` does; see the worked example in the Anti-Equilibrium section.
+For an applicable policy (non-null `BudgetConfigDTO` with a present account), an eligible `SOFT_BLOCK`
+produced by normal pipeline evaluation on a non-success command (`checkOnly` or `recordFailure`) records
+one event on the eligible device or account watcher; admission refusals, degraded/fallback denials, and
+budgetless policies do not write to the Anti-Equilibrium watcher. See the worked example in the
+Anti-Equilibrium section.
 
 ---
 

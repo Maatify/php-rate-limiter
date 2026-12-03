@@ -29,9 +29,9 @@ final readonly class RateLimitMetadataDTO implements \JsonSerializable
     ) {}
 
     /**
-     * Return diagnostics in the public serialized shape. The
-     * `postPunishmentReentry` member is included only when metadata exists and
-     * is omitted entirely when the value is null.
+     * Return diagnostics in the public serialized shape. Both
+     * `postPunishmentReentry` and `permit` are included only when non-null and
+     * are omitted entirely when null.
      */
     public function jsonSerialize(): mixed
     {

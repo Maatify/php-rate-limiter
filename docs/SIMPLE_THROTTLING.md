@@ -45,8 +45,11 @@ For one `policyName + subject` pair:
 
 1. The first `consume()` starts the fixed window.
 2. A consume is allowed when the resulting persisted count is `<= limit`.
-3. A consume is denied when the resulting persisted count is `> limit`. The
-   consume's full positive cost remains persisted.
+3. A normal completed consume is denied when the resulting persisted count is
+   `> limit`, and its full positive cost remains persisted. If adding `cost`
+   to the active (or seeded) counter would exceed the native PHP integer bound
+   (`PHP_INT_MAX`), the store refuses the operation before mutating state
+   rather than overflowing or silently returning a normal quota denial (§7).
 4. A denied consume MUST NOT renew or extend the window: `resetAt` stays the
    window's original fixed end instant.
 5. The next window begins only after the current window's fixed end has
@@ -87,9 +90,11 @@ interface SimpleThrottlePolicyInterface
 stable policy name, a positive integer limit, and a positive integer
 interval in seconds. The current contract accepts a positive caller-supplied
 cost per consume; omitting it defaults to `1`. Cost is not policy
-configuration and is not part of state identity or key derivation. A weighted
-consume that crosses the limit is denied but its full cost remains persisted;
-`remaining` is clamped at zero.
+configuration and is not part of state identity or key derivation. On a normal
+completed consume, a weighted consume that crosses the limit is denied and its
+full cost remains persisted with `remaining` clamped at zero; a consume whose
+addition would exceed `PHP_INT_MAX` is refused before mutation as an exception
+(§7).
 
 `Maatify\RateLimiter\Config\FixedWindowThrottlePolicy` is the package-owned
 immutable convenience implementation. Its constructor requires an explicit
@@ -208,10 +213,16 @@ Three outcomes are kept strictly separate:
     above, so it always raises `RateLimiterException` even though it sits
     between two store calls in the rotation path (§8).
   * an effective reset boundary that cannot be represented as a PHP integer;
+  * a counter increment (`count + cost`, whether on Current or when seeding
+    from Previous) that would exceed `PHP_INT_MAX`: the store refuses the
+    operation before mutating state. This refusal is an exception (not a
+    normal quota denial and not a typed `FAIL_CLOSED` result); on Redis
+    executors, server error replies propagate according to the configured
+    executor's exception type (DEC-018).
 
-  Each of these raises `Maatify\RateLimiter\Exception\RateLimiterException`
-  and MUST NOT be converted into a normal decision or a typed `FAIL_CLOSED`
-  result.
+  Contract validation failures raise `Maatify\RateLimiter\Exception\RateLimiterException`
+  (and store server error replies propagate per DEC-018) and MUST NOT be
+  converted into a normal decision or a typed `FAIL_CLOSED` result.
 
 `simple consume() ≠ score limit()`. Quota denial is not `HARD_BLOCK`; a
 fixed-window policy is not a `BlockPolicyInterface`.
@@ -232,10 +243,21 @@ When a previous key generation is configured:
 1. Read Current. If Current holds a valid (non-expired) epoch, Current is
    authoritative and is incremented normally; Previous is not read.
 2. If Current is absent, read Previous.
-3. If Previous holds a valid epoch, it is atomically seeded into Current via
-   `incrementBudgetWithSeed()`: Current's new count is `previous.count + cost`,
-   and `previous.epochStart` — and therefore the fixed epoch end — is
-   preserved exactly. Previous itself is never written to.
+3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` is invoked to
+   atomically seed Current from Previous:
+   * If Current is still absent/expired and the seed is still active at
+     mutation time, Current's new count is `previous.count + cost` and
+     `previous.epochStart` (the fixed epoch end) is preserved.
+   * If a concurrent caller created a valid Current epoch before the atomic
+     seed mutation executed, **Current wins**: the seed is ignored and Current
+     is incremented directly (`current.count + cost`).
+   * If the seed has expired by mutation time, a fresh Current epoch starts.
+   * The quota decision is derived strictly from the mutation's returned state.
+   * Valid Previous state is never written to. (On the supported path backed by
+     `OperationalReadOnlyStoreInterface`, reading Previous uses `peekBudget()`,
+     which also leaves expired Previous untouched; direct advanced construction
+     against a legacy store without `OperationalReadOnlyStoreInterface` falls
+     back to `getBudget()`, which may delete expired entries on read.)
 4. If Previous is absent or expired, a normal new Current epoch starts.
 
 There is no `max(current, previous)` and no `sum(current, previous)` merge.
@@ -334,7 +356,11 @@ $limiter = (new RateLimiterBuilder($config, $rateLimitStore, $correlationStore, 
 $result = $limiter->consume('checkout_attempts', $customerId);
 
 if (! $result->allowed) {
-    // $result->retryAfter seconds until $result->resetAt
+    if ($result->failureMode === SimpleRateLimitResultDTO::FAIL_CLOSED) {
+        // Backend failure: $result->retryAfter and $result->resetAt are null
+    } else {
+        // Normal quota denial: $result->retryAfter seconds until $result->resetAt
+    }
 }
 ```
 

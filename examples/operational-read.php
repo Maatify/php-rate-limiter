@@ -596,20 +596,15 @@ $context = new RateLimitContextDTO(
     ip: '203.0.113.20',
     ua: 'Mozilla/5.0 Chrome/123',
     accountId: 'account-123',
-    // This focused Advanced Path example intentionally omits a device
-    // fingerprint because the lightweight correlation adapter above does not
-    // implement the bounded device-cap capability required for one.
+    // Omitting clientFingerprint yields a LOW-confidence passive fingerprint
+    // from DeviceIdentityResolver (the default resolver always derives a hash).
     clientFingerprint: null,
 );
 $limiter->limit($context, RateLimitCommand::recordFailure('otp_protection'));
 
-// The low-level/Advanced runtime setup above is used only to seed
-// demonstrable state. The Production Default Read Path (DEC-012) itself is
-// composed through RateLimiterBuilder, which resolves 'otp_protection' from
-// its own registered policy graph instead of asking the Host to reconstruct
-// the resolver, clock, decay calculator, secrets, or policy object a second
-// time. This example does not claim that the same Builder instance composed
-// enforcement; the Builder resolves the read graph for its own path.
+// The low-level/Advanced runtime setup above uses synthetic offline illustration
+// fixtures only to seed demonstrable state (in production, use RedisFullCapabilityStore).
+// 1) Production Default Read Path (DEC-012) via RateLimiterBuilder::buildOperationalReader():
 $reader = (new RateLimiterBuilder(
     new RateLimiterConfig(
         keySecret: 'example-outer-secret',
@@ -626,6 +621,24 @@ $writesBeforeRead = $store->writeCount();
 $snapshot = $reader->readScorePolicy($context, 'otp_protection');
 if ($writesBeforeRead !== $store->writeCount()) {
     throw new RuntimeException('Operational read changed rate-limit storage state.');
+}
+
+// 2) Advanced Path direct read via RateLimitOperationalReaderInterface::read():
+$advancedReader = new \Maatify\RateLimiter\Service\RateLimitOperationalReader(
+    new DeviceIdentityResolver(new FingerprintHasher('example-fingerprint-secret')),
+    $store,
+    $circuitBreakerStore,
+    new DecayCalculator($clock),
+    $clock,
+    'example-outer-secret',
+    'example',
+);
+$advancedSnapshot = $advancedReader->read($context, new OtpProtectionPolicy());
+if ($writesBeforeRead !== $store->writeCount()) {
+    throw new RuntimeException('Advanced operational read changed rate-limit storage state.');
+}
+if ($advancedSnapshot->policyName !== $snapshot->policyName) {
+    throw new RuntimeException('Advanced operational reader disagreed with Builder operational reader.');
 }
 
 echo json_encode($snapshot, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . PHP_EOL;

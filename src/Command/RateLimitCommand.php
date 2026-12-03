@@ -58,6 +58,8 @@ final readonly class RateLimitCommand
      * Create a pre-check command that does not record scoring success/failure.
      *
      * Bounded correlation state may be observed or updated during this pre-check.
+     * For an opted-in admission policy whose fleet fence is open, an allowed
+     * pre-check also reserves admission capacity and issues a permit.
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.
@@ -68,7 +70,11 @@ final readonly class RateLimitCommand
     }
 
     /**
-     * Create a command that records a failed operation.
+     * Create a command that records a failed operation without an admission permit.
+     *
+     * For an opted-in admission policy when the fence is open (or when settling a
+     * permit-bearing outcome under a closed fence), construct `RateLimitCommand`
+     * directly with `isFailure: true` and the issued `permit`.
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.
@@ -79,7 +85,11 @@ final readonly class RateLimitCommand
     }
 
     /**
-     * Create a command that records a successful operation.
+     * Create a command that records a successful operation without an admission permit.
+     *
+     * For an opted-in admission policy when the fence is open (or when settling a
+     * permit-bearing outcome under a closed fence), construct `RateLimitCommand`
+     * directly with `isSuccess: true` and the issued `permit`.
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.

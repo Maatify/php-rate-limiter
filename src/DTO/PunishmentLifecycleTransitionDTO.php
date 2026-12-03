@@ -26,8 +26,10 @@ final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializab
         public ?BlockStateDTO $block,
         public ?PostPunishmentReentryStateDTO $postPunishmentReentry,
     ) {
-        if ($applied !== ($cycle !== null && $block !== null && $postPunishmentReentry !== null)) {
-            throw new \InvalidArgumentException('Applied lifecycle transitions require all state results.');
+        $allPresent = $cycle !== null && $block !== null && $postPunishmentReentry !== null;
+        $allNull = $cycle === null && $block === null && $postPunishmentReentry === null;
+        if (($applied && ! $allPresent) || (! $applied && ! $allNull)) {
+            throw new \InvalidArgumentException('Applied lifecycle transitions require all state results, and unapplied transitions require none.');
         }
     }
 

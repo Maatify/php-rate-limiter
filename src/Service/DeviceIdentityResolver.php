@@ -23,7 +23,14 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
     ) {}
 
     /**
-     * Resolve normalized identity, confidence, and generation provenance.
+     * Resolve normalized identity, confidence (`HIGH` for trusted session, `MEDIUM` for
+     * client fingerprint, `LOW` otherwise), and current/previous generation hashes.
+     *
+     * Fingerprints are correlation signals only and never confer authentication.
+     * Rejects invalid client fingerprint payloads (non-scalar values or non-finite floats)
+     * with `RateLimiterException`.
+     *
+     * @throws RateLimiterException
      */
     public function resolve(RateLimitContextDTO $context): DeviceIdentityDTO
     {
@@ -93,11 +100,7 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
                 512,
             );
 
-            return json_encode(
-                $this->canonicalizeClientFingerprint($fp),
-                JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR,
-                512,
-            );
+            return $this->encodeCanonicalJson($fp);
         } catch (\JsonException $exception) {
             throw new RateLimiterException(
                 'Client fingerprint payload could not be serialized.',
@@ -108,18 +111,32 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
     }
 
     /**
-     * @param array<array-key, mixed> $value
-     * @return array<array-key, mixed>|\stdClass
+     * Deterministically serialize a pre-validated JSON-serializable value:
+     * associative arrays become JSON objects with lexicographically sorted keys
+     * (preserving keys starting with NUL and numeric map keys), lists stay JSON
+     * arrays, and scalars/nulls preserve JSON_PRESERVE_ZERO_FRACTION semantics.
      */
-    private function canonicalizeClientFingerprint(array $value): array|\stdClass
+    private function encodeCanonicalJson(mixed $value): string
     {
-        if (array_is_list($value)) {
-            $normalized = [];
-            foreach ($value as $item) {
-                $normalized[] = $this->canonicalizeClientFingerprintValue($item);
+        if (! is_array($value)) {
+            if ($value !== null && ! is_scalar($value)) {
+                throw new RateLimiterException('Client fingerprint payload could not be serialized.');
             }
 
-            return $normalized;
+            return json_encode(
+                $value,
+                JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR,
+                512,
+            );
+        }
+
+        if (array_is_list($value)) {
+            $items = [];
+            foreach ($value as $item) {
+                $items[] = $this->encodeCanonicalJson($item);
+            }
+
+            return '[' . implode(',', $items) . ']';
         }
 
         $keys = array_keys($value);
@@ -128,27 +145,12 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
             static fn(int|string $left, int|string $right): int => strcmp((string) $left, (string) $right),
         );
 
-        $normalized = new \stdClass();
+        $pairs = [];
         foreach ($keys as $key) {
-            $normalized->{(string) $key} = $this->canonicalizeClientFingerprintValue($value[$key]);
+            $encodedKey = json_encode((string) $key, JSON_THROW_ON_ERROR);
+            $pairs[] = $encodedKey . ':' . $this->encodeCanonicalJson($value[$key]);
         }
 
-        return $normalized;
-    }
-
-    /**
-     * @return array<array-key, mixed>|bool|float|int|string|\stdClass|null
-     */
-    private function canonicalizeClientFingerprintValue(mixed $value): mixed
-    {
-        if (is_array($value)) {
-            return $this->canonicalizeClientFingerprint($value);
-        }
-
-        if ($value === null || is_scalar($value)) {
-            return $value;
-        }
-
-        throw new RateLimiterException('Client fingerprint payload could not be serialized.');
+        return '{' . implode(',', $pairs) . '}';
     }
 }

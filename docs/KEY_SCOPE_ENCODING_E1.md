@@ -26,9 +26,9 @@ IP/UA correlation, simple fixed-window throttling, the admission layer, the circ
 
 | Term | Meaning | Where |
 |---|---|---|
-| **Store layout `v1`** | the physical prefix `maatify:rate-limiter:v1` | `RedisFullCapabilityStore::PREFIX` (`src/Repository/Redis/RedisFullCapabilityStore.php:88`); physical key built at `:3135-3138` as `PREFIX:sha256(namespace):family:sha256(logical)` |
-| **Derivation `V2`** | the literal `v2` in today's account preimages | `EvaluationPipeline.php:3102`, `RateLimitOperationalReader.php:452` |
-| **Encoding `E1`** | this contract | this document |
+| **Store layout `v1`** | the physical prefix `maatify:rate-limiter:v1` | `RedisFullCapabilityStore::PREFIX` (physical key `PREFIX:sha256(namespace):family:sha256(logical)`); holds non-account `f1` (DEC-047), simple fixed-window, circuit/probe, and plain-string calls |
+| **Derivation `V2`** | the removed historical colon-joined account preimage format (`v2` literal; removed under DEC-046) | historical reference only; no longer implemented |
+| **Encoding `E1`** | this contract (sole mandatory account-key derivation under DEC-046) | this document |
 
 `v1` and `V2` are unrelated numbers. Separately, the code calls the previous key-secret generation `keysV1` / `previousKey`;
 "Previous" in this document always means that generation (KEY_STRATEGY §4.3), never the V2 derivation.
@@ -117,9 +117,13 @@ subkey = HMAC-SHA256(key = secret, message = "maatify.rate-limiter.key-domain.e1
 digest = lowercase-hex( HMAC-SHA256(key = subkey, message = preimage) )                (64 hex characters)
 ```
 
-The domain label is unique in the package (the only other domain labels in `src/` belong to the admission credential codec
-and use the binding key, not the key secret). A different secret generation gives a different subkey, so Current and
-Previous stay different identities, and rotation is unchanged: Previous uses `previousKeySecret ?? keySecret`.
+The domain label is unique in the package (the only other domain labels in `src/` belong to non-account `f1` and
+the admission codec/keys). A genuinely independent secret generation produces a different subkey, so Current and
+Previous represent different identities, and rotation is unchanged: Previous uses `previousKeySecret ?? keySecret`.
+Note that distinct secret byte strings alone do not guarantee distinct HMAC subkeys (for example, short keys that
+differ only by trailing NUL bytes normalize to the same HMAC key block and derive the exact same logical key, which
+is treated as one identity rather than two independent histories); Hosts are responsible for supplying genuinely
+independent secrets when rotating.
 
 The domain separates E1 digests from V2 digests **even if a V2 text ever equalled an E1 preimage**; it does not repair V2
 ambiguity and does not tell storage apart. The encoding (§3.2) removes ambiguity; the domain (§3.5) separates the key
@@ -270,17 +274,15 @@ on `main@35398c11`). A direct caller may already pass `e1.…`-shaped or 64-hex 
 change or refuse such a call after a plain package update, even with E1 unselected. The contract is therefore four
 invariants, implemented by the approved layout-bound view (D-4):
 
-1. **Plain strings are untouched.** For every `string` passed to an existing store method, in every family, including one
+1. **Plain strings are untouched.** For every `string` passed to an existing store method on the root store, in every family, including one
    that begins with `e1.`, equals `e1.` plus 64 hex characters, or is malformed in any way, the physical key is the
-   `v1` key of `main@35398c11` byte for byte, and no refusal is added. This holds with E1 selected and unselected.
-2. **E1 identity travels with the key.** In an E1 runtime, the pipeline routes the derived Set A key through the
+   `v1` physical layout byte for byte, and no refusal is added.
+2. **E1 identity travels with the key.** The score runtime (where E1 is sole and mandatory under DEC-046) routes derived Set A keys through the
    layout-bound view. That explicit carrier selects the `e1` physical prefix. The textual form `e1.‹digest›` is retained
    for logs, snapshots and members.
-3. **Carrier creation is closed.** An E1 carrier is created only by the E1 derivation component, and by the E1 runtime's own
-   re-wrapping of a member it previously stored (a snapshot member that is later blocked,
-   `EvaluationPipeline.php:777-785`). That re-wrap validates the exact grammar `^e1\.[0-9a-f]{64}$` and throws on anything
-   else. It lives inside an E1-selected runtime, so a legacy caller can never reach it; no store entry point parses a string
-   to find a layout.
+3. **Carrier creation is closed.** An E1 carrier is created only by the E1 derivation component, and by the runtime's own
+   re-wrapping of a member it previously stored (a snapshot member that is later blocked). That re-wrap validates the exact grammar `^e1\.[0-9a-f]{64}$` and throws on anything
+   else; no store entry point parses a plain string to infer a layout.
 4. **Foreign families are refused.** An E1 carrier given to a family outside
    `{score, block, budget, cycle, pause, reentry-claim, watch, watch-meta}` (the eight families that hold Set A keys;
    `distinct` and `distinct-meta` hold only Set B hashes) throws `RateLimiterException` before any Redis command. It is a
@@ -325,11 +327,16 @@ compared directly against a V2 runtime prior to `DEC-047`.)
     or permission of the plan, does `commit` check its actual write plan with `redis.acl_check_cmd` after the state
     comparison and before the first write; the refusal is `NOPERM request commit: …`, raised before any write, deletion or
     expiry change, with the keyspace unchanged.
-  - **Direct scripts.** A refused **expiry** command is classified `NOPERM` and the script deletes the keys *that call
-    created*; it does not restore a key the branch had already deleted or rewritten, and an unchanged keyspace is evidenced
-    only for the states DEC-043 measured (DEC-043, Decision 2). E1 makes no wider claim for direct calls.
-- **Inventory and cleanup.** The two prefixes make "is this key E1 or V2" a prefix test for scans, metrics and operational
-  tooling.
+  - **Direct scripts.** On Redis 7+, supported direct state mutation paths (bounded snapshots, device-cap pairs, direct
+    score/block/budget/lifecycle/probe mutations, and admission write paths) preflight their actual write plan with
+    `redis.acl_check_cmd` before the first write (`FAILURE_SEMANTICS.md` F-G4-11/12/13/15), leaving the keyspace unchanged
+    on ACL refusal. Where an operation reaches Redis's expiry judge directly (range refusal, Redis older than 7.0, or paths
+    outside direct ACL preflight), DEC-043 classifies a refused expiry command and deletes the keys *that call created*
+    (it does not restore a key the branch had already deleted or rewritten, and is not a rollback for runtime Redis errors
+    after writes begin).
+- **Inventory and cleanup.** The `e1` prefix identifies E1 account-bearing physical keys, whereas `v1` is the physical
+  layout for non-account `f1` (DEC-047), simple fixed-window, circuit/probe, and plain-string calls (it is a physical
+  layout distinction, not proof of removed V2 account keys).
 - **Single node.** The same Redis 7+, single-node scope as DEC-037/042 applies; Redis Cluster is not studied.
 - **Custom stores.** A store or correlation store that is not E1-aware stores whatever string it receives under its own
   layout. Selecting E1 therefore requires an E1-capable store, and composition fails early otherwise (§8).
@@ -365,10 +372,13 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
   [DEC-045](decisions/DEC-045_REQUEST_SAVE_REFUSES_AN_EXPIRY_LUA_CANNOT_READ_EXACTLY.md) applies to both layouts.
   A writing request is refused before its first write when a key it read has an expiry Lua cannot compare exactly.
   Below 2^53 ms, a path that preserves the physical expiry saves it literally.
-- **Atomicity.** Every write remains one Lua script on the direct path or one overlay commit for a request (DEC-037, with
-  the ACL preflight of DEC-042 and the exclusive ownership of DEC-041). The overlay requires every key in `KEYS`; E1 keys
-  are declared like V2 keys. One request commit (one per attempt; a conflicting attempt saves nothing and the next attempt commits again, DEC-037) saves keys of both layouts together (K1 under `v1`, K4 under `e1`); this
-  needs no new rule because the commit and the scripts treat physical keys as opaque.
+- **Atomicity.** Every write remains one Lua script on the direct path or one overlay commit for held writes in a request
+  over a complete trustworthy read set (DEC-037 / DEC-051, with the ACL preflight of DEC-042 and the exclusive ownership
+  of DEC-041; independent out-of-band operations such as admission permit claim/settlement execute directly outside the
+  overlay). The overlay requires every key in `KEYS`; E1 keys are declared like non-E1 keys. One request commit (one per
+  attempt; a conflicting attempt saves no held writes and the next attempt commits again, DEC-037 / DEC-051) saves held
+  keys of both layouts together (K1 under `v1`, K4 under `e1`); this needs no new rule because the commit and the scripts
+  treat physical keys as opaque.
 - **Time authority.** Unchanged: caller time where the capability receives it, Redis `TIME` only where DEC-016 allows it.
 
 ## 8. Compatibility boundaries
@@ -410,7 +420,7 @@ remains a separate migration decision.
 | D-2 | Set A is the E1 scope. Set B is derivative. The families and findings in §5.3 and §5.4 stay separate. |
 | D-3 | `RateLimiterBuilder::withKeyScopeEncoding()` selects the encoding explicitly once per builder. V2 is the default. |
 | D-4 | Option (a) is accepted. `E1KeyspaceStoreInterface::e1Keyspace()` is the view of the same store (§6.2), retaining the plain-string and single-transaction guarantees. |
-| D-5 | The Host grants read and write access to the `e1` key prefix before selecting E1. See the [Usage Guide](guides/USAGE_GUIDE.md#choosing-the-e1-key-encoding-dec-044). |
+| D-5 | The Host grants read and write access to the `e1` key prefix before using E1 (historical opt-in note; E1 is now sole and mandatory under DEC-046). See the [Usage Guide](guides/USAGE_GUIDE.md#account-scope-e1-and-the-breaking-pre-stable-boundary-dec-046). |
 | D-6 | [KEY_STRATEGY](KEY_STRATEGY.md) and the [Package Reference](../RATE_LIMITER_PACKAGE_REFERENCE.md) incorporate the opt-in contract. The security review required by KEY_STRATEGY §10 is accepted in [PR #295](https://github.com/Maatify/php-rate-limiter/pull/295). |
 | D-7 | Existing-traffic migration, V2 block reads, seeding E1 from V2, window policy and retirement of V2 remain separate. Any migration must preserve active blocks (§8). |
 

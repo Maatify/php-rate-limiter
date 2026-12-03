@@ -55,7 +55,7 @@ class BudgetTracker implements OwnedResources
 
         if ($status->count >= $limit) {
             $now = $this->clock->now()->getTimestamp();
-            if ($status->epochStart + self::EPOCH_DURATION > $now) {
+            if ($now < $status->epochStart || ($now - $status->epochStart) < self::EPOCH_DURATION) {
                 return true;
             }
         }

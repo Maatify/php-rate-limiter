@@ -253,7 +253,7 @@ class StatefulInMemoryCorrelationStore implements \Maatify\RateLimiter\Repositor
         }
 
         $bridge['items'][$currentMember] = true;
-        if (! $alias) {
+        if (! $alias && (isset($current['items'][$currentMember]) || count($current['items']) < $maxDistinct)) {
             $current['items'][$currentMember] = true;
             $this->sets[$currentKey] = $current;
         }
@@ -326,7 +326,7 @@ class StatefulInMemoryCorrelationStore implements \Maatify\RateLimiter\Repositor
         }
 
         $bridge['items'][$currentMember] = true;
-        if (! $alias) {
+        if (! $alias && (isset($current['items'][$currentMember]) || count($current['items']) < $maxDistinct)) {
             $current['items'][$currentMember] = true;
             $this->sets[$currentKey] = $current;
         }

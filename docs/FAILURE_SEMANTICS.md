@@ -261,12 +261,15 @@ other structural check (format, missing field, missing TTL, capacity, overlap)
 still fails explicitly.
 
 **Expiries Redis cannot represent, and expiries the account may not set
-(LT-P2-12, DEC-043).** The store checks an expiry against the caller's time
-first. Redis itself is the final judge, through `EXPIRE` / `PEXPIRE` /
-`PEXPIREAT` run under `redis.pcall`. When Redis rejects an expiry, the
-operation deletes every key that call created. What the caller then sees
-depends on **why** Redis refused, which the script decides with
-`redis.acl_check_cmd` on the same command and arguments:
+(LT-P2-12, DEC-043; superseded for supported Redis 7+ direct ACL preflight by F-G4-11/12/13/15 below).**
+The store checks an expiry against the caller's time first. On Redis 7+, supported direct state mutation
+paths (bounded snapshots, device-cap pairs, direct score/block/budget/lifecycle/probe mutations, and
+admission write paths) preflight their actual write plan with `redis.acl_check_cmd` *before* the first write,
+so an ACL refusal on Redis 7+ writes nothing rather than writing and cleaning up. Where an operation still
+reaches Redis's expiry judge (`EXPIRE` / `PEXPIRE` / `PEXPIREAT` under `redis.pcall`—for example, range
+refusal, Redis older than 7.0 without `acl_check_cmd`, or a script path not covered by preflight), Redis
+itself is the final judge and the DEC-043 cleanup deletes every key that call created. What the caller
+then sees when reaching the expiry judge depends on **why** Redis refused:
 
 | Why Redis refused | Caller sees | Keyspace |
 | --- | --- | --- |
@@ -480,7 +483,8 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 **Definition:**
 
-* The action is allowed.
+* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: when the process-local guardrail cap is exceeded, the returned decision is `HARD_BLOCK` at level 2 with a positive `retryAfter` while `failureMode` remains `FAIL_OPEN`).
+* Within the local guardrail budget, the action is allowed.
 * No shared counters are incremented.
 * No shared penalties are escalated.
 
@@ -494,7 +498,7 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 FAIL_OPEN MUST still be **bounded**:
 
-* Implementations MUST apply local coarse throttles (per node) on K1/K2,
+* Implementations MUST apply process-local coarse throttles (per PHP process, not an aggregated multi-worker node cap) on K1/K2,
 * with static caps defined below.
 
 ---
@@ -554,7 +558,7 @@ If storage failures persist beyond a short bounded interval:
 
 **Anti-Reset Guard (v1.2.0):**
 
-While in DEGRADED_MODE, the local in-memory counters MUST persist for the entire degraded epoch and MUST NOT reset on successful requests. This prevents “clean slate” harvesting within the same degraded period.
+While in DEGRADED_MODE, process-local in-memory counters MUST NOT reset on successful requests or be prematurely evicted while their fixed window is active (each counter naturally expires at the end of its fixed window—e.g. 10 minutes—and expired counters are collected during fallback activity). This prevents “clean slate” harvesting within an active degraded window.
 
 **Explicit Guarantees:**
 
@@ -620,12 +624,12 @@ FAIL_OPEN
 
 **Mandatory Local Guardrails (v1.2.0):**
 
-Even in FAIL_OPEN, apply per-node coarse throttles:
+Even in FAIL_OPEN, apply process-local coarse throttles (per PHP process, not aggregated across separate worker processes):
 
 * Per `IP_PREFIX` (K1): max **120** requests per **minute**
 * Per `IP_PREFIX + UA` (K2): max **60** requests per **minute**
 
-These guardrails are best-effort and do not require shared storage.
+These guardrails are best-effort, stored in static process-local memory, and do not require shared storage. Exceeding a guardrail returns `HARD_BLOCK` (level 2, positive `retryAfter`) with `failureMode = FAIL_OPEN`.
 
 **Forbidden:**
 
