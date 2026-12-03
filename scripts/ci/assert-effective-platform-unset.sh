@@ -12,9 +12,14 @@ if ! CONFIG_LIST="$(composer config --list --no-interaction --no-plugins --worki
     exit 1
 fi
 
-if printf '%s\n' "$CONFIG_LIST" | grep -E '^\[platform\.php\]' >/dev/null 2>&1; then
-    OVERRIDE_LINE="$(printf '%s\n' "$CONFIG_LIST" | grep -E '^\[platform\.php\]' | head -n1)"
+grep_rc=0
+grep_out="$(grep -E '^\[platform\.php\]' <<<"$CONFIG_LIST" 2>&1)" || grep_rc=$?
+if (( grep_rc == 0 )); then
+    OVERRIDE_LINE="${grep_out%%$'\n'*}"
     echo "FAIL: Effective Composer config override detected: $OVERRIDE_LINE" >&2
+    exit 1
+elif (( grep_rc != 1 )); then
+    echo "FAIL: Effective Composer config pattern scan failed (grep exit $grep_rc): $grep_out" >&2
     exit 1
 fi
 

@@ -96,9 +96,7 @@ function redisHashMap(mixed $flat): array
 function redisKeys(mixed $redis): array
 {
     $keys = $redis->execute(['KEYS', '*']);
-    if (! is_array($keys)) {
-        return [];
-    }
+    requireCondition(is_array($keys), 'Redis KEYS * did not return an array reply.');
     $keys = array_map('strval', $keys);
     sort($keys);
 
@@ -280,12 +278,26 @@ function findPauseState(array $snapshot, int $now): ?array
     return null;
 }
 
-function requireReadOnlySnapshot(array $before, array $after, string $label): void
+function requireReadOnlySnapshot(array $before, array $after, string $label, int $maxElapsedMs = 30000): void
 {
     foreach ($before as $key => $state) {
+        requireCondition(array_key_exists($key, $after), $label . ' key disappeared from snapshot.');
+        $beforeType = $state['type'] ?? null;
+        $afterType = $after[$key]['type'] ?? null;
+        requireCondition($beforeType !== null && $beforeType !== 'none', $label . ' baseline key was missing.');
+        requireCondition($afterType === $beforeType, $label . ' changed persisted key type or deleted key.');
         requireCondition(($after[$key]['value'] ?? null) === ($state['value'] ?? null), $label . ' changed persisted content.');
-        if (($state['pttl'] ?? -1) >= 0 && ($after[$key]['pttl'] ?? -2) >= 0) {
-            requireCondition(($after[$key]['pttl'] ?? -2) <= ($state['pttl'] ?? -1) + 2, $label . ' extended a TTL.');
+
+        $beforePttl = $state['pttl'] ?? -2;
+        $afterPttl = $after[$key]['pttl'] ?? -2;
+        requireCondition($afterPttl !== -2, $label . ' deleted a persisted key.');
+        if ($beforePttl === -1) {
+            requireCondition($afterPttl === -1, $label . ' attached a TTL to a persistent key.');
+        } elseif ($beforePttl >= 0) {
+            requireCondition($afterPttl >= 0, $label . ' removed TTL (PERSIST) or deleted an expiring key.');
+            requireCondition($afterPttl <= $beforePttl + 2, $label . ' extended a TTL.');
+            $minAllowed = max(0, $beforePttl - $maxElapsedMs);
+            requireCondition($afterPttl >= $minAllowed, $label . ' shortened a TTL beyond natural elapsed time.');
         }
     }
 }
@@ -771,6 +783,7 @@ $budgetKeysAfterOld = redisKeys($raw);
 $previousBudgetKeys = newlyCreatedRedisKeys($budgetKeysBefore, $budgetKeysAfterOld);
 $previousBudget = findBudgetState($raw, $previousBudgetKeys, 1);
 requireCondition($previousBudget !== null, 'Previous budget state was not persisted.');
+$previousBudgetSnapshotBefore = redisStateSnapshot($raw, [$previousBudget['key']]);
 $budgetNew = RateLimiterBuilder::fromFullCapabilityStore(new RateLimiterConfig('budget-new-key', 'budget-new-fingerprint', 'prod', 'budget-old-key', 'budget-old-fingerprint'), $store, $signals)->build();
 $budgetNew->limit($budgetContext, RateLimitCommand::recordFailure('login_protection'));
 $budgetKeysAfterNew = redisKeys($raw);
@@ -786,6 +799,7 @@ requireCondition((int) ($previousBudgetMap['count'] ?? -1) === 1, 'Previous budg
 requireCondition((int) ($currentBudgetMap['count'] ?? -1) === 3, 'Current budget count was not 3.');
 requireCondition(($currentBudgetMap['epochStart'] ?? null) === ($previousBudgetMap['epochStart'] ?? null), 'Budget migration did not preserve epochStart.');
 requireCondition(redisHashMap($raw->execute(['HGETALL', $previousBudget['key']])) === $previousBudgetMap, 'Previous budget state was modified during migration.');
+requireReadOnlySnapshot($previousBudgetSnapshotBefore, redisStateSnapshot($raw, [$previousBudget['key']]), 'Previous budget state');
 
 $simpleThrottleSubject = 'consumer-simple-fixed-window-subject';
 $simpleKeysBefore = redisKeys($raw);
@@ -844,6 +858,7 @@ $simplePreviousKeys = newlyCreatedRedisKeys($simpleRotationKeysBefore, $simpleRo
 requireCondition(count($simplePreviousKeys) === 1, 'Old-generation simple throttle did not persist exactly one key.');
 $simplePreviousKey = $simplePreviousKeys[0];
 $simplePreviousStateBefore = redisHashMap($raw->execute(['HGETALL', $simplePreviousKey]));
+$simplePreviousSnapshotBefore = redisStateSnapshot($raw, [$simplePreviousKey]);
 
 $simpleRotatedLimiter = RateLimiterBuilder::fromFullCapabilityStore(
     new RateLimiterConfig('simple-new-key', 'simple-new-fingerprint', 'prod', 'simple-old-key', 'simple-old-fingerprint'),
@@ -862,6 +877,7 @@ $simpleCurrentKeys = newlyCreatedRedisKeys($simpleRotationKeysAfterOld, $simpleR
 requireCondition(count($simpleCurrentKeys) === 1, 'Rotation migration did not create exactly one new Current key.');
 $simplePreviousStateAfter = redisHashMap($raw->execute(['HGETALL', $simplePreviousKey]));
 requireCondition($simplePreviousStateAfter === $simplePreviousStateBefore, 'Previous simple-throttle state was modified during migration.');
+requireReadOnlySnapshot($simplePreviousSnapshotBefore, redisStateSnapshot($raw, [$simplePreviousKey]), 'Previous simple-throttle state');
 
 $failureRaw = new RespRedisCommandExecutor($host, (int) $port);
 $failureExecutor = new CallableRedisCommandExecutor(static function (array $command) use ($failureRaw): mixed {
@@ -1135,7 +1151,7 @@ $admissionContext = static function (string $account, string $ip, ?string $insta
 $admissionDecision = static fn(RateLimitResultDTO $r): string => $r->decision === RateLimitResultDTO::DECISION_ALLOW ? 'A' : ($r->decision === RateLimitResultDTO::DECISION_HARD_BLOCK ? 'H' : 'S');
 
 // CVH-1: the variant with its fence never opened decides as login_protection; no admission key is written. Control: fence open.
-$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime) use ($admissionContext, $admissionDecision): string {
+$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, string $label) use ($admissionContext, $admissionDecision): string {
     $decisions = '';
     for ($step = 0; $step < 40; $step++) {
         $command = match ($step % 5) {
@@ -1143,23 +1159,35 @@ $cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime) use 
             1, 2 => RateLimitCommand::recordFailure('login_protection'),
             default => RateLimitCommand::recordSuccess('login_protection'),
         };
-        try {
-            $decisions .= $admissionDecision($runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command));
-        } catch (RateLimiterException) {
-            $decisions .= 'X';
-        }
+        $result = $runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command);
+        requireCondition($result->failureMode === 'NORMAL', "CVH-1 ({$label}): step {$step} returned non-NORMAL failureMode {$result->failureMode}.");
+        $decisions .= $admissionDecision($result);
     }
 
     return $decisions;
 };
-$cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()));
-$cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()));
+$cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()), 'closed-variant');
+$cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()), 'preset');
 requireCondition($cvh1Variant === $cvh1Preset, "CVH-1: the variant behind a closed fence did not decide as login_protection: variant {$cvh1Variant}, preset {$cvh1Preset}.");
 requireCondition(array_values(array_filter(redisKeys($raw), static fn(string $k): bool => str_contains($k, ':adm:'))) === [], 'CVH-1: a closed fence wrote admission state.');
 $cvh1Open = $admissionBuild('cvh1-open', new LoginProtectionAdmissionPolicy());
 requireCondition($cvh1Open instanceof AdmissionFenceControlInterface, 'CVH-1: the composite runtime has no fence control.');
 $cvh1Open->openAdmissionFence('login');
-requireCondition($cvh1Play($cvh1Open) !== $cvh1Preset, 'CVH-1 control: an open fence did not change the decisions.');
+$cvh1OpenCheck = $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
+requireCondition(
+    $cvh1OpenCheck->decision === RateLimitResultDTO::DECISION_ALLOW
+    && $cvh1OpenCheck->failureMode === 'NORMAL'
+    && is_string($cvh1OpenCheck->metadata?->permit)
+    && $cvh1OpenCheck->metadata->permit !== '',
+    'CVH-1 control: an open fence did not issue a normal admission permit on checkOnly.',
+);
+$cvh1OpenRejectedWithoutPermit = false;
+try {
+    $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::recordFailure('login_protection'));
+} catch (RateLimiterException) {
+    $cvh1OpenRejectedWithoutPermit = true;
+}
+requireCondition($cvh1OpenRejectedWithoutPermit, 'CVH-1 control: an open fence did not require a permit on recordFailure.');
 
 // CVH-2: open the fence; 24 admissions from one source, the 25th is a source_capacity refusal. Control: another source.
 $admission = $admissionBuild('cvh', new LoginProtectionAdmissionPolicy());
@@ -1297,11 +1325,20 @@ $cvh7Rot2->limit($admissionContext('cvh-owner', $exhausted, 'inst-owner', $reiss
 $cvh7D7Ctx = $admissionContext('cvh7-d7', '203.0.113.140');
 $cvh7D7Check = $cvh7Rot2->limit($cvh7D7Ctx, RateLimitCommand::checkOnly('login_protection'));
 requireCondition($cvh7D7Check->decision === RateLimitResultDTO::DECISION_ALLOW && is_string($cvh7D7Check->metadata?->permit), 'CVH-7 D7: permit not issued.');
+$cvh7DeletedFenceKeys = 0;
 foreach (redisKeys($raw) as $cvh7Key) {
     if (str_contains($cvh7Key, ':adm:a1:fence:')) {
-        $raw->execute(['DEL', $cvh7Key]);
+        $cvh7DeletedFenceKeys += (int) $raw->execute(['DEL', $cvh7Key]);
     }
 }
+requireCondition($cvh7DeletedFenceKeys > 0, 'CVH-7 D7: no admission fence key was matched and deleted.');
+$cvh7ClosedProbe = $cvh7Rot2->limit($admissionContext('cvh7-d7-probe', '203.0.113.141'), RateLimitCommand::checkOnly('login_protection'));
+requireCondition(
+    $cvh7ClosedProbe->decision === RateLimitResultDTO::DECISION_ALLOW
+    && $cvh7ClosedProbe->failureMode === 'NORMAL'
+    && $cvh7ClosedProbe->metadata?->permit === null,
+    'CVH-7 D7: fence was not observed closed (S0) before settlement assertions.',
+);
 $cvh7ClosedSettle = $cvh7Rot2->limit($cvh7D7Ctx, $admissionCommand(false, $cvh7D7Check->metadata?->permit));
 requireCondition(! str_starts_with((string) $cvh7ClosedSettle->metadata?->cause, 'permit_'), 'CVH-7 D7: valid outstanding permit did not settle under closed fence.');
 $cvh7ClosedDup = $cvh7Rot2->limit($cvh7D7Ctx, $admissionCommand(false, $cvh7D7Check->metadata?->permit));
