@@ -148,6 +148,10 @@ final class AdmissionCredentialCodec
         int $now,
         int $currentEpoch,
     ): AdmissionCredentialVerificationDTO {
+        if ($now < 0) {
+            throw new RateLimiterException('Admission credential verification timestamp must be a non-negative Unix timestamp.');
+        }
+
         $verdict = static fn(AdmissionCredentialVerdictEnum $v): AdmissionCredentialVerificationDTO
             => new AdmissionCredentialVerificationDTO($v);
 

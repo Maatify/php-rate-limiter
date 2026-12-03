@@ -594,7 +594,7 @@ final class AdmissionRuntime implements OwnedResources
         }
         if (! is_array($data) || array_keys($data) !== self::PERMIT_PAYLOAD_KEYS
             || $data['v'] !== self::TOKEN_VERSION
-            || ! is_string($data['id']) || ! AdmissionKeyDeriver::isNonBlank($data['id'])
+            || ! is_string($data['id']) || preg_match('/\A[0-9a-f]{32}\z/D', $data['id']) !== 1
             || ! is_string($data['lane'])
             || ! is_int($data['t0']) || $data['t0'] < 0
             || ! is_string($data['ctx']) || preg_match('/\A[0-9a-f]{64}\z/D', $data['ctx']) !== 1) {
@@ -602,7 +602,14 @@ final class AdmissionRuntime implements OwnedResources
         }
         $proof = $data['j'];
         $lane = AdmissionLaneEnum::tryFrom($data['lane']);
-        if ($lane === null || ($proof !== null && ! is_string($proof))) {
+        if ($lane === null) {
+            return null;
+        }
+        if ($lane === AdmissionLaneEnum::P) {
+            if (! is_string($proof) || preg_match('/\A[0-9a-f]{32}\z/D', $proof) !== 1) {
+                return null;
+            }
+        } elseif ($proof !== null) {
             return null;
         }
 
