@@ -69,11 +69,11 @@ final class ReaderDecayClockOwnershipTest extends TestCase
                     $bt = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 6);
                     foreach ($bt as $frame) {
                         if (($frame['class'] ?? null) === DecayCalculator::class) {
-                            $this->state['inDecayClock'] = true;
+                            $this->state->offsetSet('inDecayClock', true);
                             try {
                                 $this->store->isHealthy();
                             } finally {
-                                $this->state['inDecayClock'] = false;
+                                $this->state->offsetSet('inDecayClock', false);
                             }
                         }
                     }
@@ -160,11 +160,11 @@ final class ReaderDecayClockOwnershipTest extends TestCase
                 $bt = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 6);
                 foreach ($bt as $frame) {
                     if (($frame['class'] ?? null) === DecayCalculator::class) {
-                        $this->state['inDecayClock'] = true;
+                        $this->state->offsetSet('inDecayClock', true);
                         try {
                             $this->store->isHealthy();
                         } finally {
-                            $this->state['inDecayClock'] = false;
+                            $this->state->offsetSet('inDecayClock', false);
                         }
                     }
                 }

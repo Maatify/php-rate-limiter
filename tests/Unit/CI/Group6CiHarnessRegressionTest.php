@@ -35,6 +35,7 @@ final class Group6CiHarnessRegressionTest extends TestCase
             $baseEnv,
         );
         self::assertIsResource($proc);
+        /** @var array<int, resource> $pipes */
         fclose($pipes[0]);
         $stdout = (string) stream_get_contents($pipes[1]);
         $stderr = (string) stream_get_contents($pipes[2]);

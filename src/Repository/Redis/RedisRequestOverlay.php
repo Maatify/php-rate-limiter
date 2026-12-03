@@ -223,12 +223,10 @@ local function __ent(key)
   if not __declared[key] then error({err = 'request overlay: key is not declared in KEYS: ' .. tostring(key)}) end
   local e = __E[key]
   if e == nil then
-    local ok, loaded = pcall(__loadLive, key)
-    if not ok then
-      __incompleteLoad = true
-      error(loaded)
-    end
-    e = loaded
+    local prevIncomplete = __incompleteLoad
+    __incompleteLoad = true
+    e = __loadLive(key)
+    __incompleteLoad = prevIncomplete
     e.new = true
     __E[key] = e
   end
