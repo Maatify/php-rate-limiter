@@ -79,8 +79,8 @@ final class ReleaseArtifactVerifier
     public function verify(array $options): array
     {
         $startedAt = gmdate('Y-m-d\TH:i:s\Z');
-        $target = trim($options['target']);
-        $candidateSha = trim($options['candidate_sha']);
+        $target = $options['target'];
+        $candidateSha = $options['candidate_sha'];
         $repoPath = realpath($options['repo_path'] ?? (string) getcwd());
         if ($repoPath === false || ! is_dir($repoPath)) {
             throw new RuntimeException('Invalid repository path provided: ' . ($options['repo_path'] ?? ''));
@@ -577,7 +577,7 @@ final class ReleaseArtifactVerifier
             ];
         }
 
-        if (isset($manifest['version'])) {
+        if (array_key_exists('version', $manifest)) {
             return [
                 'status' => 'FAIL',
                 'message' => 'composer.json MUST NOT declare a static "version" field; versions are governed by Git tags.',
@@ -633,8 +633,28 @@ final class ReleaseArtifactVerifier
 
         if (file_exists($repoPath . '/.gitattributes')) {
             $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
+            $lines = preg_split('/\R/', $gitAttr) ?: [];
             foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
-                if (preg_match('/^' . preg_quote($rf, '/') . '\/?\s+.*export-ignore/m', $gitAttr)) {
+                $ignored = false;
+                $pattern = '/^' . preg_quote($rf, '/') . '\/?\s+(.*)$/';
+                foreach ($lines as $line) {
+                    $trimmed = trim($line);
+                    if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                        continue;
+                    }
+                    if (! (bool) preg_match($pattern, $trimmed, $m)) {
+                        continue;
+                    }
+                    $attrs = preg_split('/\s+/', trim($m[1])) ?: [];
+                    foreach ($attrs as $attr) {
+                        if ($attr === 'export-ignore') {
+                            $ignored = true;
+                        } elseif ($attr === '-export-ignore' || $attr === '!export-ignore') {
+                            $ignored = false;
+                        }
+                    }
+                }
+                if ($ignored) {
                     $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
                 }
             }
@@ -1508,6 +1528,7 @@ final class ReleaseArtifactVerifier
         preg_match_all('/^## \[([^\]]+)\](.*)$/m', $changelogContent, $headingMatches, PREG_SET_ORDER);
         $unreleasedIndices = [];
         $targetIndices = [];
+        $targetTrailingFound = [];
         $versionedHeadings = [];
 
         foreach ($headingMatches as $idx => $match) {
@@ -1517,10 +1538,20 @@ final class ReleaseArtifactVerifier
                 $unreleasedIndices[] = $idx;
             } else {
                 $versionedHeadings[] = ['idx' => $idx, 'name' => $headingName, 'trailing' => $trailing];
-                if ($headingName === $target && $trailing === '') {
+                if ($headingName === $target) {
                     $targetIndices[] = $idx;
+                    if ($trailing !== '') {
+                        $targetTrailingFound[] = $trailing;
+                    }
                 }
             }
+        }
+
+        if ($targetTrailingFound !== []) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('CHANGELOG.md target section "[%s]" must be an exact undated heading without trailing suffix ("%s").', $target, $targetTrailingFound[0]),
+            ];
         }
 
         if (count($unreleasedIndices) > 1) {
