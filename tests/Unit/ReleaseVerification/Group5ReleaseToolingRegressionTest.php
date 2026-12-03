@@ -230,42 +230,121 @@ MD;
         self::assertStringNotContainsString('secret-token', $redacted);
         self::assertStringContainsString('[REDACTED]', $redacted);
 
-        // Sink/report diagnostic through PublishedArtifactVerifier
-        $verifier = new PublishedArtifactVerifier();
-        $channelRes = $verifier->evaluateChannelBinding(
-            'https://repo.packagist.org',
-            'https://secret-token@evil.example.test/repo',
-        );
-        self::assertSame('FAIL', $channelRes['status']);
-        self::assertStringNotContainsString('secret-token', $channelRes['message']);
+        // Sink/report diagnostic through PublishedArtifactVerifier::verifyQualifying() on both PASS and FAIL
+        $tmpDir = sys_get_temp_dir() . '/d88-pav-' . bin2hex(random_bytes(4));
+        mkdir($tmpDir . '/bin', 0700, true);
+        $fakeComposer = $tmpDir . '/bin/composer';
+        $ev = EvidenceFixtures::validDist();
+        $evFile = $tmpDir . '/evidence.json';
+        file_put_contents($evFile, json_encode($ev, JSON_THROW_ON_ERROR));
 
-        // Also verify redactSensitiveData redacts Authorization headers and URL userinfo with [REDACTED]
-        $redacted = ReleaseContract::redactSensitiveData(
-            "Authorization: Basic dXNlcjpwYXNz\nhttps://secret-token@evil.example.test/pkg.zip",
-        );
-        self::assertStringNotContainsString('dXNlcjpwYXNz', $redacted);
-        self::assertStringNotContainsString('secret-token', $redacted);
-        self::assertStringContainsString('[REDACTED]', $redacted);
+        $failFlag = $tmpDir . '/should-fail';
+        $script = <<<SH
+#!/usr/bin/env sh
+if [ "\$1" = "--version" ]; then
+  echo "Composer version 2.10.3 2026-08-27 13:34:23"
+  exit 0
+fi
+if [ "\$1" = "config" ]; then
+  echo "dist"
+  exit 0
+fi
+if [ "\$1" = "update" ]; then
+  echo "Downloading https://secret-token@evil.example.test/pkg.zip"
+  echo "Authorization: Basic dXNlcjpwYXNz" >&2
+  if [ -f "$failFlag" ]; then
+    exit 1
+  fi
+  mkdir -p vendor/composer
+  printf '{"packages":[]}' > vendor/composer/installed.json
+  exit 0
+fi
+exit 0
+SH;
+        file_put_contents($fakeComposer, $script);
+        chmod($fakeComposer, 0755);
+
+        try {
+            $verifier = new PublishedArtifactVerifier($fakeComposer);
+
+            // FAIL sink: message, details.output, failures, and serialized report redact secrets
+            file_put_contents($failFlag, '1');
+            $failReportPath = $tmpDir . '/fail-report.json';
+            $failRes = $verifier->verifyQualifying([
+                'qualification_evidence_file' => $evFile,
+                'package' => ReleaseContract::PACKAGE_NAME,
+            ], $failReportPath);
+            self::assertSame('FAIL', $failRes['status']);
+            self::assertSame('FAIL', $failRes['checks']['composer_resolution']['status'] ?? null);
+            $failMsg = $failRes['checks']['composer_resolution']['message'];
+            self::assertStringNotContainsString('dXNlcjpwYXNz', $failMsg);
+            self::assertStringNotContainsString('secret-token', $failMsg);
+            self::assertStringContainsString('[REDACTED]', $failMsg);
+            $failRaw = (string) file_get_contents($failReportPath);
+            self::assertStringNotContainsString('dXNlcjpwYXNz', $failRaw);
+            self::assertStringNotContainsString('secret-token', $failRaw);
+            self::assertStringContainsString('[REDACTED]', $failRaw);
+
+            // PASS sink: composer_resolution.details.output preserves redacted diagnostics without leaking secrets
+            @unlink($failFlag);
+            $passReportPath = $tmpDir . '/pass-report.json';
+            $passRes = $verifier->verifyQualifying([
+                'qualification_evidence_file' => $evFile,
+                'package' => ReleaseContract::PACKAGE_NAME,
+            ], $passReportPath);
+            self::assertArrayHasKey('composer_resolution', $passRes['checks']);
+            self::assertSame('PASS', $passRes['checks']['composer_resolution']['status']);
+            $passOutput = json_encode($passRes['checks']['composer_resolution']['details'] ?? [], JSON_THROW_ON_ERROR);
+            self::assertStringNotContainsString('dXNlcjpwYXNz', $passOutput);
+            self::assertStringNotContainsString('secret-token', $passOutput);
+            self::assertStringContainsString('[REDACTED]', $passOutput);
+            $passRaw = (string) file_get_contents($passReportPath);
+            self::assertStringNotContainsString('dXNlcjpwYXNz', $passRaw);
+            self::assertStringNotContainsString('secret-token', $passRaw);
+        } finally {
+            ReleaseContract::removeTree($tmpDir);
+        }
     }
 
     public function testD63CliRejectsEmptyBareAndDuplicateOptionalAssertionsBeforeComposer(): void
     {
         $root = (string) realpath(__DIR__ . '/../../..');
         $tmpDir = sys_get_temp_dir() . '/d63-cli-' . bin2hex(random_bytes(4));
-        mkdir($tmpDir, 0700, true);
+        mkdir($tmpDir . '/bin', 0700, true);
         $evFile = $tmpDir . '/evidence.json';
         $ev = EvidenceFixtures::validDist();
         file_put_contents($evFile, json_encode($ev, JSON_THROW_ON_ERROR));
 
+        $markerFile = $tmpDir . '/composer.invoked';
+        $fakeComposer = $tmpDir . '/bin/composer';
+        $composerScript = <<<SH
+#!/usr/bin/env sh
+touch "$markerFile"
+if [ "\$1" = "--version" ]; then
+  echo "Composer version 2.10.3 2026-08-27 13:34:23"
+  exit 0
+fi
+if [ "\$1" = "config" ]; then
+  echo "dist"
+  exit 0
+fi
+exit 1
+SH;
+        file_put_contents($fakeComposer, $composerScript);
+        chmod($fakeComposer, 0755);
+
+        $baseEnv = getenv();
+        $baseEnv['PATH'] = $tmpDir . '/bin:' . ($baseEnv['PATH'] ?? '/usr/bin:/bin');
+
         /** @param list<string> $extraArgs */
-        $runCli = static function (array $extraArgs, string $outJson) use ($root, $evFile): array {
+        $runCli = static function (array $extraArgs, string $outJson) use ($root, $evFile, $baseEnv): array {
             /** @var list<string> $cmd */
             $cmd = array_values(array_merge(
                 [PHP_BINARY, $root . '/scripts/release/verify-published-artifact.php', '--qualification-evidence=' . $evFile, '--output-json=' . $outJson],
                 $extraArgs,
             ));
             $pipes = [];
-            $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
+            $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root, $baseEnv);
             self::assertIsResource($proc);
             /** @var array<int, resource> $pipes */
             fclose($pipes[0]);
@@ -282,22 +361,48 @@ MD;
             $evTarget = is_string($ev['target_version'] ?? null) ? $ev['target_version'] : '';
             $evSha = is_string($ev['candidate_sha'] ?? null) ? $ev['candidate_sha'] : '';
             $cases = [
-                'bare-target' => ['--target'],
-                'empty-target' => ['--target='],
-                'empty-then-valid-target' => ['--target=', '--target=' . $evTarget],
-                'valid-then-empty-target' => ['--target=' . $evTarget, '--target='],
-                'empty-then-valid-sha' => ['--qualified-sha=', '--qualified-sha=' . $evSha],
-                'empty-then-valid-repo' => ['--composer-repository=', '--composer-repository=https://repo.packagist.org'],
+                'bare-package' => [['--package'], 'qualification_evidence'],
+                'empty-package' => [['--package='], 'qualification_evidence'],
+                'dup-package' => [['--package=other/package', '--package=other/package'], 'qualification_evidence'],
+                'dup-matching-package' => [['--package=' . ReleaseContract::PACKAGE_NAME, '--package=' . ReleaseContract::PACKAGE_NAME], 'qualification_evidence'],
+                'mismatch-package' => [['--package=other/package'], 'qualification_evidence'],
+                'bare-target' => [['--target'], 'qualification_evidence'],
+                'empty-target' => [['--target='], 'qualification_evidence'],
+                'empty-then-valid-target' => [['--target=', '--target=' . $evTarget], 'qualification_evidence'],
+                'valid-then-empty-target' => [['--target=' . $evTarget, '--target='], 'qualification_evidence'],
+                'empty-then-valid-sha' => [['--qualified-sha=', '--qualified-sha=' . $evSha], 'qualification_evidence'],
+                'empty-then-valid-repo' => [['--composer-repository=', '--composer-repository=https://repo.packagist.org'], 'approved_channel'],
             ];
 
-            foreach ($cases as $label => $args) {
+            foreach ($cases as $label => [$args, $expectedCheck]) {
+                @unlink($markerFile);
                 $outJson = $tmpDir . '/' . $label . '.json';
                 $res = $runCli($args, $outJson);
                 self::assertNotSame(0, $res['code'], $label . ' must fail closed before Composer.');
+                self::assertFileDoesNotExist($markerFile, $label . ' must NOT invoke Composer.');
                 self::assertFileExists($outJson, $label . ' must still persist FAIL report.');
                 $report = json_decode((string) file_get_contents($outJson), true);
                 self::assertIsArray($report);
                 self::assertSame('FAIL', $report['status'] ?? null, $label);
+                self::assertSame('UNRESOLVED', $report['installation_mode'] ?? null, $label);
+                $checks = is_array($report['checks'] ?? null) ? $report['checks'] : [];
+                $checkNode = is_array($checks[$expectedCheck] ?? null) ? $checks[$expectedCheck] : [];
+                self::assertSame('FAIL', $checkNode['status'] ?? null, $label);
+            }
+
+            // Positive controls: omitted --package and exact matching --package pass pre-Composer checks and invoke Composer
+            foreach (['omitted-package' => [], 'exact-package' => ['--package=' . ReleaseContract::PACKAGE_NAME]] as $label => $args) {
+                @unlink($markerFile);
+                $outJson = $tmpDir . '/' . $label . '.json';
+                $runCli($args, $outJson);
+                self::assertFileExists($markerFile, $label . ' should pass pre-Composer checks and reach Composer.');
+                $report = json_decode((string) file_get_contents($outJson), true);
+                self::assertIsArray($report);
+                $checks = is_array($report['checks'] ?? null) ? $report['checks'] : [];
+                $qualNode = is_array($checks['qualification_evidence'] ?? null) ? $checks['qualification_evidence'] : [];
+                $chanNode = is_array($checks['approved_channel'] ?? null) ? $checks['approved_channel'] : [];
+                self::assertSame('PASS', $qualNode['status'] ?? null, $label);
+                self::assertSame('PASS', $chanNode['status'] ?? null, $label);
             }
         } finally {
             ReleaseContract::removeTree($tmpDir);
@@ -308,30 +413,55 @@ MD;
     {
         $root = (string) realpath(__DIR__ . '/../../..');
         $tmpDir = sys_get_temp_dir() . '/d62-cli-' . bin2hex(random_bytes(4));
-        mkdir($tmpDir, 0700, true);
-        $outEv = $tmpDir . '/ev.json';
-        $cmd = [
-            PHP_BINARY,
-            $root . '/scripts/release/verify-release-artifact.php',
-            '--mode=collect',
-            '--target= 1.0.0-rc.4 ',
-            '--candidate-sha= ' . str_repeat('a', 40) . ' ',
-            '--output-evidence=' . $tmpDir . '/mechanical.json',
-        ];
+        $repoDir = $tmpDir . '/repo';
+        mkdir($repoDir, 0700, true);
+        $outEv = $tmpDir . '/mechanical.json';
+
         try {
+            $git = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($repoDir);
+            $git->run(['init', '-q']);
+            $git->run(['config', 'user.email', 'test@example.test']);
+            $git->run(['config', 'user.name', 'Test']);
+            file_put_contents($repoDir . '/README.md', "# Test\n");
+            $git->run(['add', 'README.md']);
+            $git->run(['commit', '-q', '-m', 'init']);
+            $realSha = $git->resolve('HEAD');
+            self::assertNotNull($realSha);
+
+            $cmd = [
+                PHP_BINARY,
+                $root . '/scripts/release/verify-release-artifact.php',
+                '--mode=collect',
+                '--repo-path=' . $repoDir,
+                '--target= 1.0.0-rc.4 ',
+                '--candidate-sha=  ' . $realSha . "\n",
+                '--delivery-policy=dist',
+                '--output-evidence=' . $outEv,
+                '--format=json',
+            ];
             $pipes = [];
             $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
             self::assertIsResource($proc);
             /** @var array<int, resource> $pipes */
             fclose($pipes[0]);
-            stream_get_contents($pipes[1]);
+            $stdout = (string) stream_get_contents($pipes[1]);
             stream_get_contents($pipes[2]);
             fclose($pipes[1]);
             fclose($pipes[2]);
             $code = proc_close($proc);
+
             self::assertNotSame(0, $code);
+            $report = json_decode($stdout, true);
+            self::assertIsArray($report);
+            self::assertSame('INSPECTION_ONLY', $report['status'] ?? null);
+            $checks = is_array($report['checks'] ?? null) ? $report['checks'] : [];
+            $targetNode = is_array($checks['target_version_syntax'] ?? null) ? $checks['target_version_syntax'] : [];
+            $shaNode = is_array($checks['candidate_sha_and_git'] ?? null) ? $checks['candidate_sha_and_git'] : [];
+            self::assertSame('FAIL', $targetNode['status'] ?? null);
+            self::assertSame('FAIL', $shaNode['status'] ?? null);
+            $shaMsg = is_string($shaNode['message'] ?? null) ? $shaNode['message'] : '';
+            self::assertStringContainsString('40-character hexadecimal commit hash', $shaMsg);
         } finally {
-            @unlink($outEv);
             ReleaseContract::removeTree($tmpDir);
         }
     }
@@ -363,15 +493,16 @@ MD;
         }
     }
 
-    public function testD80GitRepositoryExportTreeValidatesNestedFilesAndFailsOnReadOnlyTarget(): void
+    public function testD80GitRepositoryExportTreeValidatesNestedFilesAndFailsOnWriteFailureAndAbnormalBatch(): void
     {
         $dir = sys_get_temp_dir() . '/d80-' . bin2hex(random_bytes(4));
         $repoDir = $dir . '/repo';
         $exportOk = $dir . '/export-ok';
-        $exportFail = $dir . '/export-ro';
+        $exportFail = $dir . '/export-write-fail';
         mkdir($repoDir . '/src/Sub', 0700, true);
         mkdir($exportOk, 0700, true);
-        mkdir($exportFail, 0500, true);
+        // Pre-create writable parent directory AND a directory at the target file path so mkdir succeeds and file_put_contents fails
+        mkdir($exportFail . '/src/Sub/Nested.php', 0700, true);
 
         try {
             $git = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($repoDir);
@@ -389,15 +520,23 @@ MD;
             self::assertSame("<?php\n// nested\n", file_get_contents($exportOk . '/src/Sub/Nested.php'));
             self::assertSame(['src/Sub/Nested.php'], $git->listFiles($sha));
 
-            $threw = false;
+            $threwWrite = false;
             try {
                 $git->exportTree($sha, $exportFail);
-            } catch (\RuntimeException) {
-                $threw = true;
+            } catch (\RuntimeException $e) {
+                $threwWrite = str_contains($e->getMessage(), 'Unable to write snapshot file src/Sub/Nested.php');
             }
-            self::assertTrue($threw, 'exportTree must fail closed when target directory is not writable.');
+            self::assertTrue($threwWrite, 'exportTree must fail closed when file_put_contents fails.');
+
+            // Abnormal batch completion / invalid revision must throw RuntimeException
+            $threwBatch = false;
+            try {
+                $git->exportTree(str_repeat('f', 40), $exportOk);
+            } catch (\RuntimeException) {
+                $threwBatch = true;
+            }
+            self::assertTrue($threwBatch, 'exportTree must fail closed on abnormal git ls-tree/cat-file completion.');
         } finally {
-            @chmod($exportFail, 0700);
             ReleaseContract::removeTree($dir);
         }
     }
@@ -581,16 +720,41 @@ MD;
 
     public function testD86RavEvaluatesWildcardExportIgnoreOverridesMatchingRealGit(): void
     {
-        $dir = sys_get_temp_dir() . '/d86-wild-' . bin2hex(random_bytes(4));
-        mkdir($dir, 0700, true);
+        $dir = sys_get_temp_dir() . '/d86-git-' . bin2hex(random_bytes(4));
+        mkdir($dir . '/docs/guides', 0700, true);
         try {
-            file_put_contents($dir . '/.gitattributes', "README.md export-ignore\n*.md -export-ignore\n");
-            $res = (new ReleaseArtifactVerifier())->evaluateDistributionSafety($dir);
-            self::assertSame('PASS', $res['status']);
+            $git = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($dir);
+            $git->run(['init', '-q']);
+            $git->run(['config', 'user.email', 'test@example.test']);
+            $git->run(['config', 'user.name', 'Test']);
 
-            file_put_contents($dir . '/.gitattributes', "*.md export-ignore\n");
-            $resWildIgnore = (new ReleaseArtifactVerifier())->evaluateDistributionSafety($dir);
-            self::assertSame('FAIL', $resWildIgnore['status']);
+            foreach (['README.md', 'LICENSE', 'CHANGELOG.md', 'SECURITY.md', 'llms.txt', 'composer.json', 'docs/guides/USAGE_GUIDE.md'] as $rf) {
+                file_put_contents($dir . '/' . $rf, "ok\n");
+            }
+            $git->run(['add', '.']);
+            $git->run(['commit', '-q', '-m', 'base']);
+
+            $verifier = new ReleaseArtifactVerifier();
+            $cases = [
+                'wildcard-override' => ["README.md export-ignore\n*.md -export-ignore\n", 'PASS'],
+                'globstar-override' => ["README.md export-ignore\n**/README.md -export-ignore\n", 'PASS'],
+                'root-anchored-only' => ["/USAGE_GUIDE.md export-ignore\n", 'PASS'],
+                'direct-export-ignore' => ["README.md export-ignore\n", 'FAIL'],
+            ];
+
+            foreach ($cases as $label => [$rules, $expectedStatus]) {
+                file_put_contents($dir . '/.gitattributes', $rules);
+                $git->run(['add', '.gitattributes']);
+                $git->run(['commit', '-q', '-m', $label]);
+                $sha = $git->resolve('HEAD');
+                self::assertNotNull($sha);
+
+                $gitBacked = $verifier->evaluateDistributionSafety($dir, $git, $sha);
+                self::assertSame($expectedStatus, $gitBacked['status'], $label . ' (git-backed)');
+
+                $dirBacked = $verifier->evaluateDistributionSafety($dir);
+                self::assertSame($expectedStatus, $dirBacked['status'], $label . ' (dir-backed)');
+            }
         } finally {
             ReleaseContract::removeTree($dir);
         }

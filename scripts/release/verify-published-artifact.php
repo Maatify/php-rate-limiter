@@ -83,7 +83,7 @@ $extractOptionalAssertion = static function (string $name) use ($options, $rawAr
 
 $verifyOptions = [
     'qualification_evidence_file' => $qualificationEvidenceFile,
-    'package' => is_string($options['package'] ?? null) ? $options['package'] : PublishedArtifactVerifier::DEFAULT_PACKAGE_NAME,
+    'package' => $extractOptionalAssertion('package') ?? PublishedArtifactVerifier::DEFAULT_PACKAGE_NAME,
     'target' => $extractOptionalAssertion('target'),
     'qualified_sha' => $extractOptionalAssertion('qualified-sha'),
     'composer_repository' => $extractOptionalAssertion('composer-repository'),

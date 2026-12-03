@@ -132,7 +132,7 @@ final class ReleaseArtifactVerifier
             if ($contentRoot !== null) {
                 $ledger->record('package_identity_and_manifest', $this->evaluatePackageManifest($contentRoot));
                 $ledger->record('required_files', $this->evaluateRequiredFiles($contentRoot));
-                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot));
+                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot, new GitRepository($repoPath), $candidateSha));
 
                 $retainedDirStr = is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null;
                 if ($isQualifying && $retainedDirStr === null) {
@@ -618,55 +618,11 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Evaluates ordered `.gitattributes` rules (`export-ignore`, `-export-ignore`, `!export-ignore`)
-     * for a relative path, matching Git's basename-vs-anchored pattern rules including wildcards.
-     *
-     * @param list<string> $lines
-     */
-    private static function isGitattributesExportIgnored(string $relativePath, array $lines): bool
-    {
-        $ignored = false;
-        $normalizedPath = ltrim($relativePath, '/');
-        $basename = basename($normalizedPath);
-
-        foreach ($lines as $line) {
-            $trimmed = trim($line);
-            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
-                continue;
-            }
-            $parts = preg_split('/\s+/', $trimmed, 2);
-            if ($parts === false || count($parts) < 2) {
-                continue;
-            }
-            $pattern = rtrim(ltrim($parts[0], '/'), '/');
-            if ($pattern === '') {
-                continue;
-            }
-            $matches = str_contains($pattern, '/')
-                ? fnmatch($pattern, $normalizedPath, FNM_PATHNAME | FNM_NOESCAPE)
-                : fnmatch($pattern, $basename, FNM_NOESCAPE);
-            if (! $matches) {
-                continue;
-            }
-            $attrs = preg_split('/\s+/', trim($parts[1])) ?: [];
-            foreach ($attrs as $attr) {
-                if ($attr === 'export-ignore') {
-                    $ignored = true;
-                } elseif ($attr === '-export-ignore' || $attr === '!export-ignore') {
-                    $ignored = false;
-                }
-            }
-        }
-
-        return $ignored;
-    }
-
-    /**
-     * Scans the given tree for prohibited artifacts and invalid export exclusions.
+     * Scans the given tree for prohibited artifacts and invalid export exclusions using actual Git semantics.
      *
      * @return array{status: 'PASS'|'FAIL', message: string, details?: list<string>}
      */
-    public function evaluateDistributionSafety(string $repoPath): array
+    public function evaluateDistributionSafety(string $repoPath, ?GitRepository $git = null, ?string $candidateSha = null): array
     {
         $forbiddenFound = [];
         foreach (ReleaseContract::listFiles($repoPath) as $file) {
@@ -675,14 +631,12 @@ final class ReleaseArtifactVerifier
             }
         }
 
-        if (file_exists($repoPath . '/.gitattributes')) {
-            $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
-            $lines = preg_split('/\R/', $gitAttr) ?: [];
-            foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
-                if (self::isGitattributesExportIgnored($rf, $lines)) {
-                    $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
-                }
-            }
+        $ignoredRequired = $git !== null && $candidateSha !== null
+            ? $git->findExportIgnoredPaths($candidateSha, self::REQUIRED_RELEASE_FACING_FILES)
+            : GitRepository::findExportIgnoredPathsInDirectory($repoPath, self::REQUIRED_RELEASE_FACING_FILES);
+
+        foreach ($ignoredRequired as $rf) {
+            $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
         }
 
         if ($forbiddenFound !== []) {

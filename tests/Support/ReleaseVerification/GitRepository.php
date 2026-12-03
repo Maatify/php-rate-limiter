@@ -235,4 +235,145 @@ final class GitRepository
 
         return ['files' => $files, 'unsupported' => $unsupported];
     }
+
+    /**
+     * Evaluates Git `export-ignore` attributes for $paths at $rev using `git check-attr`.
+     *
+     * @param list<string> $paths
+     * @return list<string>
+     */
+    public function findExportIgnoredPaths(string $rev, array $paths): array
+    {
+        if ($paths === []) {
+            return [];
+        }
+
+        $cmd = array_merge(['check-attr', '--source=' . $rev, 'export-ignore', '-z', '--'], $paths);
+        $res = $this->run($cmd);
+        if ($res['code'] === 0) {
+            return self::parseCheckAttrExportIgnored($res['output']);
+        }
+
+        // Fallback for older Git (< 2.40) without `--source`: materialize only `.gitattributes` into a temp repo.
+        $tmpDir = sys_get_temp_dir() . '/maatify-gitattr-' . bin2hex(random_bytes(6));
+        if (! @mkdir($tmpDir, 0700, true) && ! is_dir($tmpDir)) {
+            throw new RuntimeException('Unable to create temporary gitattributes directory ' . $tmpDir);
+        }
+
+        try {
+            $attrFiles = [];
+            foreach ($this->listFiles($rev) as $tracked) {
+                if (basename($tracked) === '.gitattributes') {
+                    $attrFiles[] = $tracked;
+                }
+            }
+            if ($attrFiles === []) {
+                return [];
+            }
+            foreach ($attrFiles as $attrFile) {
+                $show = $this->run(['show', $rev . ':' . $attrFile]);
+                if ($show['code'] !== 0) {
+                    continue;
+                }
+                $content = $show['output'];
+                $target = $tmpDir . '/' . $attrFile;
+                $targetDir = dirname($target);
+                if (! is_dir($targetDir) && ! @mkdir($targetDir, 0700, true) && ! is_dir($targetDir)) {
+                    throw new RuntimeException('Unable to create ' . $targetDir);
+                }
+                file_put_contents($target, $content);
+            }
+
+            return self::checkAttrInTempGit($tmpDir, $attrFiles, $paths);
+        } finally {
+            ReleaseContract::removeTree($tmpDir);
+        }
+    }
+
+    /**
+     * Evaluates Git `export-ignore` attributes for $paths against `.gitattributes` files in $dir.
+     *
+     * @param list<string> $paths
+     * @return list<string>
+     */
+    public static function findExportIgnoredPathsInDirectory(string $dir, array $paths): array
+    {
+        if ($paths === [] || ! is_dir($dir)) {
+            return [];
+        }
+
+        $attrFiles = [];
+        foreach (ReleaseContract::listFiles($dir) as $file) {
+            if (basename($file) === '.gitattributes') {
+                $attrFiles[] = $file;
+            }
+        }
+        if ($attrFiles === []) {
+            return [];
+        }
+
+        $tmpDir = sys_get_temp_dir() . '/maatify-gitattr-' . bin2hex(random_bytes(6));
+        if (! @mkdir($tmpDir, 0700, true) && ! is_dir($tmpDir)) {
+            throw new RuntimeException('Unable to create temporary gitattributes directory ' . $tmpDir);
+        }
+
+        try {
+            foreach ($attrFiles as $attrFile) {
+                $src = $dir . '/' . $attrFile;
+                $dst = $tmpDir . '/' . $attrFile;
+                $dstDir = dirname($dst);
+                if (! is_dir($dstDir) && ! @mkdir($dstDir, 0700, true) && ! is_dir($dstDir)) {
+                    throw new RuntimeException('Unable to create ' . $dstDir);
+                }
+                copy($src, $dst);
+            }
+
+            return self::checkAttrInTempGit($tmpDir, $attrFiles, $paths);
+        } finally {
+            ReleaseContract::removeTree($tmpDir);
+        }
+    }
+
+    /**
+     * @param list<string> $attrFiles
+     * @param list<string> $paths
+     * @return list<string>
+     */
+    private static function checkAttrInTempGit(string $tmpDir, array $attrFiles, array $paths): array
+    {
+        $git = new self($tmpDir);
+        $init = $git->run(['init', '-q']);
+        if ($init['code'] !== 0) {
+            throw new RuntimeException('Unable to initialize temporary gitattributes repo: ' . $init['output']);
+        }
+        $add = $git->run(array_merge(['add', '-f', '--'], $attrFiles));
+        if ($add['code'] !== 0) {
+            throw new RuntimeException('Unable to stage .gitattributes: ' . $add['output']);
+        }
+        $check = $git->run(array_merge(['check-attr', '--cached', 'export-ignore', '-z', '--'], $paths));
+        if ($check['code'] !== 0) {
+            throw new RuntimeException('git check-attr failed: ' . $check['output']);
+        }
+
+        return self::parseCheckAttrExportIgnored($check['output']);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function parseCheckAttrExportIgnored(string $stdout): array
+    {
+        $tokens = explode("\0", $stdout);
+        $ignored = [];
+        $count = count($tokens);
+        for ($i = 0; $i + 2 < $count; $i += 3) {
+            $path = $tokens[$i];
+            $info = $tokens[$i + 2];
+            if ($path !== '' && $info === 'set') {
+                $ignored[] = $path;
+            }
+        }
+
+        return $ignored;
+    }
 }
