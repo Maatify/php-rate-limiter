@@ -208,7 +208,7 @@ final class Group2LifecycleAndCorrelationRedisTest extends TestCase
         $runtime = RateLimiterBuilder::fromFullCapabilityStore(
             new RateLimiterConfig('secret-d100', 'fp-d100', 'test'),
             $this->store,
-            new class () implements FailureSignalEmitterInterface {
+            new class implements FailureSignalEmitterInterface {
                 public function emit(FailureSignalDTO $signal): void {}
             },
         )

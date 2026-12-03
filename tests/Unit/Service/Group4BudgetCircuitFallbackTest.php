@@ -58,7 +58,7 @@ final class Group4BudgetCircuitFallbackTest extends TestCase
         self::assertSame(2, $method->invoke($pipeline, PHP_INT_MAX, 'k3', $apiHeavy));
         self::assertSame(3, $method->invoke($pipeline, PHP_INT_MAX, 'k1', $apiHeavy));
 
-        $custom = new class () implements BlockPolicyInterface {
+        $custom = new class implements BlockPolicyInterface {
             public function getName(): string
             {
                 return 'custom_max';

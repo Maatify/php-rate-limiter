@@ -127,7 +127,7 @@ final class BuilderFiberCancellationRollbackTest extends TestCase
 
     private function emitter(): FailureSignalEmitterInterface
     {
-        return new class () implements FailureSignalEmitterInterface {
+        return new class implements FailureSignalEmitterInterface {
             public function emit(FailureSignalDTO $signal): void {}
         };
     }

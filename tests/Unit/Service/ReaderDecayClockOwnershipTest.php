@@ -91,7 +91,7 @@ final class ReaderDecayClockOwnershipTest extends TestCase
         $reader = RateLimiterBuilder::fromFullCapabilityStore(
             new RateLimiterConfig('secret-a', 'fp-a', 'test'),
             $store,
-            new class () implements FailureSignalEmitterInterface {
+            new class implements FailureSignalEmitterInterface {
                 public function emit(FailureSignalDTO $signal): void {}
             },
         )

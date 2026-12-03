@@ -75,39 +75,33 @@ SH);
 
         try {
             // D89: Bounded readiness failure exits non-zero quickly
-            $resTimeout = $this->runCmd(
-                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                [
-                    'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
-                    'REDIS_32BIT_READY_ATTEMPTS' => '2',
-                    'FAKE_PING_FAIL' => '1',
-                ],
-            );
+            $timeoutEnv = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
+                'REDIS_32BIT_READY_ATTEMPTS' => '2',
+                'FAKE_PING_FAIL' => '1',
+            ];
+            $resTimeout = $this->runCmd(['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'], $timeoutEnv);
             self::assertNotSame(0, $resTimeout['code']);
             self::assertStringContainsString('failed to become ready', $resTimeout['stderr']);
 
             // D99: Test passes (0), cleanup fails (9) -> overall exits non-zero (9)
-            $resCleanupFail = $this->runCmd(
-                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                [
-                    'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
-                    'REDIS_32BIT_READY_ATTEMPTS' => '2',
-                    'FAKE_RM_STATUS' => '9',
-                ],
-            );
+            $cleanupFailEnv = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
+                'REDIS_32BIT_READY_ATTEMPTS' => '2',
+                'FAKE_RM_STATUS' => '9',
+            ];
+            $resCleanupFail = $this->runCmd(['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'], $cleanupFailEnv);
             self::assertSame(9, $resCleanupFail['code']);
             self::assertStringContainsString('cleanup failed', $resCleanupFail['stderr']);
 
             // D99: Test fails (7), cleanup also fails (9) -> preserves test exit code (7)
-            $resPreserveTestFail = $this->runCmd(
-                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                [
-                    'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
-                    'REDIS_32BIT_READY_ATTEMPTS' => '2',
-                    'FAKE_PHP_RUN_STATUS' => '7',
-                    'FAKE_RM_STATUS' => '9',
-                ],
-            );
+            $preserveEnv = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
+                'REDIS_32BIT_READY_ATTEMPTS' => '2',
+                'FAKE_PHP_RUN_STATUS' => '7',
+                'FAKE_RM_STATUS' => '9',
+            ];
+            $resPreserveTestFail = $this->runCmd(['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'], $preserveEnv);
             self::assertSame(7, $resPreserveTestFail['code']);
         } finally {
             @unlink($fakeDocker);
@@ -124,14 +118,12 @@ SH);
         chmod($fakeDocker, 0755);
 
         try {
-            $res = $this->runCmd(
-                ['bash', $this->root . '/scripts/ci/run-with-redis-service.sh', 'true'],
-                [
-                    'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
-                    'REDIS_FAKE_COMPOSE_UP_STATUS' => '0',
-                    'REDIS_FAKE_COMPOSE_DOWN_STATUS' => '0',
-                ],
-            );
+            $env = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
+                'REDIS_FAKE_COMPOSE_UP_STATUS' => '0',
+                'REDIS_FAKE_COMPOSE_DOWN_STATUS' => '0',
+            ];
+            $res = $this->runCmd(['bash', $this->root . '/scripts/ci/run-with-redis-service.sh', 'true'], $env);
             self::assertSame(0, $res['code'], $res['stderr']);
         } finally {
             @unlink($fakeDocker);

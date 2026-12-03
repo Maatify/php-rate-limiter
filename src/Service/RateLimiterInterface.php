@@ -25,8 +25,6 @@ interface RateLimiterInterface
      * execution context is refused explicitly (DEC-041). When a write or commit
      * outcome cannot be observed (e.g. transport error), callers must treat the
      * distributed mutation outcome as unknown rather than assuming rollback.
-     *
-     * @throws \Maatify\RateLimiter\Exception\RateLimiterException
      */
     public function limit(RateLimitContextDTO $context, RateLimitCommand $request): RateLimitResultDTO;
 }
