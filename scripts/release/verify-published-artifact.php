@@ -56,18 +56,26 @@ HELP);
 
 $verifier = new PublishedArtifactVerifier();
 
-// Preserve explicit empty/bare assertions that getopt(::) either turns into false or drops when ending with '='.
+// Preserve explicit empty/bare/duplicate assertions that getopt(::) either turns into false, drops on '=', or collapses.
 /** @var list<string> $rawArgv */
 $rawArgv = is_array($_SERVER['argv'] ?? null) ? array_values(array_filter($_SERVER['argv'], 'is_string')) : [];
 $extractOptionalAssertion = static function (string $name) use ($options, $rawArgv): ?string {
-    if (array_key_exists($name, $options)) {
-        return is_string($options[$name]) ? $options[$name] : '';
-    }
     $prefix = '--' . $name;
+    $rawMatches = [];
     foreach (array_slice($rawArgv, 1) as $arg) {
         if ($arg === $prefix || str_starts_with($arg, $prefix . '=')) {
-            return str_starts_with($arg, $prefix . '=') ? substr($arg, strlen($prefix) + 1) : '';
+            $rawMatches[] = str_starts_with($arg, $prefix . '=') ? substr($arg, strlen($prefix) + 1) : '';
         }
+    }
+    if ($rawMatches !== []) {
+        if (count($rawMatches) > 1) {
+            return '';
+        }
+
+        return $rawMatches[0];
+    }
+    if (array_key_exists($name, $options)) {
+        return is_string($options[$name]) ? $options[$name] : '';
     }
 
     return null;

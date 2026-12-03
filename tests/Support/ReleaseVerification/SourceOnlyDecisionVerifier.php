@@ -239,6 +239,9 @@ final class SourceOnlyDecisionVerifier
             return $this->fail(sprintf('Decision record "%s" no longer exists in current history.', $decisionFile));
         }
         $currentRecord = $this->parseRecord($currentRecordRaw);
+        if ($currentRecord['ambiguities'] !== []) {
+            return $this->fail(sprintf('Decision "%s" contains ambiguous duplicate declarations: %s.', $decisionId, implode('; ', $currentRecord['ambiguities'])));
+        }
         if ($currentRecord['status'] !== $currentRow['status']) {
             return $this->fail(sprintf('Decision "%s" status in its record ("%s") disagrees with the current Index ("%s").', $decisionId, $currentRecord['status'] ?? 'none', $currentRow['status']));
         }
@@ -261,6 +264,9 @@ final class SourceOnlyDecisionVerifier
 
         // Legitimate supersession must not rewrite the approved declaration/authority.
         $historical = $this->parseRecord((string) $repo->showBlob($str('decision_commit'), $decisionFile));
+        if ($historical['ambiguities'] !== []) {
+            return $this->fail(sprintf('Historical Decision "%s" contains ambiguous duplicate declarations: %s.', $decisionId, implode('; ', $historical['ambiguities'])));
+        }
         if ($currentRecord['declaration'] !== $historical['declaration'] || $currentRecord['authority'] !== $historical['authority']) {
             return $this->fail(sprintf('Superseded Decision "%s" had its approved declaration or authority rewritten after qualification.', $decisionId));
         }
@@ -279,7 +285,7 @@ final class SourceOnlyDecisionVerifier
 
     /**
      * @param array{status: string, record: string, supersedes: list<string>, superseded_by: list<string>} $row
-     * @param array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>} $record
+     * @param array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>, ambiguities: list<string>} $record
      * @return array{status: 'PASS', chain: list<string>}|array{status: 'FAIL', message: string}
      */
     private function verifySupersessionChain(GitRepository $repo, string $head, string $decisionId, array $row, array $record): array
@@ -287,7 +293,7 @@ final class SourceOnlyDecisionVerifier
         $index = (string) $repo->showBlob($head, self::INDEX_PATH);
         $chain = [$decisionId];
         $visited = [$decisionId => true];
-        /** @var list<array{id: string, row: array{status: string, record: string, supersedes: list<string>, superseded_by: list<string>}, record: array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>}}> $queue */
+        /** @var list<array{id: string, row: array{status: string, record: string, supersedes: list<string>, superseded_by: list<string>}, record: array{id: ?string, status: ?string, authority: string, declaration: ?array<string, string>, supersedes: list<string>, superseded_by: list<string>, ambiguities: list<string>}}> $queue */
         $queue = [['id' => $decisionId, 'row' => $row, 'record' => $record]];
 
         while ($queue !== []) {
@@ -319,6 +325,9 @@ final class SourceOnlyDecisionVerifier
                     return $this->failChain(sprintf('Successor Decision record for "%s" does not exist.', $successorId));
                 }
                 $successorRecord = $this->parseRecord($successorRaw);
+                if ($successorRecord['ambiguities'] !== []) {
+                    return $this->failChain(sprintf('Successor Decision "%s" contains ambiguous duplicate declarations: %s.', $successorId, implode('; ', $successorRecord['ambiguities'])));
+                }
                 if ($successorRecord['id'] !== $successorId || $successorRecord['status'] !== $successorRow['status']) {
                     return $this->failChain(sprintf('Successor Decision "%s" record and Index are inconsistent.', $successorId));
                 }

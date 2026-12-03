@@ -121,12 +121,23 @@ final class GitRepository
     }
 
     /**
-     * Writes every regular-file blob of the revision's tree to $dir (raw object content;
-     * no attributes, filters, export-ignore or eol conversion).
+     * Lists regular-file blob paths of a revision's immutable Git tree.
      *
-     * @return array{files: list<string>, unsupported: list<string>}
+     * @return list<string>
      */
-    public function exportTree(string $rev, string $dir): array
+    public function listFiles(string $rev): array
+    {
+        $blobs = $this->listTreeBlobs($rev)['blobs'];
+        $files = array_keys($blobs);
+        sort($files);
+
+        return $files;
+    }
+
+    /**
+     * @return array{blobs: array<string, string>, unsupported: list<string>}
+     */
+    private function listTreeBlobs(string $rev): array
     {
         $ls = $this->run(['ls-tree', '-r', '-z', '--full-tree', $rev]);
         if ($ls['code'] !== 0) {
@@ -152,6 +163,19 @@ final class GitRepository
             }
             $blobs[$entryPath] = $meta[2];
         }
+
+        return ['blobs' => $blobs, 'unsupported' => $unsupported];
+    }
+
+    /**
+     * Writes every regular-file blob of the revision's tree to $dir (raw object content;
+     * no attributes, filters, export-ignore or eol conversion).
+     *
+     * @return array{files: list<string>, unsupported: list<string>}
+     */
+    public function exportTree(string $rev, string $dir): array
+    {
+        ['blobs' => $blobs, 'unsupported' => $unsupported] = $this->listTreeBlobs($rev);
 
         $pipes = [];
         $process = proc_open(
@@ -189,7 +213,7 @@ final class GitRepository
 
                 $target = $dir . '/' . $entryPath;
                 $targetDir = dirname($target);
-                if (! is_dir($targetDir) && ! mkdir($targetDir, 0777, true) && ! is_dir($targetDir)) {
+                if (! is_dir($targetDir) && ! @mkdir($targetDir, 0777, true) && ! is_dir($targetDir)) {
                     throw new RuntimeException('Unable to create ' . $targetDir);
                 }
                 $written = @file_put_contents($target, $content);

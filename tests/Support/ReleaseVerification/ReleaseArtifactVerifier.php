@@ -618,6 +618,50 @@ final class ReleaseArtifactVerifier
     }
 
     /**
+     * Evaluates ordered `.gitattributes` rules (`export-ignore`, `-export-ignore`, `!export-ignore`)
+     * for a relative path, matching Git's basename-vs-anchored pattern rules including wildcards.
+     *
+     * @param list<string> $lines
+     */
+    private static function isGitattributesExportIgnored(string $relativePath, array $lines): bool
+    {
+        $ignored = false;
+        $normalizedPath = ltrim($relativePath, '/');
+        $basename = basename($normalizedPath);
+
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            $parts = preg_split('/\s+/', $trimmed, 2);
+            if ($parts === false || count($parts) < 2) {
+                continue;
+            }
+            $pattern = rtrim(ltrim($parts[0], '/'), '/');
+            if ($pattern === '') {
+                continue;
+            }
+            $matches = str_contains($pattern, '/')
+                ? fnmatch($pattern, $normalizedPath, FNM_PATHNAME | FNM_NOESCAPE)
+                : fnmatch($pattern, $basename, FNM_NOESCAPE);
+            if (! $matches) {
+                continue;
+            }
+            $attrs = preg_split('/\s+/', trim($parts[1])) ?: [];
+            foreach ($attrs as $attr) {
+                if ($attr === 'export-ignore') {
+                    $ignored = true;
+                } elseif ($attr === '-export-ignore' || $attr === '!export-ignore') {
+                    $ignored = false;
+                }
+            }
+        }
+
+        return $ignored;
+    }
+
+    /**
      * Scans the given tree for prohibited artifacts and invalid export exclusions.
      *
      * @return array{status: 'PASS'|'FAIL', message: string, details?: list<string>}
@@ -635,26 +679,7 @@ final class ReleaseArtifactVerifier
             $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
             $lines = preg_split('/\R/', $gitAttr) ?: [];
             foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
-                $ignored = false;
-                $pattern = '/^' . preg_quote($rf, '/') . '\/?\s+(.*)$/';
-                foreach ($lines as $line) {
-                    $trimmed = trim($line);
-                    if ($trimmed === '' || str_starts_with($trimmed, '#')) {
-                        continue;
-                    }
-                    if (! (bool) preg_match($pattern, $trimmed, $m)) {
-                        continue;
-                    }
-                    $attrs = preg_split('/\s+/', trim($m[1])) ?: [];
-                    foreach ($attrs as $attr) {
-                        if ($attr === 'export-ignore') {
-                            $ignored = true;
-                        } elseif ($attr === '-export-ignore' || $attr === '!export-ignore') {
-                            $ignored = false;
-                        }
-                    }
-                }
-                if ($ignored) {
+                if (self::isGitattributesExportIgnored($rf, $lines)) {
                     $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
                 }
             }
@@ -717,11 +742,14 @@ final class ReleaseArtifactVerifier
             if ($treeDir === null) {
                 $treeDir = $work . '/tree';
                 mkdir($treeDir, 0777, true);
-                $git->exportTree($candidateSha, $treeDir);
+                $exported = $git->exportTree($candidateSha, $treeDir);
+                $trackedFiles = $exported['files'];
+            } else {
+                $trackedFiles = $git->listFiles($candidateSha);
             }
 
             $requiredFiles = array_values(array_filter(
-                ReleaseContract::listFiles($treeDir),
+                $trackedFiles,
                 static fn(string $p): bool => self::isRequiredPath($p),
             ));
             if ($requiredFiles === []) {

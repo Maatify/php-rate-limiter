@@ -1240,15 +1240,26 @@ final class PublishedArtifactVerifier
      */
     private function resolveInstalledPath(string $root, array $installedPkg, string $package): ?string
     {
-        $vendor = realpath($root . '/vendor');
-        if ($vendor === false) {
+        $realRoot = realpath($root);
+        if ($realRoot === false) {
             return null;
         }
-        $rawExpected = $root . '/vendor/' . $package;
-        if (is_link($rawExpected)) {
+        $rawVendor = $root . '/vendor';
+        if (is_link($rawVendor)) {
             return null;
         }
-        $expected = realpath($rawExpected);
+        $vendor = realpath($rawVendor);
+        if ($vendor === false || ! str_starts_with($vendor, $realRoot . '/')) {
+            return null;
+        }
+        $cursor = $rawVendor;
+        foreach (explode('/', $package) as $segment) {
+            $cursor .= '/' . $segment;
+            if (is_link($cursor)) {
+                return null;
+            }
+        }
+        $expected = realpath($root . '/vendor/' . $package);
         if ($expected === false || ! str_starts_with($expected, $vendor . '/')) {
             return null;
         }
@@ -1256,12 +1267,20 @@ final class PublishedArtifactVerifier
         if (! is_string($installPath) || $installPath === '') {
             return $expected;
         }
+        if (is_link($rawVendor . '/composer')) {
+            return null;
+        }
         $rawResolved = $root . '/vendor/composer/' . $installPath;
         if (is_link($rawResolved)) {
             return null;
         }
         $resolved = realpath($rawResolved);
-        if ($resolved === false || ! str_starts_with($resolved, $vendor . '/') || $expected !== $resolved) {
+        if (
+            $resolved === false
+            || ! str_starts_with($resolved, $realRoot . '/')
+            || ! str_starts_with($resolved, $vendor . '/')
+            || $expected !== $resolved
+        ) {
             return null;
         }
 
