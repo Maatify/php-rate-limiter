@@ -97,7 +97,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
             throw new RateLimiterException('The account view must preserve the rate-limit storage role.');
         }
         $this->accountStore = $accountStore;
-        $this->resources = OwnershipRegistry::collect([$this->store, $this->accountStore, $this->circuitBreakerStore], [], [$this->clock]);
+        $this->resources = OwnershipRegistry::collect([$this->store, $this->accountStore, $this->circuitBreakerStore, $this->decayCalculator], [], [$this->clock]);
         $this->domain = OwnershipRegistry::adopt($this->resources, $this);
     }
 

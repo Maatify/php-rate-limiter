@@ -259,9 +259,11 @@ final class RateLimiterBuilder
             $this->contextProvider,
         );
 
-        // The entry classes this build constructed itself: when it fails, it releases what they adopted and only that.
-        /** @var list<object> $built filled as each entry class is constructed (the catch below runs after any of them) */
+        // The entry classes this build constructed itself: when it fails or unwinds without completing (including
+        // destruction of a suspended Fiber), it releases what they adopted and only that, then rolls back its binding.
+        /** @var list<object> $built filled as each entry class is constructed */
         $built = [];
+        $completed = false;
         try {
             $scoreRuntime = new RateLimiterEngine(
                 $deviceIdentityResolver,
@@ -285,15 +287,20 @@ final class RateLimiterBuilder
             );
             $built[] = $simpleRuntime;
 
-            return new CompositeRateLimiterRuntime($scoreRuntime, $simpleRuntime);
-        } catch (\Throwable $failure) {
-            // A build that fails after its resources were bound leaves no binding of its own behind: the holds of its own entry
-            // classes are released first, then its own binding is rolled back (undone only when nobody else stands on it).
-            foreach ($built as $entry) {
-                OwnershipRegistry::releaseAdoptions($entry);
+            $runtime = new CompositeRateLimiterRuntime($scoreRuntime, $simpleRuntime);
+            $completed = true;
+
+            return $runtime;
+        } finally {
+            if (! $completed) {
+                // A build that does not complete after its resources were bound leaves no binding of its own behind: the
+                // holds of its own entry classes are released first, then its own binding is rolled back (undone only
+                // when nobody else stands on it).
+                foreach ($built as $entry) {
+                    OwnershipRegistry::releaseAdoptions($entry);
+                }
+                OwnershipRegistry::rollback($binding);
             }
-            OwnershipRegistry::rollback($binding);
-            throw $failure;
         }
     }
 
@@ -339,33 +346,42 @@ final class RateLimiterBuilder
         if (! $accountBinding->view instanceof OperationalReadOnlyStoreInterface) {
             throw new RateLimiterException('Operational Read requires an account view implementing OperationalReadOnlyStoreInterface.');
         }
-        $binding = OwnershipRegistry::bindGraph(OwnershipRegistry::collect([$this->rateLimitStore, $accountBinding->view, $this->circuitBreakerStore], [], [$clock]), $this->contextProvider);
+        $decayCalculator = new DecayCalculator($clock);
+        $binding = OwnershipRegistry::bindGraph(
+            OwnershipRegistry::collect([$this->rateLimitStore, $accountBinding->view, $this->circuitBreakerStore, $decayCalculator], [], [$clock]),
+            $this->contextProvider,
+        );
 
-        /** @var list<object> $built filled as each entry class is constructed (the catch below runs after any of them) */
+        /** @var list<object> $built filled as each entry class is constructed */
         $built = [];
+        $completed = false;
         try {
-            return $this->composeOperationalReader($deviceIdentityResolver, $clock, $built, $accountBinding);
-        } catch (\Throwable $failure) {
-            // A reader build that fails after its stores were bound leaves no binding of its own behind (a binding that existed stays):
-            // the holds of the readers it constructed itself are released first.
-            foreach ($built as $entry) {
-                OwnershipRegistry::releaseAdoptions($entry);
+            $reader = $this->composeOperationalReader($deviceIdentityResolver, $clock, $decayCalculator, $built, $accountBinding);
+            $completed = true;
+
+            return $reader;
+        } finally {
+            if (! $completed) {
+                // A reader build that does not complete after its stores were bound leaves no binding of its own behind
+                // (a binding that existed stays): the holds of the readers it constructed itself are released first.
+                foreach ($built as $entry) {
+                    OwnershipRegistry::releaseAdoptions($entry);
+                }
+                OwnershipRegistry::rollback($binding);
             }
-            OwnershipRegistry::rollback($binding);
-            throw $failure;
         }
     }
 
     /**
      * @param list<object> $built the readers this build constructed, filled as each one is constructed
      */
-    private function composeOperationalReader(DeviceIdentityResolverInterface $deviceIdentityResolver, ClockInterface $clock, array &$built, E1StoreBinding $accountBinding): CompositeRateLimitOperationalReaderInterface
+    private function composeOperationalReader(DeviceIdentityResolverInterface $deviceIdentityResolver, ClockInterface $clock, DecayCalculator $decayCalculator, array &$built, E1StoreBinding $accountBinding): CompositeRateLimitOperationalReaderInterface
     {
         $scoreReader = new RateLimitOperationalReader(
             $deviceIdentityResolver,
             $this->rateLimitStore,
             $this->circuitBreakerStore,
-            new DecayCalculator($clock),
+            $decayCalculator,
             $clock,
             $this->config->keySecret(),
             $this->config->environmentScope(),

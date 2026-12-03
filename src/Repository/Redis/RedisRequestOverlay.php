@@ -29,6 +29,55 @@ final class RedisRequestOverlay
      */
     private const COMMON = <<<'LUA'
 local __real = redis
+local function __isValidUtf8(s)
+  local i, len = 1, #s
+  while i <= len do
+    local b1 = string.byte(s, i)
+    if b1 < 0x80 then
+      i = i + 1
+    elseif b1 >= 0xC2 and b1 <= 0xDF then
+      local b2 = string.byte(s, i + 1)
+      if not b2 or b2 < 0x80 or b2 > 0xBF then return false end
+      i = i + 2
+    elseif b1 >= 0xE0 and b1 <= 0xEF then
+      local b2, b3 = string.byte(s, i + 1, i + 2)
+      if not b2 or not b3 or b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then return false end
+      if (b1 == 0xE0 and b2 < 0xA0) or (b1 == 0xED and b2 > 0x9F) then return false end
+      i = i + 3
+    elseif b1 >= 0xF0 and b1 <= 0xF4 then
+      local b2, b3, b4 = string.byte(s, i + 1, i + 3)
+      if not b2 or not b3 or not b4 or b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then return false end
+      if (b1 == 0xF0 and b2 < 0x90) or (b1 == 0xF4 and b2 > 0x8F) then return false end
+      i = i + 4
+    else
+      return false
+    end
+  end
+  return true
+end
+local function __toHex(s)
+  return (string.gsub(s, '.', function(c) return string.format('%02x', string.byte(c)) end))
+end
+local function __fromHex(s)
+  if type(s) ~= 'string' or (#s % 2) ~= 0 or string.match(s, '^[0-9a-fA-F]*$') == nil then
+    error({err = 'ERR malformed request overlay entry encoding'})
+  end
+  return (string.gsub(s, '..', function(cc) return string.char(tonumber(cc, 16)) end))
+end
+local function __encodeEntry(e)
+  local raw = cjson.encode(e)
+  if __isValidUtf8(raw) then
+    return raw
+  end
+  return cjson.encode({d = e.d or 0, h = __toHex(raw)})
+end
+local function __decodeEntry(raw)
+  local env = cjson.decode(raw)
+  if type(env) == 'table' and env.t == nil and type(env.h) == 'string' then
+    return cjson.decode(__fromHex(env.h))
+  end
+  return env
+end
 local function __ser(t, v, x)
   local parts = {t}
   if t == 's' then
@@ -101,8 +150,9 @@ local __notInteger = 'ERR value is not an integer or out of range'
 
 local __E = {}
 local __declared = {}
+local __incompleteLoad = false
 for _, key in ipairs(KEYS) do __declared[key] = true end
-for _, pair in ipairs(__payload) do __E[pair[1]] = cjson.decode(pair[2]) end
+for _, pair in ipairs(__payload) do __E[pair[1]] = __decodeEntry(pair[2]) end
 
 local function __cmpDec(a, b)
   if #a ~= #b then return (#a < #b) and -1 or 1 end
@@ -169,7 +219,12 @@ local function __ent(key)
   if not __declared[key] then error({err = 'request overlay: key is not declared in KEYS: ' .. tostring(key)}) end
   local e = __E[key]
   if e == nil then
-    e = __loadLive(key)
+    local ok, loaded = pcall(__loadLive, key)
+    if not ok then
+      __incompleteLoad = true
+      error(loaded)
+    end
+    e = loaded
     e.new = true
     __E[key] = e
   end
@@ -577,12 +632,16 @@ LUA;
 
     private const OVERLAY_TAIL = <<<'LUA'
 if type(__ov_result) == 'table' and __ov_result.err then return __ov_result end
+if __ov_result == nil then __ov_result = false end
+if __incompleteLoad then
+  return {cjson.encode({incomplete = true}), __ov_result}
+end
 local __delta = {}
 for key, e in pairs(__E) do
   if e.new or e.mod then
     e.new = nil
     e.mod = nil
-    __delta[#__delta + 1] = {key, cjson.encode(e)}
+    __delta[#__delta + 1] = {key, __encodeEntry(e)}
   end
 end
 return {cjson.encode(__delta), __ov_result}
@@ -614,7 +673,7 @@ for _, key in ipairs(KEYS) do __declared[key] = true end
 local __entries = {}
 for _, pair in ipairs(__payload) do
   if not __declared[pair[1]] then return redis.error_reply('request commit: key is not declared in KEYS') end
-  __entries[#__entries + 1] = {pair[1], cjson.decode(pair[2])}
+  __entries[#__entries + 1] = {pair[1], __decodeEntry(pair[2])}
 end
 local __unreadable = {}
 for index, entry in ipairs(__entries) do

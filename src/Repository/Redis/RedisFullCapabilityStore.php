@@ -2988,7 +2988,7 @@ LUA;
             throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
         }
 
-        return $this->integerValue($this->eval(self::CIRCUIT_SAVE_IF_VERSION, [$this->key('circuit', $policyName)], [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR)]), 'circuit-breaker save') === 1;
+        return $this->binaryFlag($this->eval(self::CIRCUIT_SAVE_IF_VERSION, [$this->key('circuit', $policyName)], [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR)]), 'circuit-breaker save');
     }
 
     private function decodeCircuitState(string $raw): CircuitBreakerStateDTO
@@ -3055,7 +3055,7 @@ LUA;
         if (! is_int($result) && ! is_string($result)) {
             throw new RateLimiterException('Malformed probe lease response.');
         }
-        return $this->integerValue($result, 'probe lease response') === 1;
+        return $this->binaryFlag($result, 'probe lease response');
     }
 
     public function blockWithCycleTracking(string $currentKey, ?string $previousKey, int $level, int $durationSeconds, int $now, int $cycleWindowSeconds, int $cycleThreshold, int $pauseSeconds, int $pauseHistoryRetentionSeconds): HardBlockCycleResultDTO
@@ -3081,11 +3081,11 @@ LUA;
             $previousKey === null ? '' : $this->key('pause', $previousKey),
         ];
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, '', '', (string) PHP_INT_MAX]);
-        $tuple = $this->tuple($result, 4, 'hard-block cycle result');
+        $tuple = $this->exactTuple($result, 4, 'hard-block cycle result');
         return new HardBlockCycleResultDTO(
-            $this->integerValue($tuple[0], 'hard-block cycle flag') === 1,
+            $this->binaryFlag($tuple[0], 'hard-block cycle flag'),
             $this->integerValue($tuple[1], 'hard-block cycle count'),
-            $this->integerValue($tuple[2], 'hard-block pause flag') === 1,
+            $this->binaryFlag($tuple[2], 'hard-block pause flag'),
             $this->integerValue($tuple[3], 'hard-block pauseUntil'),
         );
     }
@@ -3148,9 +3148,15 @@ LUA;
         if ($result === []) {
             return null;
         }
-        $tuple = $this->tuple($result, 7, 'generation-bound snapshot');
-        $source = $this->integerValue($tuple[0], 'generation-bound source') === 1
-            ? GenerationBoundScoreStateDTO::SOURCE_CURRENT : GenerationBoundScoreStateDTO::SOURCE_PREVIOUS;
+        $tuple = $this->exactTuple($result, 7, 'generation-bound snapshot');
+        $sourceCode = $this->integerValue($tuple[0], 'generation-bound source');
+        if ($sourceCode === 1) {
+            $source = GenerationBoundScoreStateDTO::SOURCE_CURRENT;
+        } elseif ($sourceCode === 2) {
+            $source = GenerationBoundScoreStateDTO::SOURCE_PREVIOUS;
+        } else {
+            throw new RateLimiterException('Malformed generation-bound source.');
+        }
         $generation = $this->stringValue($tuple[4], 'generation-bound generation');
         $evidenceId = $this->stringValue($tuple[5], 'generation-bound evidence id');
         $evidenceUntil = $this->stringValue($tuple[6], 'generation-bound evidence expiry');
@@ -3218,9 +3224,15 @@ LUA;
             [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('reentry-claim', $currentKey)],
             [$expectedSource, $expectedState === null ? '' : $expectedState->value, $expectedState === null ? '' : $expectedState->updatedAt, $expectedState === null || $expectedState->generation === null ? '' : $expectedState->generation, $expectedState === null ? '' : $expectedState->expiresAt, $ttlSeconds, $newValue, (string) PHP_INT_MAX, $nowMilliseconds],
         );
-        $tuple = $this->tuple($result, 1, 'generation-bound mutation');
-        if ($this->integerValue($tuple[0], 'generation-bound mutation flag') === 0) {
+        if (! is_array($result) || ! array_is_list($result)) {
+            throw new RateLimiterException('Malformed generation-bound mutation response.');
+        }
+        if (count($result) === 1 && $this->integerValue($result[0], 'generation-bound mutation flag') === 0) {
             return new GenerationBoundScoreMutationDTO(false, null);
+        }
+        $tuple = $this->exactTuple($result, 5, 'generation-bound mutation');
+        if ($this->integerValue($tuple[0], 'generation-bound mutation flag') !== 1) {
+            throw new RateLimiterException('Malformed generation-bound mutation flag.');
         }
         return new GenerationBoundScoreMutationDTO(true, new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $this->integerValue($tuple[1], 'score value'), $this->integerValue($tuple[2], 'updatedAt'), $this->integerValue($tuple[3], 'expiresAt'), $this->integerValue($tuple[4], 'generation')));
     }
@@ -3289,14 +3301,20 @@ LUA;
             $this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey),
         ];
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, $expectedGeneration, $id, (string) PHP_INT_MAX]);
-        $tuple = $this->tuple($result, 1, 'punishment lifecycle transition');
-        if (count($tuple) < 9 || $this->integerValue($tuple[5], 'punishment lifecycle transition flag') !== 1) {
+        if (! is_array($result) || ! array_is_list($result)) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition response.');
+        }
+        if (count($result) === 1 && $this->integerValue($result[0], 'punishment lifecycle transition flag') === 0) {
             return new PunishmentLifecycleTransitionDTO(false, null, null, null);
         }
+        $tuple = $this->exactTuple($result, 9, 'punishment lifecycle transition');
+        if ($this->integerValue($tuple[5], 'punishment lifecycle transition flag') !== 1) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition flag.');
+        }
         $cycle = new HardBlockCycleResultDTO(
-            $this->integerValue($tuple[0], 'cycle flag') === 1,
+            $this->binaryFlag($tuple[0], 'cycle flag'),
             $this->integerValue($tuple[1], 'cycle count'),
-            $this->integerValue($tuple[2], 'pause flag') === 1,
+            $this->binaryFlag($tuple[2], 'pause flag'),
             $this->integerValue($tuple[3], 'pause expiry'),
         );
         $blockExpiry = $this->integerValue($tuple[4], 'block expiry');
@@ -3665,24 +3683,45 @@ LUA;
         );
         try {
             $reply = $this->command($command);
-            if (! is_array($reply) || ! array_is_list($reply) || $reply === [] || ! is_string($reply[0])) {
+            if (! is_array($reply) || ! array_is_list($reply) || count($reply) !== 2 || ! is_string($reply[0])) {
                 throw new RateLimiterException('Malformed request overlay response.');
             }
             $changes = json_decode($reply[0], true, 512, JSON_THROW_ON_ERROR);
             if (! is_array($changes)) {
                 throw new RateLimiterException('Malformed request overlay changes.');
             }
+            if ($changes === ['incomplete' => true]) {
+                $inner = $reply[1];
+                if (is_array($inner) && array_is_list($inner) && count($inner) === 2 && $inner[0] === 'error' && is_string($inner[1])) {
+                    throw new RateLimiterException($inner[1]);
+                }
+                throw new RateLimiterException('Incomplete request overlay read set.');
+            }
+            if ($changes !== [] && ! array_is_list($changes)) {
+                throw new RateLimiterException('Malformed request overlay changes.');
+            }
             // Publish only a completely validated delta. Its valid prefix is not a trusted read set on failure.
+            $allowedKeys = array_flip($keys);
+            $seenKeys = [];
             $next = $this->heldRequestState();
             foreach ($changes as $change) {
-                if (! is_array($change) || ! isset($change[0], $change[1]) || ! is_string($change[0]) || ! is_string($change[1])) {
+                if (
+                    ! is_array($change)
+                    || ! array_is_list($change)
+                    || count($change) !== 2
+                    || ! is_string($change[0])
+                    || ! is_string($change[1])
+                    || ! isset($allowedKeys[$change[0]])
+                    || isset($seenKeys[$change[0]])
+                ) {
                     throw new RateLimiterException('Malformed request overlay change.');
                 }
+                $seenKeys[$change[0]] = true;
                 $next[$change[0]] = $change[1];
             }
             $this->root()->requestState = $next;
 
-            return $reply[1] ?? null;
+            return $reply[1];
         } catch (BackendFailureException $exception) {
             $this->root()->requestBackendFailure ??= $exception;
 
@@ -3975,6 +4014,29 @@ LUA;
             return (string) $value;
         }
         throw new RateLimiterException('Malformed ' . $label . '.');
+    }
+
+    private function binaryFlag(mixed $value, string $label): bool
+    {
+        $flag = $this->integerValue($value, $label);
+        if ($flag === 1) {
+            return true;
+        }
+        if ($flag === 0) {
+            return false;
+        }
+
+        throw new RateLimiterException('Malformed ' . $label . '.');
+    }
+
+    /** @return list<int|string|float> */
+    private function exactTuple(mixed $value, int $length, string $label): array
+    {
+        if (! is_array($value) || ! array_is_list($value) || count($value) !== $length) {
+            throw new RateLimiterException('Malformed ' . $label . ' response.');
+        }
+
+        return $this->tuple($value, $length, $label);
     }
 
     /** @return list<int|string|float> */

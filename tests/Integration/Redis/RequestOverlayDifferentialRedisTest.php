@@ -225,6 +225,28 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
         }));
     }
 
+    /** D104: direct/held parity for arbitrary opaque byte members (non-UTF-8, NUL, valid UTF-8, ASCII). */
+    public function testRequestOverlayPreservesOpaqueByteMembersInDirectAndHeldParity(): void
+    {
+        $now = self::NOW;
+        $this->both('non-utf8 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
+        $this->both('non-utf8 0xc3 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3", 600, $now));
+        $this->both('duplicate 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
+        $this->both('nul byte member', fn($s) => $s->addDistinctAt('d104-distinct', "a\x00b", 600, $now));
+        $this->both('valid utf8 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3\xa9", 600, $now));
+        $this->both('ascii member', fn($s) => $s->addDistinctAt('d104-distinct', 'member', 600, $now));
+
+        $this->both('bounded snapshot 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+        $this->both('bounded snapshot 0xc3', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xc3", 600, 4, $now));
+        $this->both('bounded snapshot nul', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\x00", 600, 4, $now));
+        $this->both('bounded snapshot duplicate 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+
+        // Direct seed of non-UTF-8 bytes followed by held read/mutation.
+        $this->direct->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
+        $this->overlay->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
+        $this->both('held read/mutate over direct non-utf8 seed', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xc3\x28", 600, 3, $now));
+    }
+
     public function testHardBlocksLifecycleAndGenerationScoresBehaveAsTheScripts(): void
     {
         $now = self::NOW;
