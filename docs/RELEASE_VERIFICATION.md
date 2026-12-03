@@ -139,17 +139,17 @@ php scripts/release/verify-release-artifact.php --target=<target> --candidate-sh
 
 | Option | Required | Description |
 |---|---|---|
-| `--mode=<collect\|qualify>` | No | Execution mode (`qualify` default; `collect` retains `mechanical.json` + both archives without overwriting existing files and returns `INSPECTION_ONLY`). |
+| `--mode=<collect\|qualify>` | No | Execution mode (`qualify` default; `collect` retains `mechanical.json` + both archives without overwriting existing files and classifies the result as `INSPECTION_ONLY`, never `PASS`. Note that `INSPECTION_ONLY` is a non-qualifying classification, not a success verdict: exit code `0` requires all mandatory mechanical checks (excluding `semantic_review`) and artifact persistence to succeed; any mechanical or persistence failure exits non-zero, and `qualify` rejects any bundle whose mandatory mechanical checks did not pass). |
 | `--target=<version>` | **Yes** | Exact target SemVer. |
 | `--candidate-sha=<sha>` | **Yes** | 40-hex candidate commit SHA. |
 | `--semantic-review-file=<path>` | `qualify` | Canonical semantic review JSON (alias `--semantic-review-record`); binds `package_name`, `target`, `candidate_sha`, `candidate_tree_sha`, `work_record_ref`, `collection_sha256`, `reviewed_files`, and `reviewed_archives`; `reviewed_at` must not be later than the RAV start (§2.5). |
 | `--reviewed-archives-dir=<dir>` | `qualify` | Directory containing retained `mechanical.json`, `git-candidate.tar`, and `composer-candidate.tar` from `--mode=collect`. |
-| `--repo-path=<path>` | No | Repository root (default: this repository). |
+| `--repo-path=<path>` | No | Repository root (default: this repository, resolved relative to the script path). |
 | `--delivery-policy=<mode>` | No | `dist` (default) or `source-only`. |
 | `--source-only-decision-id=<id>` | source-only | Decision ID, e.g. `DEC-NNN`. |
 | `--source-only-decision-file=<path>` | source-only | Canonical `docs/decisions/DEC-NNN_*.md` path. |
 | `--source-only-commit=<sha>` | source-only | Immutable **40-hex commit** of the Decision (verified from Git objects). |
-| `--output-evidence=<evidence-path>` | **Yes** | Durable destination outside the repository (see §2.7). Omitting it is a usage failure (exit 2) and no verification runs. |
+| `--output-evidence=<evidence-path>` | **Yes** | Durable destination outside the repository (see §2.7). In `--mode=collect`, the filename MUST be `mechanical.json` (i.e. `<bundle-dir>/mechanical.json`). Omitting it is a usage failure (exit 2) and no verification runs. |
 | `--output-json=<report-path>` / `--format=<summary\|json>` | No | Optional report output (same destination rules as the evidence; must be distinct from `--output-evidence` and, in `collect` mode, from retained tarballs). |
 
 There is no option to choose the Composer channel for `dist`: the package-approved channel is fixed by the package (`https://repo.packagist.org`). For `source-only` the channel comes only from the Owner-approved Decision Record.
