@@ -30,8 +30,8 @@ Keys are **security primitives**, not implementation details.
 
 ## 2. Core Principles (Non-Negotiable)
 
-* No single-signal key may determine a final decision
-* IP-only keys are advisory, never final
+* Account-wide punishment is never determined by a single untrusted network signal
+* IP-only keys (K1) never impose account-wide K4 punishment and remain advisory-only for trusted-session authentication (source-scoped K1 enforcement applies to untrusted credential-spray `HARD_BLOCK` and API Heavy K1 L3 per `DECISION_MATRIX.md` §§5.4, 6.2, and §10.1; proven lane `P` under DEC-050 excludes collective K1/K2/K3 blocks)
   * Amendment under DEC-022 (2026-10-20), for a policy that opts into the admission reservation
     (DEC-024) only: the **source** (an IPv4 address or an IPv6 `/64`) may bound unproven traffic as a
     per-window **capacity** (the source capacity, the net failure cap and the cross-account
@@ -90,9 +90,10 @@ scopes do not participate. These activation thresholds do not use the general
 `N-1` WATCH rule: `1/2`, `3/4`, and `7/8` are not decisions or enforcement
 states.
 
-The only participants are eligible Login/OTP `checkOnly()` credential-spray
-observations and requests with a fingerprint entering the bounded churn or
-dilution path. IPv4 never creates this hierarchy state.
+The only participants are eligible `checkOnly()` credential-spray observations on policies
+declaring `PolicyCapabilityEnum::CREDENTIAL_SPRAY` (e.g. Login/OTP presets, when not on an
+admission lane `U`/`P`, which drops collective spray) and requests with a fingerprint entering
+the bounded churn or dilution path. IPv4 never creates this hierarchy state.
 
 `/48`, `/40`, and `/32` MUST NOT be represented as K1 enforcement keys. They
 have no score, block, level, retry-after, or `PenaltyLadder` state. Spray and
@@ -255,8 +256,8 @@ Normalization MUST be deterministic and versioned.
 
 ### 4.2 Hashing
 
-* Keys MUST be hashed using a keyed hash (HMAC)
-* Plain hashes are forbidden
+* Logical rate-limiter keys MUST be derived using a keyed hash (HMAC)
+* Unkeyed/plain hashes are forbidden for logical preimage derivation (physical adapter storage wrappers—such as `sha256` framing of already HMAC-derived logical keys/members in Redis—and explicitly accepted internal exceptions remain distinct from logical key derivation)
 * HMAC secrets MUST be server-side only
 * Key rotation MUST be supported
 * Hash output MUST NOT be reversible
@@ -482,14 +483,12 @@ interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
 }
 ```
 
-The base path, when `previousKeySecret` is absent, uses only the existing
-`CorrelationStoreInterface` methods. Their concrete implementation owns atomic
-initialization and fixed TTL behavior; later mutations must not refresh a window.
-
-When `previousKeySecret` is configured for a Login or OTP pre-check, the store
-MUST implement `CorrelationRotationStoreInterface`. A missing capability is an
-explicit failure through the normal engine failure semantics; current-only fallback
-and silent reset are forbidden.
+The non-rotation bounded spray path requires `BoundedCorrelationStoreInterface` (for exact
+bounded distinct-subject membership and fixed-TTL capacity checks); when `previousKeySecret`
+is configured for an eligible credential-spray policy pre-check, the store MUST also implement
+`BoundedCorrelationRotationStoreInterface` (which extends `BoundedCorrelationStoreInterface`
+and `CorrelationRotationStoreInterface`). A missing capability is an explicit failure through
+the normal engine failure semantics; current-only fallback and silent reset are forbidden.
 
 The rotation operation writes only the current generation. It reads the previous
 set or WATCH state without changing its members or TTL. For distinct spray state,
@@ -580,9 +579,11 @@ deleted.
 
 #### 4.3.6 Distributed Account Attack Snapshots
 
-Login and OTP `checkOnly()` requests with an account, a device fingerprint, and real K4/K5
-keys observe a separate distributed-device window. The window is 600 seconds and admits at
-most four logical K5 members. The additive snapshot capabilities are:
+Any policy declaring `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as Login and OTP
+presets) observes a separate distributed-device window on `checkOnly()` requests with an
+account, a device fingerprint, and real K4/K5 keys (retained on unproven lane `U`; excluded
+on proven lane `P`). The window is 600 seconds and admits at most four logical K5 members.
+The additive snapshot capabilities are:
 
 ```php
 interface BoundedCorrelationSnapshotStoreInterface extends BoundedCorrelationStoreInterface
@@ -610,12 +611,16 @@ fail-closed for malformed counts, duplicate or unknown members, inconsistent fla
 invalid expiry. Snapshot members are the canonical opaque K5 enforcement keys, so no extra
 HMAC layer or raw account, fingerprint, or IP value crosses the store boundary.
 
-Three members create a 30-minute distributed WATCH marker; the second qualifying three-
-member observation or the fourth member produces HARD_BLOCK L2 for every K5 in the complete
-snapshot. K4 is not blocked by the first occurrence. A qualifying snapshot creates one
-account-only occurrence member derived from the fixed device-window expiry in an 86400-second
-window capped at three occurrences. The exact third occurrence produces HARD_BLOCK L4 on K4
-for 1800 seconds; the first two occurrences do not.
+Three members create a 30-minute distributed WATCH marker; on the first qualifying
+observation (`occurrenceSnapshot.added = true`), every K5 in the complete bounded snapshot
+receives `HARD_BLOCK` L2, whereas later same-window qualifications (`occurrenceSnapshot.added = false`)
+persist only the current non-ephemeral K5 without refreshing historical K5 TTLs. K4 is not
+blocked by the first or second occurrence. A qualifying snapshot creates one account-only
+occurrence member derived from the fixed device-window expiry in an 86400-second window capped
+at three occurrences. When the retained occurrence count reaches `>= 3`, `HARD_BLOCK` L4 on K4
+(1800 seconds) is produced (there is no K4 escalation at occurrence 1 or 2; a later qualified
+observation after an earlier 1800-second K4 block expires can still produce L4 while the
+86400-second occurrence window retains count 3).
 
 Rotation reads one previous generation without changing its members or TTL. The current
 generation owns new logical members through a current-secret bridge whose TTL cannot exceed
@@ -690,14 +695,17 @@ is always strictly greater than the `$now` it was activated relative to.
 
 ### 4.4 Namespacing & Scoping
 
-All keys MUST include:
+Score, correlation, and simple-throttling keys MUST include:
 
 * Action / policy identifier
 * Algorithm & version
 * Environment scope
 * Module scope (`rate_limiter`)
 
-This prevents cross-action and cross-module leakage.
+This prevents cross-action and cross-module leakage. (Admission durable control keys are scoped
+by their own DEC-048/DEC-049 authority—budget group + trust domain/environment for `cfg`/`fence`,
+and account-wide across budget groups for `epoch`—and process-local `LocalFallbackLimiter`
+counters are namespaced by policy identity per `FAILURE_SEMANTICS.md` §1.4.)
 
 The removed colon-joined account and non-account derivations joined these fields with `:`. Under sole-E1 (`DEC-046`) and canonical non-account `f1` (`DEC-047`), each field is length-prefixed with checked `u32be` bounds (`0..4294967295`), so a field boundary can never move; policy names, environment scopes, and semantic inputs are opaque byte strings. The physical key of an E1 account-bearing key is `maatify:rate-limiter:e1:{sha256(namespace)}:{family}:{sha256(E1 key)}`; non-account `f1` and simple fixed-window keys keep `maatify:rate-limiter:v1:…`. The layout is carried by the typed view `E1KeyspaceStoreInterface::e1Keyspace()` of the same store, never inferred from the shape of a string. Neither E1 nor `f1` reads legacy colon-joined state. Existing-traffic transfer, mixed workers and live rollback are unsupported; no active-block preservation is claimed for that transfer.
 
@@ -964,7 +972,7 @@ set) and `b` (bucket); one logical key never changes family. All 12 logical scop
 | `d` device members | sorted set | member scored by its expiry (caller time + member lifetime); a member is live when its score is above the caller's `now`; the key is pruned only by an admitted write to the current set, and `EXPIRE` is refreshed only by that write |
 | `s` set | sorted set | accounts of the net-failure set (U, `ufail`) or the cross-account proven failure set (P, `pfail`, DEC-033), member = opaque keyed failing-subject member scored by expiry (`now + W`, where W = 600 s); active count is `ZCOUNT (now +inf)`; a refusal writes nothing and never prunes; a failure outcome prunes expired entries, adds the member with score `now + W`, and refreshes `EXPIRE` to `W`; on success the member is removed (`ZREM`). Enforces a continuous sliding window with no window tag (`:w`). |
 | `b` bucket | hash `credit`, `last` | credit-seconds, refilled 1 per second of caller time up to `C x T`; absent means full; `EXPIRE` is the time to full, so an expired bucket and an absent bucket are the same state. |
-| `p` pending (5-b2.1; **written only when a scope settles on expiry, 5-b2.2; the admission runtime builds no settling scope, so nothing writes or reads it**) | sorted set | pending members of the failure set with the same logical key: member scored by its permit `deadline` (an earlier deadline wins on a second reservation). A member counts toward the set only when its score is `<= now` and it is not already in the set; a success removes a pending member only while its score is `> now`. `EXPIRE` equals the scope `ttlSeconds`, set when the key is created and never renewed; a reservation without a permit never writes it; a refusal never writes it |
+| `p` pending (5-b2.1; **explicit low-level `SET_SIZE` opt-in written only when a scope sets `settlesOnExpiry = true`; the default admission runtime builds no settling scope, and this family is distinct from DEC-049 `ppend` counters**) | sorted set | pending members of the failure set with the same logical key: member scored by its permit `deadline` (`ZADD LT` keeps the earliest deadline on a second reservation). On read/count, a due pending member counts toward the set only inside the sliding window `(now - W, now]` (i.e. `deadline <= now` and `deadline > now - ttlSeconds`) and is deduplicated against active members already in the failure set (`s`). On outcome, a success removes a pending member only while `deadline > now` (unless `successKeepsSettled` applies to an already-due member). Expired pending entries (`<= now - ttlSeconds`) are pruned on admitted write; key expiry is set to `max(1, deadline - now + ttlSeconds)` when no sufficient surviving TTL exists; a reservation without a permit or a refusal never writes it |
 | permit | hash `state`, `lane`, `subject`, `operation`, `deadline`, `grace`, `outcome` | created by the admitting reservation in the same script under `:adm:a1:permit:{sha256(permitRecordId)}`, lifetime `deadline + grace - now`; `subject` stores the 64-hex keyed `permitContextCommitment` (`ctx`, `DEC-048` D6 — never raw account/subject/IP/credential); `ISSUED` then `CLAIMED`; the runtime verifies the v2 permit and `ctx` before claiming and applying the admission outcome atomically |
 | cfg (`DEC-049`, superseding `DEC-038`) | string | the registered effective pending-permit limit of a budget group (`off` or a positive integer), keyed solely by `admissionStateSecret` under one durable key with **no `previousKey`** and **no TTL**, written by the first accepted reservation and by explicit `rebindAdmissionSharedConfig()`; survives arbitrary outer key-secret rotations without intermediate reservations; every reservation compares its worker's value with it before any gate or write |
 | fence (`DEC-048` D3–D4) | string | canonical non-negative integer **with no TTL** under `:adm:a1:fence:{sha256(key)}` (outer-keyed, current else previous; overflow checked before write) |
@@ -972,8 +980,12 @@ set) and `b` (bucket); one logical key never changes family. All 12 logical scop
 
 Rotation. A counter or a device-member scope may name one previous-generation key. Counters sum the
 current and previous values; the device-member gate counts the live members of both sets and treats a
-member of either as existing; **a previous-generation key is never written** (not on admit, not on
-refuse, not pruned, not refreshed). A set-size or bucket scope has no previous generation in this
+member of either as existing; **a `previousKey` passed for read-only rotation fallback during reservation is never written**
+(not on admit, not on refuse, not pruned, not refreshed). As a narrow, explicit outcome-settlement
+exception under DEC-049 §4, when a proven-lane permit was reserved under a previous outer key secret,
+`AdmissionRuntime` emits a separate release scope for the distinct previous-derived pending-permit
+(`ppend`) key so settlement removes the permit member from that key as well (proof counters are never
+written on `previousKey`). A set-size or bucket scope has no previous generation in this
 contract (the store rejects one): a key-secret rotation restarts them, which is the capacity
 re-issue the rotation interval rule (at least the window) already prices. Measured on the admission
 runtime (stage 5-c, LT-27): one rotation keeps the spent source capacity (0 further admissions from an
@@ -1080,24 +1092,18 @@ Correlation relies on **relationships between keys**, not single counters.
 * Rapid churn of K3 under one K2 → device evasion
 * Same DeviceFP across many K1 prefixes → fingerprint dilution
 
-Credential spray uses as `correlationSubject` the `correlationId` when present, else the `accountId` when present, else `null`, where an identity string is present when it is `!== null && !== ''` (`"0"` is present, `""` is absence; #185, F-185-04); it uses a fixed 600-second K1 window and is observed during authentication `checkOnly()` only. With no subject (each value `null` or `""`) there is no observation. The threshold is five distinct subjects; at four subjects the same K1 scope uses the mandatory 1800-second WATCH flag, and a second qualifying observation escalates as if the threshold were met. Distinct state is capped at five and rejected new subjects do not grow the set. During outer-secret rotation, the additive bounded rotation capability preserves the previous spray window through current-only bridge members without merging differently-keyed HMAC members directly.
+Credential spray uses as `correlationSubject` the `correlationId` when present, else the `accountId` when present, else `null`, where an identity string is present when it is `!== null && !== ''` (`"0"` is present, `""` is absence; #185, F-185-04); it uses a fixed 600-second K1 window and is observed during `checkOnly()` on policies declaring `PolicyCapabilityEnum::CREDENTIAL_SPRAY` (e.g. Login/OTP presets, when not on an admission lane `U`/`P`, which drops collective spray). With no subject (each value `null` or `""`) there is no observation. The threshold is five distinct subjects; at four subjects the same K1 scope uses the mandatory 1800-second WATCH flag, and a second qualifying observation escalates as if the threshold were met. Distinct state is capped at five and rejected new subjects do not grow the set. During outer-secret rotation, the additive bounded rotation capability preserves the previous spray window through current-only bridge members without merging differently-keyed HMAC members directly.
 
 ---
 
 ### 6.2 Queryability Requirement
 
-Correlation storage MUST support one of:
-
-* Atomic counters with TTL, OR
-* Bounded exact sets, OR
-* Approximate distinct counting only if:
-
-  * error ≤ 2%
-  * safety margin applied
-  * near-threshold detections set WATCH flags (see `DECISION_MATRIX.md` 5.0)
-  * confirmation window required for high-impact decisions
-
-If guarantees cannot be met, exact bounded sets are mandatory.
+Current bounded correlation contracts (`BoundedCorrelationStoreInterface`,
+`BoundedCorrelationRotationStoreInterface`, and `BoundedCorrelationSnapshotStoreInterface`)
+require **exact bounded sets** with atomic membership, exact cardinality, fixed-TTL windowing,
+duplicate/full distinction, and (for distributed-account observations) complete retained-member
+snapshots validated by `BoundedCorrelationResultValidator`. Approximate-only or counter-only
+backends cannot satisfy these exact membership/snapshot contracts.
 
 ---
 
@@ -1134,11 +1140,11 @@ This prevents storage exhaustion without providing block evasion.
 
 ## 8. Anti-Patterns (Forbidden)
 
-* IP-only blocking for authentication
-* Raw email/username in keys
+* Account-wide punishment from IP-only signals (source-scoped K1 enforcement for untrusted spray and API Heavy K1 L3 remains bounded to K1 per `DECISION_MATRIX.md` §§5.4, 6.2)
+* Raw email/username in distributed store keys or correlation members
 * Unbounded custom keys
-* Per-request random keys
-* Cross-policy shared counters
+* Unbounded per-request random score keys (bounded per-permit admission records with `deadline + grace` TTL under DEC-048 are a distinct, bounded mechanism)
+* Unauthorized cross-policy shared score counters (admission budget-group shared control keys `cfg`/`fence` and account-wide `epoch` under DEC-048/DEC-049, and policy-named process-local fallback counters, follow their own explicit contracts)
 * Cross-module key reuse
 
 Violations invalidate the security model.
@@ -1147,11 +1153,11 @@ Violations invalidate the security model.
 
 ## 9. Privacy Guarantees
 
-The key strategy ensures:
+The distributed key strategy ensures:
 
-* No raw identifiers are stored
+* No raw identifiers are persisted in distributed store keys or correlation members (process-local `LocalFallbackLimiter` memory indexes in-process subjects to hash counter keys and never persists them to Redis or logs)
 * No cross-context tracking
-* Keys expire naturally via TTL and decay
+* Score, block, budget, correlation, simple-throttle, and permit keys expire naturally via TTL and decay; durable admission control keys (`cfg`, `fence`, `epoch`) intentionally carry no TTL so revocation and shared configuration survive indefinitely (DEC-048/DEC-049)
 * Fingerprints are **risk signals, not identities**
 
 Rules:

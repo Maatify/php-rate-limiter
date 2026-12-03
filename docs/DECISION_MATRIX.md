@@ -136,7 +136,7 @@ short-circuit stages 4–6. Normative budget behavior is defined in §2.4, §2.5
 | Active block on device         | K3  | HARD_BLOCK |
 | Active block on IP / IP prefix | K1  | HARD_BLOCK |
 
-**Invariant:** Safety-valves (ephemeral routing, degraded mode, etc.) MUST NOT bypass this step.
+**Invariant:** During normal healthy pipeline evaluation (including ephemeral routing), applicable active blocks MUST NOT be bypassed (excluding collective K1/K2/K3 blocks on proven lane `P` and advisory-only K1 for trusted-session authentication). When the backend is unavailable or an active fail-closed guard is in effect, degraded/guard paths short-circuit before shared-store reads (`FAILURE_SEMANTICS.md`).
 
 ---
 
@@ -680,10 +680,17 @@ Operational contract:
 * A qualifying device snapshot contributes exactly one account-only occurrence member derived
   from that snapshot's fixed expiry. The occurrence window is 86400 seconds and is capped at
   three members; rejected overflow does not create a fourth member.
-* Exactly the third occurrence adds HARD_BLOCK K4 at L4 for 1800 seconds. There is no K4
-  escalation at occurrence N-1.
-* Login and OTP `checkOnly()` are the only observation path. API Heavy, missing account or
-  fingerprint, and missing real K4/K5 do not observe this rule or require its capability.
+* Reaching the retained occurrence count threshold (`count >= 3`) adds `HARD_BLOCK` K4 at L4
+  for 1800 seconds. There is no K4 escalation at occurrence N-1 (count 1 or 2). Because escalation
+  checks the retained occurrence count (`>= 3`) rather than only whether a third member was newly
+  added on that call, a subsequent qualified observation after an earlier 1800-second K4 block
+  expires can still produce L4 while the 86400-second occurrence window retains count 3 (no
+  timer-issued blocks; ordinary active-block fail-fast applies while K4 is active).
+* Any policy declaring `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as Login and OTP
+  presets) observes this rule on `checkOnly()` when account, fingerprint, and real K4/K5 are
+  present (retained on unproven lane `U`; excluded on proven lane `P`). Policies without
+  `DISTRIBUTED_ACCOUNT` (such as API Heavy), or calls missing account/fingerprint/real K4/K5,
+  do not observe this rule or require its capability.
 * During rotation, the previous device set is read-only, new logical members belong to the
   current generation and bridge, and the bridge expiry is bounded by the previous expiry.
   Outer-only, fingerprint-only, and both-rotated inputs use one coordinated pair; no
@@ -873,7 +880,14 @@ If multiple blocks apply:
   `retryAfter` applicable to that class.
 
 Therefore, a budget `SOFT_BLOCK` can never upgrade a `HARD_BLOCK` level or duration,
-and a lower-ranked `SOFT_BLOCK` cannot affect a winning `HARD_BLOCK`'s persistence.
+and is never persisted as a block. Normal persistence writes only winning-class candidates,
+with two deliberate exceptions that remain separate from decision-class aggregation:
+
+* `API_OVERUSE` policies (`ApiHeavyProtectionPolicy`) persist all scope-specific candidates
+  (K1/K2/K3) independently of which single scope won the returned decision.
+* Trusted-authentication advisory K1 blocks are persisted independently (even when the final
+  decision for the trusted session is `ALLOW`) so untrusted traffic behind the same IP prefix
+  remains protected.
 
 Account safety always overrides IP convenience.
 
@@ -988,7 +1002,11 @@ No new Anti-Equilibrium soft event recorded
 
 ## 10. Guarantees
 
-* No decision is based on a single signal
+* Account-wide punishment is never based on a single untrusted network signal (source-scoped
+  K1 enforcement applies to API Heavy K1 L3 and untrusted credential-spray K1 HARD_BLOCK;
+  trusted-session authentication treats K1 spray as advisory-only while retaining K1 state for
+  untrusted traffic, and opted-in admission policies isolate proven lane `P` from collective
+  K1/K2/K3 blocks per DEC-050)
 * Remote permanent account lockout via budget-only rules is impossible
 * Budget epochs cannot be extended (“no renewable 24h prisons”)
 * An active budget never hides a stronger score/correlation `HARD_BLOCK`
@@ -998,9 +1016,10 @@ No new Anti-Equilibrium soft event recorded
 * Device rotation does not reset account memory
 * K4 budget / K5 micro-cap counters are never merged with `max(v1.count, v2.count)` across
   key rotation (`KEY_STRATEGY.md` §4.3.1)
-* IP-only blocking is never final (a source capacity refusal of a policy that opts into the
-  admission reservation is a non-persisted capacity bound, not a block: §12, `KEY_STRATEGY.md` §2,
-  DEC-022)
+* IP-only blocking never imposes account-wide K4 punishment (source-scoped K1 enforcement
+  remains bounded to K1 per §§5.4/6.2 and §10.1; a source capacity refusal of a policy that
+  opts into admission reservation is a non-persisted capacity bound, not a block: §12,
+  `KEY_STRATEGY.md` §2, DEC-022, DEC-050)
 * Device awareness is mandatory
 * Progressive escalation with persistence
 * Deterministic and atomic behavior
