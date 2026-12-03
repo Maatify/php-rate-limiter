@@ -528,14 +528,67 @@ SH;
             }
             self::assertTrue($threwWrite, 'exportTree must fail closed when file_put_contents fails.');
 
-            // Abnormal batch completion / invalid revision must throw RuntimeException
-            $threwBatch = false;
+            // Invalid revision fails at listTreeBlobs
+            $threwInvalid = false;
             try {
                 $git->exportTree(str_repeat('f', 40), $exportOk);
-            } catch (\RuntimeException) {
-                $threwBatch = true;
+            } catch (\RuntimeException $e) {
+                $threwInvalid = str_contains($e->getMessage(), 'Unable to list tree for');
             }
-            self::assertTrue($threwBatch, 'exportTree must fail closed on abnormal git ls-tree/cat-file completion.');
+            self::assertTrue($threwInvalid, 'exportTree must fail closed on invalid revision.');
+
+            // Actual git cat-file --batch abnormal exit (exit 7 after streaming all bytes) with valid SHA
+            $realGit = trim((string) shell_exec('command -v git'));
+            self::assertNotSame('', $realGit);
+            mkdir($dir . '/bin', 0700, true);
+            $flagFile = $dir . '/force-batch-exit7';
+            $gitWrapper = $dir . '/bin/git';
+            $wrapperScript = <<<SH
+#!/usr/bin/env sh
+"$realGit" "\$@"
+rc=\$?
+case " \$* " in
+  *" cat-file --batch "*)
+    if [ -f "$flagFile" ]; then
+      exit 7
+    fi
+    ;;
+esac
+exit \$rc
+SH;
+            file_put_contents($gitWrapper, $wrapperScript);
+            chmod($gitWrapper, 0755);
+
+            $origPath = getenv('PATH');
+            $exportBatchOk = $dir . '/export-batch-ok';
+            $exportBatchFail = $dir . '/export-batch-fail';
+            mkdir($exportBatchOk, 0700, true);
+            mkdir($exportBatchFail, 0700, true);
+
+            try {
+                putenv('PATH=' . $dir . '/bin:' . (is_string($origPath) ? $origPath : '/usr/bin:/bin'));
+
+                // Positive control (exit 0)
+                $batchOk = $git->exportTree($sha, $exportBatchOk);
+                self::assertSame(['src/Sub/Nested.php'], $batchOk['files']);
+                self::assertSame("<?php\n// nested\n", file_get_contents($exportBatchOk . '/src/Sub/Nested.php'));
+
+                // Abnormal completion (exit 7 after streaming all blob bytes)
+                file_put_contents($flagFile, '1');
+                $threwBatch = false;
+                try {
+                    $git->exportTree($sha, $exportBatchFail);
+                } catch (\RuntimeException $e) {
+                    $threwBatch = $e->getMessage() === 'git cat-file exited with status 7';
+                }
+                self::assertTrue($threwBatch, 'exportTree must throw exact git cat-file exit status failure even after all bytes stream.');
+            } finally {
+                if ($origPath === false) {
+                    putenv('PATH');
+                } else {
+                    putenv('PATH=' . $origPath);
+                }
+            }
         } finally {
             ReleaseContract::removeTree($dir);
         }
@@ -755,8 +808,32 @@ MD;
                 $dirBacked = $verifier->evaluateDistributionSafety($dir);
                 self::assertSame($expectedStatus, $dirBacked['status'], $label . ' (dir-backed)');
             }
+
+            // Raw immutable blob witness: working-tree-encoding=UTF-16LE must NOT re-encode committed UTF-8 .gitattributes
+            file_put_contents(
+                $dir . '/.gitattributes',
+                "docs/guides/.gitattributes working-tree-encoding=UTF-16LE\n*.md export-ignore\nREADME.md -export-ignore\nCHANGELOG.md -export-ignore\nSECURITY.md -export-ignore\nRATE_LIMITER_PACKAGE_REFERENCE.md -export-ignore\n",
+            );
+            $utf16Attr = iconv('UTF-8', 'UTF-16LE', "USAGE_GUIDE.md -export-ignore\n");
+            self::assertIsString($utf16Attr);
+            file_put_contents($dir . '/docs/guides/.gitattributes', $utf16Attr);
+            $git->run(['add', '.gitattributes', 'docs/guides/.gitattributes']);
+            $git->run(['commit', '-q', '-m', 'working-tree-encoding witness']);
+            $shaEnc = $git->resolve('HEAD');
+            self::assertNotNull($shaEnc);
+
+            $snapshotDir = $dir . '-snapshot';
+            mkdir($snapshotDir, 0700, true);
+            $git->exportTree($shaEnc, $snapshotDir);
+
+            $encGitBacked = $verifier->evaluateDistributionSafety($dir, $git, $shaEnc);
+            self::assertSame('PASS', $encGitBacked['status'], 'working-tree-encoding witness (git-backed)');
+
+            $encSnapshotBacked = $verifier->evaluateDistributionSafety($snapshotDir);
+            self::assertSame('PASS', $encSnapshotBacked['status'], 'working-tree-encoding witness (raw-blob snapshot)');
         } finally {
             ReleaseContract::removeTree($dir);
+            ReleaseContract::removeTree($dir . '-snapshot');
         }
     }
 

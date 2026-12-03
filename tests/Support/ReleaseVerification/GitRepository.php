@@ -254,44 +254,27 @@ final class GitRepository
             return self::parseCheckAttrExportIgnored($res['output']);
         }
 
-        // Fallback for older Git (< 2.40) without `--source`: materialize only `.gitattributes` into a temp repo.
-        $tmpDir = sys_get_temp_dir() . '/maatify-gitattr-' . bin2hex(random_bytes(6));
-        if (! @mkdir($tmpDir, 0700, true) && ! is_dir($tmpDir)) {
-            throw new RuntimeException('Unable to create temporary gitattributes directory ' . $tmpDir);
-        }
-
-        try {
-            $attrFiles = [];
-            foreach ($this->listFiles($rev) as $tracked) {
-                if (basename($tracked) === '.gitattributes') {
-                    $attrFiles[] = $tracked;
-                }
-            }
-            if ($attrFiles === []) {
-                return [];
-            }
-            foreach ($attrFiles as $attrFile) {
-                $show = $this->run(['show', $rev . ':' . $attrFile]);
+        // Fallback for older Git (< 2.40) without `--source`: index exact raw `.gitattributes` blobs without clean filters.
+        $attrBlobs = [];
+        foreach ($this->listFiles($rev) as $tracked) {
+            if (basename($tracked) === '.gitattributes') {
+                $show = $this->run(['show', $rev . ':' . $tracked]);
                 if ($show['code'] !== 0) {
-                    continue;
+                    throw new RuntimeException('Unable to read ' . $tracked . ' at ' . $rev . ': ' . $show['output']);
                 }
-                $content = $show['output'];
-                $target = $tmpDir . '/' . $attrFile;
-                $targetDir = dirname($target);
-                if (! is_dir($targetDir) && ! @mkdir($targetDir, 0700, true) && ! is_dir($targetDir)) {
-                    throw new RuntimeException('Unable to create ' . $targetDir);
-                }
-                file_put_contents($target, $content);
+                $attrBlobs[$tracked] = $show['output'];
             }
-
-            return self::checkAttrInTempGit($tmpDir, $attrFiles, $paths);
-        } finally {
-            ReleaseContract::removeTree($tmpDir);
         }
+        if ($attrBlobs === []) {
+            return [];
+        }
+
+        return self::checkAttrViaRawBlobs($attrBlobs, $paths);
     }
 
     /**
-     * Evaluates Git `export-ignore` attributes for $paths against `.gitattributes` files in $dir.
+     * Evaluates Git `export-ignore` attributes for $paths against `.gitattributes` files in $dir
+     * using raw immutable blobs without Git clean/working-tree-encoding conversions.
      *
      * @param list<string> $paths
      * @return list<string>
@@ -302,60 +285,69 @@ final class GitRepository
             return [];
         }
 
-        $attrFiles = [];
+        $attrBlobs = [];
         foreach (ReleaseContract::listFiles($dir) as $file) {
             if (basename($file) === '.gitattributes') {
-                $attrFiles[] = $file;
+                $raw = @file_get_contents($dir . '/' . $file);
+                if (! is_string($raw)) {
+                    throw new RuntimeException('Unable to read ' . $file . ' in ' . $dir);
+                }
+                $attrBlobs[$file] = $raw;
             }
         }
-        if ($attrFiles === []) {
+        if ($attrBlobs === []) {
             return [];
         }
 
+        return self::checkAttrViaRawBlobs($attrBlobs, $paths);
+    }
+
+    /**
+     * @param non-empty-array<string, string> $attrBlobs Relative `.gitattributes` path => raw bytes
+     * @param list<string> $paths
+     * @return list<string>
+     */
+    private static function checkAttrViaRawBlobs(array $attrBlobs, array $paths): array
+    {
         $tmpDir = sys_get_temp_dir() . '/maatify-gitattr-' . bin2hex(random_bytes(6));
         if (! @mkdir($tmpDir, 0700, true) && ! is_dir($tmpDir)) {
             throw new RuntimeException('Unable to create temporary gitattributes directory ' . $tmpDir);
         }
 
         try {
-            foreach ($attrFiles as $attrFile) {
-                $src = $dir . '/' . $attrFile;
-                $dst = $tmpDir . '/' . $attrFile;
-                $dstDir = dirname($dst);
-                if (! is_dir($dstDir) && ! @mkdir($dstDir, 0700, true) && ! is_dir($dstDir)) {
-                    throw new RuntimeException('Unable to create ' . $dstDir);
-                }
-                copy($src, $dst);
+            $git = new self($tmpDir);
+            $init = $git->run(['init', '-q']);
+            if ($init['code'] !== 0) {
+                throw new RuntimeException('Unable to initialize temporary gitattributes repo: ' . $init['output']);
             }
 
-            return self::checkAttrInTempGit($tmpDir, $attrFiles, $paths);
+            $idx = 0;
+            foreach ($attrBlobs as $attrPath => $rawBytes) {
+                $rawFile = $tmpDir . '/.raw-attr-' . $idx++;
+                $written = @file_put_contents($rawFile, $rawBytes);
+                if ($written === false || $written !== strlen($rawBytes)) {
+                    throw new RuntimeException('Unable to materialize raw attribute bytes for ' . $attrPath);
+                }
+                $hash = $git->run(['hash-object', '-w', '--no-filters', '--', $rawFile]);
+                $oid = trim($hash['output']);
+                if ($hash['code'] !== 0 || preg_match('/^[0-9a-f]{40,64}$/', $oid) !== 1) {
+                    throw new RuntimeException('Unable to hash raw .gitattributes blob for ' . $attrPath . ': ' . $hash['output']);
+                }
+                $update = $git->run(['update-index', '--add', '--cacheinfo', '100644,' . $oid . ',' . $attrPath]);
+                if ($update['code'] !== 0) {
+                    throw new RuntimeException('Unable to index raw .gitattributes blob for ' . $attrPath . ': ' . $update['output']);
+                }
+            }
+
+            $check = $git->run(array_merge(['check-attr', '--cached', 'export-ignore', '-z', '--'], $paths));
+            if ($check['code'] !== 0) {
+                throw new RuntimeException('git check-attr failed: ' . $check['output']);
+            }
+
+            return self::parseCheckAttrExportIgnored($check['output']);
         } finally {
             ReleaseContract::removeTree($tmpDir);
         }
-    }
-
-    /**
-     * @param list<string> $attrFiles
-     * @param list<string> $paths
-     * @return list<string>
-     */
-    private static function checkAttrInTempGit(string $tmpDir, array $attrFiles, array $paths): array
-    {
-        $git = new self($tmpDir);
-        $init = $git->run(['init', '-q']);
-        if ($init['code'] !== 0) {
-            throw new RuntimeException('Unable to initialize temporary gitattributes repo: ' . $init['output']);
-        }
-        $add = $git->run(array_merge(['add', '-f', '--'], $attrFiles));
-        if ($add['code'] !== 0) {
-            throw new RuntimeException('Unable to stage .gitattributes: ' . $add['output']);
-        }
-        $check = $git->run(array_merge(['check-attr', '--cached', 'export-ignore', '-z', '--'], $paths));
-        if ($check['code'] !== 0) {
-            throw new RuntimeException('git check-attr failed: ' . $check['output']);
-        }
-
-        return self::parseCheckAttrExportIgnored($check['output']);
     }
 
     /**
