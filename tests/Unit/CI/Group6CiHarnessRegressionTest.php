@@ -899,13 +899,13 @@ SH,
             self::assertStringContainsString('composer dump-autoload --optimize --strict-psr', $positiveLog);
             self::assertStringContainsString('composer check-platform-reqs', $positiveLog);
             self::assertStringContainsString('composer show --no-ansi', $positiveLog);
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
 
             @unlink($harness['log']);
             $updateFailure = $this->runComposerUpdateScript($harness, ['FAKE_UPDATE_MUTATE' => '1', 'FAKE_UPDATE_STATUS' => '7']);
             self::assertSame(7, $updateFailure['code']);
             self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
 
             @unlink($harness['log']);
             $restoreFailurePreservesFirstFailure = $this->runComposerUpdateScript(
@@ -915,7 +915,7 @@ SH,
             self::assertSame(7, $restoreFailurePreservesFirstFailure['code']);
             self::assertStringContainsString('retained', $restoreFailurePreservesFirstFailure['stderr']);
             self::assertNotSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertNotSame([], $this->retainedBackups($harness));
+            self::assertGreaterThan(0, count($this->retainedBackups($harness)));
             foreach ($this->retainedBackups($harness) as $backup) {
                 @unlink($backup);
             }
@@ -940,7 +940,7 @@ SH,
             self::assertSame(1, $mismatch['code']);
             self::assertStringContainsString('mismatch', $mismatch['stderr']);
             self::assertSame("corrupted-by-stub\n", (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertNotSame([], $this->retainedBackups($harness));
+            self::assertGreaterThan(0, count($this->retainedBackups($harness)));
             foreach ($this->retainedBackups($harness) as $backup) {
                 @unlink($backup);
             }
@@ -953,7 +953,7 @@ SH,
             );
             self::assertSame(1, $missingBackup['code']);
             self::assertStringContainsString('missing', $missingBackup['stderr']);
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
             self::assertNotFalse(file_put_contents($harness['work'] . '/composer.json', $harness['json']));
 
             @unlink($harness['log']);
@@ -961,7 +961,7 @@ SH,
             self::assertSame(1, $backupFailure['code']);
             self::assertStringContainsString('Unable to create the composer.json backup', $backupFailure['stderr']);
             self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
 
             @unlink($harness['log']);
             $lockHashFailure = $this->runComposerUpdateScript($harness, ['FAKE_HASH_FAIL_FOR' => 'composer.lock']);
@@ -969,7 +969,7 @@ SH,
             self::assertStringContainsString("Unable to compute SHA-256 digest for 'composer.lock'", $lockHashFailure['stderr']);
             self::assertStringNotContainsString('composer.lock sha256:', $lockHashFailure['stdout']);
             self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
 
             @unlink($harness['log']);
             $malformedHash = $this->runComposerUpdateScript($harness, ['FAKE_HASH_MALFORMED_FOR' => 'composer.lock']);
@@ -977,7 +977,7 @@ SH,
             self::assertStringContainsString('malformed digest', $malformedHash['stderr']);
             self::assertStringNotContainsString('composer.lock sha256:', $malformedHash['stdout']);
             self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
-            self::assertSame([], $this->retainedBackups($harness));
+            self::assertCount(0, $this->retainedBackups($harness));
 
             @unlink($harness['log']);
             $originalHashFailure = $this->runComposerUpdateScript($harness, ['FAKE_HASH_FAIL_FOR' => 'composer.json']);
