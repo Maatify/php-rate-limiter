@@ -96,12 +96,13 @@ function redisHashMap(mixed $flat): array
 function redisKeys(mixed $redis): array
 {
     $keys = $redis->execute(['KEYS', '*']);
-    if (! is_array($keys)) {
-        return [];
+    requireCondition(is_array($keys) && array_is_list($keys), 'Redis KEYS * did not return a list reply.');
+    foreach ($keys as $index => $key) {
+        requireCondition(is_string($key), 'Redis KEYS * returned a non-string member at index ' . $index . '.');
     }
-    $keys = array_map('strval', $keys);
     sort($keys);
 
+    /** @var list<string> $keys */
     return $keys;
 }
 
@@ -181,7 +182,12 @@ function newlyCreatedRedisKeys(array $before, array $after): array
     return array_values(array_diff($after, $before));
 }
 
-/** @param list<string> $keys @return array<string, array{type:string, pttl:int, value:mixed}> */
+function monotonicMillis(): int
+{
+    return intdiv(hrtime(true), 1_000_000);
+}
+
+/** @param list<string> $keys @return array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> */
 function redisStateSnapshot(mixed $redis, array $keys): array
 {
     $snapshot = [];
@@ -195,9 +201,11 @@ function redisStateSnapshot(mixed $redis, array $keys): array
             'list' => $redis->execute(['LRANGE', $key, '0', '-1']),
             default => null,
         };
+        $pttl = (int) $redis->execute(['PTTL', $key]);
         $snapshot[$key] = [
             'type' => $type,
-            'pttl' => (int) $redis->execute(['PTTL', $key]),
+            'pttl' => $pttl,
+            'observedAtMs' => monotonicMillis(),
             'value' => $value,
         ];
     }
@@ -280,15 +288,200 @@ function findPauseState(array $snapshot, int $now): ?array
     return null;
 }
 
-function requireReadOnlySnapshot(array $before, array $after, string $label): void
+/**
+ * Requires a Redis key set to be read-only across two measured observations.
+ *
+ * The TTL comparison uses the elapsed time between the two PTTL observations, not
+ * a fixed tolerance window. That rejects a shortened TTL that is small in
+ * absolute terms (for example 10,000 ms -> 100 ms) as well as a large one, while
+ * still allowing the natural decay between the two snapshots and a bounded
+ * measurement/sampling allowance.
+ *
+ * @param array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> $before
+ * @param array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> $after
+ */
+function requireReadOnlySnapshot(array $before, array $after, string $label, int $maxMeasurementToleranceMs = 250): void
 {
+    $toleranceMs = max(2, $maxMeasurementToleranceMs);
     foreach ($before as $key => $state) {
-        requireCondition(($after[$key]['value'] ?? null) === ($state['value'] ?? null), $label . ' changed persisted content.');
-        if (($state['pttl'] ?? -1) >= 0 && ($after[$key]['pttl'] ?? -2) >= 0) {
-            requireCondition(($after[$key]['pttl'] ?? -2) <= ($state['pttl'] ?? -1) + 2, $label . ' extended a TTL.');
+        requireCondition(array_key_exists($key, $after), $label . ' key disappeared from snapshot.');
+        $beforeType = $state['type'];
+        $afterType = $after[$key]['type'];
+        $beforeObservedAt = $state['observedAtMs'];
+        $afterObservedAt = $after[$key]['observedAtMs'];
+        requireCondition($afterObservedAt >= $beforeObservedAt, $label . ' observation time moved backwards.');
+        $elapsedMs = $afterObservedAt - $beforeObservedAt;
+
+        requireCondition($beforeType !== 'none', $label . ' baseline key was missing.');
+        requireCondition($afterType === $beforeType, $label . ' changed persisted key type or deleted key.');
+        requireCondition($after[$key]['value'] === $state['value'], $label . ' changed persisted content.');
+
+        $beforePttl = $state['pttl'];
+        $afterPttl = $after[$key]['pttl'];
+        requireCondition($afterPttl !== -2, $label . ' deleted a persisted key.');
+        if ($beforePttl === -1) {
+            requireCondition($afterPttl === -1, $label . ' attached a TTL to a persistent key.');
+        } elseif ($beforePttl >= 0) {
+            requireCondition($afterPttl >= 0, $label . ' removed TTL (PERSIST) or deleted an expiring key.');
+            $expectedPttl = $beforePttl - $elapsedMs;
+            $maxAllowed = $expectedPttl + $toleranceMs;
+            $minAllowed = $expectedPttl - $toleranceMs;
+            requireCondition(
+                $afterPttl <= $maxAllowed,
+                $label . ' extended a TTL beyond natural elapsed time (before=' . $beforePttl
+                . 'ms, after=' . $afterPttl . 'ms, elapsed=' . $elapsedMs . 'ms).',
+            );
+            requireCondition(
+                $afterPttl >= $minAllowed,
+                $label . ' shortened a TTL beyond natural elapsed time (before=' . $beforePttl
+                . 'ms, after=' . $afterPttl . 'ms, elapsed=' . $elapsedMs . 'ms).',
+            );
         }
     }
 }
+
+function expectRequirementFailure(callable $probe, string $fragment, string $label): void
+{
+    try {
+        $probe();
+    } catch (RuntimeException $exception) {
+        requireCondition(
+            str_contains($exception->getMessage(), $fragment),
+            $label . ' rejected with an unexpected reason: ' . $exception->getMessage(),
+        );
+
+        return;
+    }
+
+    throw new RuntimeException($label . ' was accepted but must be rejected.');
+}
+
+/**
+ * Permanent negative controls for the read-only snapshot detector itself. These
+ * use synthetic observations, not Redis, so they cannot prove real Redis
+ * malformed replies; they prove this harness rejects the regression predicates
+ * it is responsible for.
+ */
+function verifyReadOnlySnapshotDetectorControls(): void
+{
+    $state = static fn(string $type, int $pttl, mixed $value, int $observedAtMs): array => [
+        'type' => $type,
+        'pttl' => $pttl,
+        'observedAtMs' => $observedAtMs,
+        'value' => $value,
+    ];
+    requireReadOnlySnapshot(
+        ['persistent' => $state('hash', -1, ['value' => '1'], 1_000)],
+        ['persistent' => $state('hash', -1, ['value' => '1'], 2_000)],
+        'snapshot detector persistent control',
+    );
+    requireReadOnlySnapshot(
+        ['decaying' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+        ['decaying' => $state('hash', 8_000, ['value' => '1'], 3_000)],
+        'snapshot detector natural-decay control',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['short' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['short' => $state('hash', 100, ['value' => '1'], 1_000)],
+            'snapshot detector short-TTL regression',
+        ),
+        'shortened a TTL',
+        'snapshot detector small absolute shortening',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['short' => $state('hash', 600_000, ['value' => '1'], 1_000)],
+            ['short' => $state('hash', 575_000, ['value' => '1'], 1_000)],
+            'snapshot detector large-TTL regression',
+        ),
+        'shortened a TTL',
+        'snapshot detector large absolute shortening',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['extended' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['extended' => $state('hash', 11_000, ['value' => '1'], 1_000)],
+            'snapshot detector extension regression',
+        ),
+        'extended a TTL',
+        'snapshot detector TTL extension',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['persist' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['persist' => $state('hash', -1, ['value' => '1'], 1_000)],
+            'snapshot detector PERSIST regression',
+        ),
+        'removed TTL',
+        'snapshot detector PERSIST',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['deleted' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            [],
+            'snapshot detector deletion regression',
+        ),
+        'disappeared',
+        'snapshot detector deletion',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['type' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['type' => $state('string', 10_000, ['value' => '1'], 1_000)],
+            'snapshot detector type regression',
+        ),
+        'changed persisted key type',
+        'snapshot detector type change',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['content' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['content' => $state('hash', 10_000, ['value' => '2'], 1_000)],
+            'snapshot detector content regression',
+        ),
+        'changed persisted content',
+        'snapshot detector content change',
+    );
+}
+
+/** Permanent negative controls for the strict Redis key inventory reader. */
+function verifyRedisKeysDetectorControls(): void
+{
+    $inventory = static fn(mixed $reply): object => new class ($reply) {
+        public function __construct(private readonly mixed $reply) {}
+
+        /** @param array<int|string, mixed> $command */
+        public function execute(array $command): mixed
+        {
+            return $this->reply;
+        }
+    };
+    expectRequirementFailure(
+        static fn() => redisKeys($inventory('not-an-array')),
+        'list reply',
+        'Redis key inventory non-array reply',
+    );
+    expectRequirementFailure(
+        static fn() => redisKeys($inventory(['named' => 'key'])),
+        'list reply',
+        'Redis key inventory associative reply',
+    );
+    expectRequirementFailure(
+        static fn() => redisKeys($inventory([null])),
+        'non-string member',
+        'Redis key inventory null member',
+    );
+    expectRequirementFailure(
+        static fn() => redisKeys($inventory([1])),
+        'non-string member',
+        'Redis key inventory integer member',
+    );
+    requireCondition(redisKeys($inventory(['b', 'a'])) === ['a', 'b'], 'Redis key inventory valid control did not sort strings.');
+}
+
+verifyReadOnlySnapshotDetectorControls();
+verifyRedisKeysDetectorControls();
 
 function deleteRedisKeys(mixed $redis, array $keys): void
 {
@@ -771,6 +964,7 @@ $budgetKeysAfterOld = redisKeys($raw);
 $previousBudgetKeys = newlyCreatedRedisKeys($budgetKeysBefore, $budgetKeysAfterOld);
 $previousBudget = findBudgetState($raw, $previousBudgetKeys, 1);
 requireCondition($previousBudget !== null, 'Previous budget state was not persisted.');
+$previousBudgetSnapshotBefore = redisStateSnapshot($raw, [$previousBudget['key']]);
 $budgetNew = RateLimiterBuilder::fromFullCapabilityStore(new RateLimiterConfig('budget-new-key', 'budget-new-fingerprint', 'prod', 'budget-old-key', 'budget-old-fingerprint'), $store, $signals)->build();
 $budgetNew->limit($budgetContext, RateLimitCommand::recordFailure('login_protection'));
 $budgetKeysAfterNew = redisKeys($raw);
@@ -786,6 +980,7 @@ requireCondition((int) ($previousBudgetMap['count'] ?? -1) === 1, 'Previous budg
 requireCondition((int) ($currentBudgetMap['count'] ?? -1) === 3, 'Current budget count was not 3.');
 requireCondition(($currentBudgetMap['epochStart'] ?? null) === ($previousBudgetMap['epochStart'] ?? null), 'Budget migration did not preserve epochStart.');
 requireCondition(redisHashMap($raw->execute(['HGETALL', $previousBudget['key']])) === $previousBudgetMap, 'Previous budget state was modified during migration.');
+requireReadOnlySnapshot($previousBudgetSnapshotBefore, redisStateSnapshot($raw, [$previousBudget['key']]), 'Previous budget state');
 
 $simpleThrottleSubject = 'consumer-simple-fixed-window-subject';
 $simpleKeysBefore = redisKeys($raw);
@@ -844,6 +1039,7 @@ $simplePreviousKeys = newlyCreatedRedisKeys($simpleRotationKeysBefore, $simpleRo
 requireCondition(count($simplePreviousKeys) === 1, 'Old-generation simple throttle did not persist exactly one key.');
 $simplePreviousKey = $simplePreviousKeys[0];
 $simplePreviousStateBefore = redisHashMap($raw->execute(['HGETALL', $simplePreviousKey]));
+$simplePreviousSnapshotBefore = redisStateSnapshot($raw, [$simplePreviousKey]);
 
 $simpleRotatedLimiter = RateLimiterBuilder::fromFullCapabilityStore(
     new RateLimiterConfig('simple-new-key', 'simple-new-fingerprint', 'prod', 'simple-old-key', 'simple-old-fingerprint'),
@@ -862,6 +1058,7 @@ $simpleCurrentKeys = newlyCreatedRedisKeys($simpleRotationKeysAfterOld, $simpleR
 requireCondition(count($simpleCurrentKeys) === 1, 'Rotation migration did not create exactly one new Current key.');
 $simplePreviousStateAfter = redisHashMap($raw->execute(['HGETALL', $simplePreviousKey]));
 requireCondition($simplePreviousStateAfter === $simplePreviousStateBefore, 'Previous simple-throttle state was modified during migration.');
+requireReadOnlySnapshot($simplePreviousSnapshotBefore, redisStateSnapshot($raw, [$simplePreviousKey]), 'Previous simple-throttle state');
 
 $failureRaw = new RespRedisCommandExecutor($host, (int) $port);
 $failureExecutor = new CallableRedisCommandExecutor(static function (array $command) use ($failureRaw): mixed {
@@ -1105,12 +1302,11 @@ $phpRedis->close();
 
 // ---- Admission layer (stage 5-c, 5c/PLAN.md §7.6.5): the Login opt-in variant through the public builder on real Redis ----
 $admissionStore = new RedisFullCapabilityStore($executor, 'consumer-admission');
-// The admission compositions run on one controlled clock (#173). The admission scopes count in fixed windows of
-// intdiv(now, 600) and of the UTC day, so on the system clock a check whose admissions straddle a wall-clock boundary
-// split their count over two windows. On this clock CVH-1 … CVH-6 run at one instant, independent of when the run
-// starts; no check here needs time to pass, so the clock never moves (any future step is an explicit setNow with its
-// reason). A frozen caller clock is safe here since #153 phase 2 (#158): the bounded correlation snapshots take their
-// expiry from the caller's clock, not Redis TIME, so real time passing no longer invalidates them.
+// The admission compositions run on one controlled clock (#173) so CVH-1 … CVH-7 execute at one deterministic
+// caller instant without membership or expiry drift as wall-clock time advances under continuous sliding windows
+// (DEC-033: members are scored by `now + ttl` on the caller clock, while Redis physical TTL remains relative).
+// No check here needs caller time to advance, so the clock stays fixed (any future step is an explicit setNow
+// with its reason). Bounded correlation snapshots also take their expiry from the caller clock (#153 phase 2).
 $admissionClock = new FixedClock(new DateTimeImmutable('now', new DateTimeZone('UTC')));
 $admissionTrustDomain = 'consumer-verification-auth-realm';
 $admissionStateSecret = 'consumer-verification-state-secret-32-bytes!';
@@ -1135,7 +1331,7 @@ $admissionContext = static function (string $account, string $ip, ?string $insta
 $admissionDecision = static fn(RateLimitResultDTO $r): string => $r->decision === RateLimitResultDTO::DECISION_ALLOW ? 'A' : ($r->decision === RateLimitResultDTO::DECISION_HARD_BLOCK ? 'H' : 'S');
 
 // CVH-1: the variant with its fence never opened decides as login_protection; no admission key is written. Control: fence open.
-$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime) use ($admissionContext, $admissionDecision): string {
+$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, string $label) use ($admissionContext, $admissionDecision): string {
     $decisions = '';
     for ($step = 0; $step < 40; $step++) {
         $command = match ($step % 5) {
@@ -1143,23 +1339,35 @@ $cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime) use 
             1, 2 => RateLimitCommand::recordFailure('login_protection'),
             default => RateLimitCommand::recordSuccess('login_protection'),
         };
-        try {
-            $decisions .= $admissionDecision($runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command));
-        } catch (RateLimiterException) {
-            $decisions .= 'X';
-        }
+        $result = $runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command);
+        requireCondition($result->failureMode === 'NORMAL', "CVH-1 ({$label}): step {$step} returned non-NORMAL failureMode {$result->failureMode}.");
+        $decisions .= $admissionDecision($result);
     }
 
     return $decisions;
 };
-$cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()));
-$cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()));
+$cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()), 'closed-variant');
+$cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()), 'preset');
 requireCondition($cvh1Variant === $cvh1Preset, "CVH-1: the variant behind a closed fence did not decide as login_protection: variant {$cvh1Variant}, preset {$cvh1Preset}.");
 requireCondition(array_values(array_filter(redisKeys($raw), static fn(string $k): bool => str_contains($k, ':adm:'))) === [], 'CVH-1: a closed fence wrote admission state.');
 $cvh1Open = $admissionBuild('cvh1-open', new LoginProtectionAdmissionPolicy());
 requireCondition($cvh1Open instanceof AdmissionFenceControlInterface, 'CVH-1: the composite runtime has no fence control.');
 $cvh1Open->openAdmissionFence('login');
-requireCondition($cvh1Play($cvh1Open) !== $cvh1Preset, 'CVH-1 control: an open fence did not change the decisions.');
+$cvh1OpenCheck = $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
+requireCondition(
+    $cvh1OpenCheck->decision === RateLimitResultDTO::DECISION_ALLOW
+    && $cvh1OpenCheck->failureMode === 'NORMAL'
+    && is_string($cvh1OpenCheck->metadata?->permit)
+    && $cvh1OpenCheck->metadata->permit !== '',
+    'CVH-1 control: an open fence did not issue a normal admission permit on checkOnly.',
+);
+$cvh1OpenRejectedWithoutPermit = false;
+try {
+    $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::recordFailure('login_protection'));
+} catch (RateLimiterException) {
+    $cvh1OpenRejectedWithoutPermit = true;
+}
+requireCondition($cvh1OpenRejectedWithoutPermit, 'CVH-1 control: an open fence did not require a permit on recordFailure.');
 
 // CVH-2: open the fence; 24 admissions from one source, the 25th is a source_capacity refusal. Control: another source.
 $admission = $admissionBuild('cvh', new LoginProtectionAdmissionPolicy());
@@ -1297,11 +1505,43 @@ $cvh7Rot2->limit($admissionContext('cvh-owner', $exhausted, 'inst-owner', $reiss
 $cvh7D7Ctx = $admissionContext('cvh7-d7', '203.0.113.140');
 $cvh7D7Check = $cvh7Rot2->limit($cvh7D7Ctx, RateLimitCommand::checkOnly('login_protection'));
 requireCondition($cvh7D7Check->decision === RateLimitResultDTO::DECISION_ALLOW && is_string($cvh7D7Check->metadata?->permit), 'CVH-7 D7: permit not issued.');
-foreach (redisKeys($raw) as $cvh7Key) {
-    if (str_contains($cvh7Key, ':adm:a1:fence:')) {
-        $raw->execute(['DEL', $cvh7Key]);
-    }
+$cvh7FenceKeys = static fn(): array => array_values(array_filter(
+    redisKeys($raw),
+    static fn(string $key): bool => str_contains($key, ':adm:a1:fence:'),
+));
+$cvh7ProbeIsClosed = static fn(RateLimitResultDTO $probe): bool => $probe->decision === RateLimitResultDTO::DECISION_ALLOW
+    && $probe->failureMode === 'NORMAL'
+    && $probe->metadata?->permit === null;
+$cvh7RequireFenceDeletion = static function (int $deleted, string $label): void {
+    requireCondition($deleted > 0, $label . ': no admission fence key was matched and deleted.');
+};
+$cvh7FenceKeysBefore = $cvh7FenceKeys();
+requireCondition($cvh7FenceKeysBefore !== [], 'CVH-7 D7: the applicable admission fence inventory was empty while the fence was open.');
+$cvh7StillOpenProbe = $cvh7Rot2->limit($admissionContext('cvh7-d7-still-open-probe', '203.0.113.142'), RateLimitCommand::checkOnly('login_protection'));
+requireCondition(
+    $cvh7StillOpenProbe->decision === RateLimitResultDTO::DECISION_ALLOW
+    && $cvh7StillOpenProbe->failureMode === 'NORMAL'
+    && is_string($cvh7StillOpenProbe->metadata?->permit)
+    && $cvh7StillOpenProbe->metadata->permit !== '',
+    'CVH-7 D7: the still-open negative control did not issue a normal open-fence permit.',
+);
+requireCondition(
+    ! $cvh7ProbeIsClosed($cvh7StillOpenProbe),
+    'CVH-7 D7: the closed-fence oracle accepted a fresh probe while the fence was still open.',
+);
+expectRequirementFailure(
+    static fn() => $cvh7RequireFenceDeletion(0, 'CVH-7 D7 zero-deletion control'),
+    'no admission fence key',
+    'CVH-7 D7 zero-deletion control',
+);
+$cvh7DeletedFenceKeys = 0;
+foreach ($cvh7FenceKeysBefore as $cvh7Key) {
+    $cvh7DeletedFenceKeys += (int) $raw->execute(['DEL', $cvh7Key]);
 }
+$cvh7RequireFenceDeletion($cvh7DeletedFenceKeys, 'CVH-7 D7');
+requireCondition($cvh7FenceKeys() === [], 'CVH-7 D7: the applicable admission fence inventory was not fully closed.');
+$cvh7ClosedProbe = $cvh7Rot2->limit($admissionContext('cvh7-d7-probe', '203.0.113.141'), RateLimitCommand::checkOnly('login_protection'));
+requireCondition($cvh7ProbeIsClosed($cvh7ClosedProbe), 'CVH-7 D7: fence was not observed closed (S0) before settlement assertions.');
 $cvh7ClosedSettle = $cvh7Rot2->limit($cvh7D7Ctx, $admissionCommand(false, $cvh7D7Check->metadata?->permit));
 requireCondition(! str_starts_with((string) $cvh7ClosedSettle->metadata?->cause, 'permit_'), 'CVH-7 D7: valid outstanding permit did not settle under closed fence.');
 $cvh7ClosedDup = $cvh7Rot2->limit($cvh7D7Ctx, $admissionCommand(false, $cvh7D7Check->metadata?->permit));

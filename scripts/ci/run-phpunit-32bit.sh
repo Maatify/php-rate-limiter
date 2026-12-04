@@ -17,11 +17,38 @@ suffix="${RANDOM}-${RANDOM}-$$"
 network="maatify-rl-php32-${suffix}"
 redis_name="maatify-rl-php32-redis-${suffix}"
 image="maatify-rl-php32:local"
+network_created=0
+redis_started=0
 cleanup() {
-    original_status=$?
-    "$docker_bin" rm -f "$redis_name" >/dev/null 2>&1 || true
-    "$docker_bin" network rm "$network" >/dev/null 2>&1 || true
-    return "$original_status"
+    local original_status=$?
+    local cleanup_status=0
+    if (( redis_started == 1 )); then
+        if "$docker_bin" rm -f "$redis_name" >/dev/null 2>&1; then
+            :
+        else
+            cleanup_status=$?
+            printf '32-bit Redis container cleanup failed with status %s.\n' "$cleanup_status" >&2
+        fi
+    else
+        printf '32-bit Redis container was not created; no container cleanup attempted.\n' >&2
+    fi
+    if (( network_created == 1 )); then
+        if "$docker_bin" network rm "$network" >/dev/null 2>&1; then
+            :
+        else
+            local net_status=$?
+            if (( cleanup_status == 0 )); then
+                cleanup_status=$net_status
+            fi
+            printf '32-bit Redis network cleanup failed with status %s.\n' "$net_status" >&2
+        fi
+    else
+        printf '32-bit Redis network was not created; no network cleanup attempted.\n' >&2
+    fi
+    if (( original_status != 0 )); then
+        return "$original_status"
+    fi
+    return "$cleanup_status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -30,8 +57,23 @@ trap 'exit 143' TERM
 echo "Runner: ${ImageOS:-unknown} ${ImageVersion:-unknown}; $(uname -srm); $("$docker_bin" --version)"
 "$docker_bin" build --progress=plain --platform linux/386 -t "$image" "$package_root/docker/php32"
 "$docker_bin" network create "$network" >/dev/null
+network_created=1
 "$docker_bin" run -d --name "$redis_name" --network "$network" redis:7.0.15-alpine redis-server --save "" --appendonly no >/dev/null
-until [[ "$("$docker_bin" exec "$redis_name" redis-cli ping 2>/dev/null || true)" == PONG ]]; do sleep 0.5; done
+redis_started=1
+
+ready_attempts="${REDIS_32BIT_READY_ATTEMPTS:-60}"
+ready=0
+for (( attempt = 1; attempt <= ready_attempts; attempt++ )); do
+    if [[ "$("$docker_bin" exec "$redis_name" redis-cli ping 2>/dev/null || true)" == PONG ]]; then
+        ready=1
+        break
+    fi
+    sleep 0.5
+done
+if (( ready == 0 )); then
+    echo "32-bit Redis container '$redis_name' failed to become ready after $ready_attempts attempts." >&2
+    exit 1
+fi
 
 php_run=("$docker_bin" run --rm --platform linux/386 --network "$network" -v "$package_root:/app" -w /app
     -e REDIS_INTEGRATION_HOST="$redis_name" -e REDIS_INTEGRATION_PORT=6379 -e REDIS_INTEGRATION_SCRIPT_MODE="${REDIS_INTEGRATION_SCRIPT_MODE:-}" "$image")

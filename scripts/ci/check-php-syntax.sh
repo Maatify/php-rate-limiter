@@ -14,9 +14,11 @@ fi
 
 php_files=()
 while IFS= read -r -d '' file; do
-    if [[ -f "$file" ]]; then
-        php_files+=("$file")
+    if [[ ! -f "$file" ]]; then
+        echo "Tracked PHP file is missing or not a regular file: $file" >&2
+        exit 1
     fi
+    php_files+=("$file")
 done <"$discovery_file"
 
 if [[ "${#php_files[@]}" -eq 0 ]]; then
