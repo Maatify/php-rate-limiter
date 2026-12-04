@@ -1272,11 +1272,15 @@ final class ReleaseArtifactVerifier
                 $fullName = $prefix !== '' ? $prefix . '/' . $name : $name;
 
                 $paddedSize = (int) (ceil($size / 512) * 512);
-                $data = $paddedSize > 0 ? fread($fh, $paddedSize) : '';
-                if ($paddedSize > 0 && ($data === false || strlen($data) !== $paddedSize)) {
-                    return ['error' => 'truncated tar data block', 'entries' => []];
+                if ($paddedSize > 0) {
+                    $data = fread($fh, $paddedSize);
+                    if ($data === false || strlen($data) !== $paddedSize) {
+                        return ['error' => 'truncated tar data block', 'entries' => []];
+                    }
+                    $payload = $size > 0 ? substr($data, 0, $size) : '';
+                } else {
+                    $payload = '';
                 }
-                $payload = $size > 0 && is_string($data) ? substr($data, 0, $size) : '';
 
                 if ($typeFlag === 'g') {
                     $pax = $this->parsePaxRecords($payload);
