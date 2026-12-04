@@ -176,14 +176,20 @@ final class ReleaseArtifactVerifierTest extends TestCase
 
     public function testFailsWhenRequiredFileExportIgnoredInGitAttributes(): void
     {
-        $this->populateValidFixtureTree($this->tempDir, '1.0.0-rc.3');
-        file_put_contents($this->tempDir . '/.gitattributes', "README.md export-ignore\n");
+        $repo = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseRepositoryFixture();
+        try {
+            $repo->populateRelease('1.0.0-rc.3');
+            $repo->write('.gitattributes', "README.md export-ignore\n");
+            $candidate = $repo->commit('export-ignore readme');
 
-        $verifier = new ReleaseArtifactVerifier();
-        $result = $verifier->evaluateDistributionSafety($this->tempDir);
+            $verifier = new ReleaseArtifactVerifier();
+            $result = $verifier->evaluateCandidateArchiveExport($repo->path, $candidate);
 
-        self::assertSame('FAIL', $result['status']);
-        self::assertStringContainsString('Required file "README.md" is excluded by .gitattributes export-ignore', $result['message']);
+            self::assertSame('FAIL', $result['status']);
+            self::assertStringContainsString('README.md', $result['message']);
+        } finally {
+            $repo->cleanup();
+        }
     }
 
     public function testFailsWhenReadmeMismatchesTargetVersion(): void

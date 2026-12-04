@@ -213,7 +213,7 @@ MD;
             $shaUnset = $git->resolve('HEAD');
             self::assertNotNull($shaUnset);
 
-            $resSafety = $verifier->evaluateDistributionSafety($dir, false);
+            $resSafety = $verifier->evaluateDistributionSafety($dir);
             self::assertSame('PASS', $resSafety['status']);
             $resArchive = $verifier->evaluateCandidateArchiveExport($dir, $shaUnset);
             self::assertSame('PASS', $resArchive['status'], $resArchive['message']);
@@ -227,6 +227,7 @@ MD;
 
             $resIgnored = $verifier->evaluateCandidateArchiveExport($dir, $shaIgnored);
             self::assertSame('FAIL', $resIgnored['status']);
+            self::assertStringContainsString('README.md', $resIgnored['message']);
         } finally {
             ReleaseContract::removeTree($dir);
         }
@@ -843,32 +844,52 @@ MD;
 
                 $archiveRes = $verifier->evaluateCandidateArchiveExport($dir, $sha);
                 self::assertSame($expectedStatus, $archiveRes['status'], $label . ' (dual-archive owner): ' . $archiveRes['message']);
+                if ($expectedStatus === 'FAIL') {
+                    self::assertStringContainsString('README.md', $archiveRes['message']);
+                }
             }
 
-            // Hostile GIT_TEMPLATE_DIR must NOT affect distribution_safety or retained-archive verification
-            file_put_contents($dir . '/.gitattributes', "*.md -export-ignore\n");
-            $git->run(['add', '.gitattributes']);
-            $git->run(['commit', '-q', '-m', 'clean-unset']);
-            $cleanSha = $git->resolve('HEAD');
-            self::assertNotNull($cleanSha);
+            // Full canonical verify() with retained reviewed_archives_dir + override rules + post-collection .git/info/attributes & GIT_TEMPLATE_DIR poison
+            $fixtureRepo = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\ReleaseRepositoryFixture();
+            try {
+                $fixtureRepo->populateRelease('1.0.0-rc.4');
+                // Override rule exposes any default-regex precheck reintroduction
+                $fixtureRepo->write('.gitattributes', "README.md export-ignore\nREADME.md -export-ignore\n");
+                $cleanSha = $fixtureRepo->commit('override-unset');
+                $semanticReviewFile = $fixtureRepo->semanticReviewFile('1.0.0-rc.4', $cleanSha);
+                $retainedDir = $fixtureRepo->retainedArchivesDir();
+                $gitTarShaBefore = hash_file('sha256', $retainedDir . '/git-candidate.tar');
+                $compTarShaBefore = hash_file('sha256', $retainedDir . '/composer-candidate.tar');
 
-            $retainedDir = $dir . '-retained';
-            mkdir($retainedDir, 0700, true);
-            $retainedRes = $verifier->evaluateCandidateArchiveExport($dir, $cleanSha, null, null, $retainedDir);
-            self::assertSame('PASS', $retainedRes['status'], $retainedRes['message']);
+                // Mutate local .git/info/attributes and GIT_TEMPLATE_DIR AFTER collection
+                file_put_contents($fixtureRepo->path . '/.git/info/attributes', "README.md export-ignore\n");
+                putenv('GIT_TEMPLATE_DIR=' . $tplDir);
 
-            $snapshotDir = $dir . '-snapshot';
-            mkdir($snapshotDir, 0700, true);
-            $git->exportTree($cleanSha, $snapshotDir);
+                $verifyRes = $verifier->verify([
+                    'target' => '1.0.0-rc.4',
+                    'candidate_sha' => $cleanSha,
+                    'repo_path' => $fixtureRepo->path,
+                    'semantic_review_file' => $semanticReviewFile,
+                    'reviewed_archives_dir' => $retainedDir,
+                    'is_qualifying' => true,
+                ]);
+                self::assertSame('PASS', $verifyRes['status'], implode("\n", $verifyRes['failures']));
+                self::assertSame('PASS', $verifyRes['checks']['distribution_safety']['status'] ?? null);
+                self::assertSame('PASS', $verifyRes['checks']['candidate_archive_export']['status'] ?? null);
+                self::assertSame($gitTarShaBefore, hash_file('sha256', $retainedDir . '/git-candidate.tar'));
+                self::assertSame($compTarShaBefore, hash_file('sha256', $retainedDir . '/composer-candidate.tar'));
 
-            putenv('GIT_TEMPLATE_DIR=' . $tplDir);
-            $safetyWithTpl = $verifier->evaluateDistributionSafety($snapshotDir, false);
-            self::assertSame('PASS', $safetyWithTpl['status'], 'distribution_safety must not invoke git check-attr or be poisoned by GIT_TEMPLATE_DIR.');
-
-            // Forbidden artifact is still caught by distribution_safety
-            file_put_contents($snapshotDir . '/.env', "SECRET=1\n");
-            $safetyForbidden = $verifier->evaluateDistributionSafety($snapshotDir, false);
-            self::assertSame('FAIL', $safetyForbidden['status']);
+                // Forbidden artifact check remains independent in distribution_safety
+                $snapshotDir = $dir . '-snapshot';
+                mkdir($snapshotDir, 0700, true);
+                (new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($fixtureRepo->path))->exportTree($cleanSha, $snapshotDir);
+                file_put_contents($snapshotDir . '/.env', "SECRET=1\n");
+                $safetyForbidden = $verifier->evaluateDistributionSafety($snapshotDir);
+                self::assertSame('FAIL', $safetyForbidden['status']);
+                self::assertStringContainsString('.env', $safetyForbidden['message']);
+            } finally {
+                $fixtureRepo->cleanup();
+            }
         } finally {
             if ($origTpl === false) {
                 putenv('GIT_TEMPLATE_DIR');
@@ -877,7 +898,6 @@ MD;
             }
             ReleaseContract::removeTree($dir);
             ReleaseContract::removeTree($tplDir);
-            ReleaseContract::removeTree($dir . '-retained');
             ReleaseContract::removeTree($dir . '-snapshot');
         }
     }

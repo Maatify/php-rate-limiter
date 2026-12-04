@@ -132,7 +132,7 @@ final class ReleaseArtifactVerifier
             if ($contentRoot !== null) {
                 $ledger->record('package_identity_and_manifest', $this->evaluatePackageManifest($contentRoot));
                 $ledger->record('required_files', $this->evaluateRequiredFiles($contentRoot));
-                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot, false));
+                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot));
 
                 $retainedDirStr = is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null;
                 if ($isQualifying && $retainedDirStr === null) {
@@ -618,27 +618,16 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Scans the given tree for prohibited artifacts. Export-ignore exclusions are enforced
-     * authoritatively by `evaluateCandidateArchiveExport()` against the actual archives;
-     * direct callers may keep `$checkGitattributes = true` for precheck compatibility.
+     * Scans the given tree for prohibited artifacts.
      *
      * @return array{status: 'PASS'|'FAIL', message: string, details?: list<string>}
      */
-    public function evaluateDistributionSafety(string $repoPath, bool $checkGitattributes = true): array
+    public function evaluateDistributionSafety(string $repoPath): array
     {
         $forbiddenFound = [];
         foreach (ReleaseContract::listFiles($repoPath) as $file) {
             if (ReleaseContract::isForbiddenPath($file)) {
                 $forbiddenFound[] = $file;
-            }
-        }
-
-        if ($checkGitattributes && file_exists($repoPath . '/.gitattributes')) {
-            $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
-            foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
-                if (preg_match('/^' . preg_quote($rf, '/') . '\s+export-ignore/m', $gitAttr) === 1) {
-                    $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
-                }
             }
         }
 
@@ -652,9 +641,7 @@ final class ReleaseArtifactVerifier
 
         return [
             'status' => 'PASS',
-            'message' => $checkGitattributes
-                ? 'Distribution safety verified: no forbidden artifacts or invalid export exclusions.'
-                : 'Distribution safety verified: no forbidden tracked artifacts.',
+            'message' => 'Distribution safety verified: no forbidden tracked artifacts.',
         ];
     }
 
