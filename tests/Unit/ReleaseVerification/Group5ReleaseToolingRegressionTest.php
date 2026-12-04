@@ -831,6 +831,11 @@ MD;
 
             $encSnapshotBacked = $verifier->evaluateDistributionSafety($snapshotDir);
             self::assertSame('PASS', $encSnapshotBacked['status'], 'working-tree-encoding witness (raw-blob snapshot)');
+
+            // Local mutable .git/info/attributes must NEVER poison immutable candidate evaluation
+            file_put_contents($dir . '/.git/info/attributes', "README.md export-ignore\n");
+            $localInfoIgnored = $verifier->evaluateDistributionSafety($dir, $git, $shaEnc);
+            self::assertSame('PASS', $localInfoIgnored['status'], 'local .git/info/attributes must not override immutable candidate .gitattributes');
         } finally {
             ReleaseContract::removeTree($dir);
             ReleaseContract::removeTree($dir . '-snapshot');

@@ -237,7 +237,8 @@ final class GitRepository
     }
 
     /**
-     * Evaluates Git `export-ignore` attributes for $paths at $rev using `git check-attr`.
+     * Evaluates Git `export-ignore` attributes for $paths from immutable tracked `.gitattributes`
+     * blobs at $rev in an isolated Git index (never reading local `.git/info/attributes`).
      *
      * @param list<string> $paths
      * @return list<string>
@@ -248,13 +249,6 @@ final class GitRepository
             return [];
         }
 
-        $cmd = array_merge(['check-attr', '--source=' . $rev, 'export-ignore', '-z', '--'], $paths);
-        $res = $this->run($cmd);
-        if ($res['code'] === 0) {
-            return self::parseCheckAttrExportIgnored($res['output']);
-        }
-
-        // Fallback for older Git (< 2.40) without `--source`: index exact raw `.gitattributes` blobs without clean filters.
         $attrBlobs = [];
         foreach ($this->listFiles($rev) as $tracked) {
             if (basename($tracked) === '.gitattributes') {
