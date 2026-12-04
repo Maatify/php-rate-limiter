@@ -66,6 +66,84 @@ function simpleResultShape(SimpleRateLimitResultDTO $result): array
 }
 
 /**
+ * Material public outcome used for admission parity: decision, applied block
+ * level, retry semantics and failure mode. Incidental metadata is intentionally
+ * excluded.
+ *
+ * @return array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string}
+ */
+function admissionMaterialOutcome(RateLimitResultDTO $result): array
+{
+    return [
+        'decision' => $result->decision,
+        'blockLevel' => $result->blockLevel,
+        'retryAfter' => $result->retryAfter,
+        'failureMode' => $result->failureMode,
+    ];
+}
+
+/** @param array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string} $outcome */
+function requireNormalAdmissionOutcome(array $outcome, string $label): void
+{
+    requireCondition(
+        in_array($outcome['decision'], [RateLimitResultDTO::DECISION_ALLOW, RateLimitResultDTO::DECISION_SOFT_BLOCK, RateLimitResultDTO::DECISION_HARD_BLOCK], true),
+        $label . ' did not produce a qualifying admission decision: ' . $outcome['decision'] . '.',
+    );
+    requireCondition($outcome['failureMode'] === 'NORMAL', $label . ' did not observe a NORMAL result: ' . $outcome['failureMode'] . '.');
+    if ($outcome['decision'] === RateLimitResultDTO::DECISION_ALLOW) {
+        requireCondition($outcome['blockLevel'] === 0, $label . ' returned block level ' . var_export($outcome['blockLevel'], true) . ' on ALLOW.');
+    } else {
+        requireCondition(
+            is_int($outcome['blockLevel']) && $outcome['blockLevel'] >= 1,
+            $label . ' returned no positive block level on a block: ' . var_export($outcome['blockLevel'], true) . '.',
+        );
+        requireCondition(
+            is_int($outcome['retryAfter']) && $outcome['retryAfter'] > 0,
+            $label . ' returned no positive retryAfter on a block: ' . var_export($outcome['retryAfter'], true) . '.',
+        );
+    }
+}
+
+/**
+ * @param array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string} $variant
+ * @param array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string} $preset
+ */
+function requireAdmissionMaterialParity(array $variant, array $preset, string $label): void
+{
+    requireNormalAdmissionOutcome($variant, $label . ' variant');
+    requireNormalAdmissionOutcome($preset, $label . ' preset');
+    requireCondition(
+        $variant['decision'] === $preset['decision'],
+        $label . ' decision parity failed: variant ' . $variant['decision'] . ', preset ' . $preset['decision'] . '.',
+    );
+    requireCondition(
+        $variant['blockLevel'] === $preset['blockLevel'],
+        $label . ' block-level parity failed: variant ' . var_export($variant['blockLevel'], true)
+        . ', preset ' . var_export($preset['blockLevel'], true) . '.',
+    );
+    if ($variant['decision'] !== RateLimitResultDTO::DECISION_ALLOW) {
+        requireCondition(
+            $variant['retryAfter'] === $preset['retryAfter'],
+            $label . ' retry-after parity failed: variant ' . var_export($variant['retryAfter'], true)
+            . ', preset ' . var_export($preset['retryAfter'], true) . '.',
+        );
+    }
+}
+
+/** @param array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string} $outcome */
+function requireOpenAdmissionControl(array $outcome, bool $hasPermit, string $label): void
+{
+    requireCondition(
+        $outcome['decision'] === RateLimitResultDTO::DECISION_ALLOW
+        && $outcome['blockLevel'] === 0
+        && $outcome['failureMode'] === 'NORMAL'
+        && $hasPermit,
+        $label . ' did not observe a NORMAL ALLOW with a permit (decision ' . $outcome['decision']
+        . ', blockLevel ' . var_export($outcome['blockLevel'], true) . ', failureMode ' . $outcome['failureMode'] . ').',
+    );
+}
+
+/**
  * Circuit state is read through one package-owned EVAL (DEC-018). Harness outage injection fails the
  * score/budget workload while keeping that circuit-state persistence reachable, as it did when the
  * circuit state was a plain GET/SET. Identification is by the script's read-only GET.
@@ -187,11 +265,12 @@ function monotonicMillis(): int
     return intdiv(hrtime(true), 1_000_000);
 }
 
-/** @param list<string> $keys @return array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> */
+/** @param list<string> $keys @return array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> */
 function redisStateSnapshot(mixed $redis, array $keys): array
 {
     $snapshot = [];
     foreach ($keys as $key) {
+        $observedBeforeMs = monotonicMillis();
         $type = (string) $redis->execute(['TYPE', $key]);
         $value = match ($type) {
             'string' => $redis->execute(['GET', $key]),
@@ -205,7 +284,8 @@ function redisStateSnapshot(mixed $redis, array $keys): array
         $snapshot[$key] = [
             'type' => $type,
             'pttl' => $pttl,
-            'observedAtMs' => monotonicMillis(),
+            'observedBeforeMs' => $observedBeforeMs,
+            'observedAfterMs' => monotonicMillis(),
             'value' => $value,
         ];
     }
@@ -230,7 +310,7 @@ function findBudgetState(mixed $redis, array $keys, ?int $expectedCount = null):
     return null;
 }
 
-/** @param array<string, array{type:string, pttl:int, value:mixed}> $snapshot @return list<array{key:string, state:array<string,string>}> */
+/** @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $snapshot @return list<array{key:string, state:array<string,string>}> */
 function findScoreStates(array $snapshot): array
 {
     $states = [];
@@ -247,7 +327,7 @@ function findScoreStates(array $snapshot): array
     return $states;
 }
 
-/** @param array<string, array{type:string, pttl:int, value:mixed}> $snapshot @return list<array{key:string, state:array<string,string>}> */
+/** @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $snapshot @return list<array{key:string, state:array<string,string>}> */
 function findBlockStates(array $snapshot): array
 {
     $states = [];
@@ -264,7 +344,7 @@ function findBlockStates(array $snapshot): array
     return $states;
 }
 
-/** @param array<string, array{type:string, pttl:int, value:mixed}> $snapshot @return array{key:string, start:int, finish:int, remaining:int}|null */
+/** @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $snapshot @return array{key:string, start:int, finish:int, remaining:int}|null */
 function findPauseState(array $snapshot, int $now): ?array
 {
     foreach ($snapshot as $key => $entry) {
@@ -291,26 +371,27 @@ function findPauseState(array $snapshot, int $now): ?array
 /**
  * Requires a Redis key set to be read-only across two measured observations.
  *
- * The TTL comparison uses the elapsed time between the two PTTL observations, not
- * a fixed tolerance window. That rejects a shortened TTL that is small in
- * absolute terms (for example 10,000 ms -> 100 ms) as well as a large one, while
- * still allowing the natural decay between the two snapshots and a bounded
- * measurement/sampling allowance.
+ * Each PTTL reading bounds the key's absolute expiry deadline: if PTTL is `p`
+ * and the read happened between monotonic instants `b` and `a`, the deadline
+ * lies in `[b + p, a + p]` (PTTL truncates sub-millisecond remainders, so the
+ * interval is widened by one millisecond). A read-only observation must produce
+ * overlapping deadline intervals. Any extension or shortening — including one
+ * that is small in absolute terms, or one hidden inside a fixed tolerance —
+ * moves the deadline outside the observed interval. Persistent keys (`-1`) must
+ * stay persistent, and a missing or unreadable baseline/after TTL is not a
+ * qualifying read-only observation.
  *
- * @param array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> $before
- * @param array<string, array{type:string, pttl:int, observedAtMs:int, value:mixed}> $after
+ * @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $before
+ * @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $after
  */
-function requireReadOnlySnapshot(array $before, array $after, string $label, int $maxMeasurementToleranceMs = 250): void
+function requireReadOnlySnapshot(array $before, array $after, string $label): void
 {
-    $toleranceMs = max(2, $maxMeasurementToleranceMs);
     foreach ($before as $key => $state) {
         requireCondition(array_key_exists($key, $after), $label . ' key disappeared from snapshot.');
         $beforeType = $state['type'];
         $afterType = $after[$key]['type'];
-        $beforeObservedAt = $state['observedAtMs'];
-        $afterObservedAt = $after[$key]['observedAtMs'];
-        requireCondition($afterObservedAt >= $beforeObservedAt, $label . ' observation time moved backwards.');
-        $elapsedMs = $afterObservedAt - $beforeObservedAt;
+        requireCondition($state['observedAfterMs'] >= $state['observedBeforeMs'], $label . ' baseline observation time moved backwards.');
+        requireCondition($after[$key]['observedAfterMs'] >= $after[$key]['observedBeforeMs'], $label . ' after observation time moved backwards.');
 
         requireCondition($beforeType !== 'none', $label . ' baseline key was missing.');
         requireCondition($afterType === $beforeType, $label . ' changed persisted key type or deleted key.');
@@ -318,23 +399,26 @@ function requireReadOnlySnapshot(array $before, array $after, string $label, int
 
         $beforePttl = $state['pttl'];
         $afterPttl = $after[$key]['pttl'];
-        requireCondition($afterPttl !== -2, $label . ' deleted a persisted key.');
         if ($beforePttl === -1) {
             requireCondition($afterPttl === -1, $label . ' attached a TTL to a persistent key.');
-        } elseif ($beforePttl >= 0) {
-            requireCondition($afterPttl >= 0, $label . ' removed TTL (PERSIST) or deleted an expiring key.');
-            $expectedPttl = $beforePttl - $elapsedMs;
-            $maxAllowed = $expectedPttl + $toleranceMs;
-            $minAllowed = $expectedPttl - $toleranceMs;
-            requireCondition(
-                $afterPttl <= $maxAllowed,
-                $label . ' extended a TTL beyond natural elapsed time (before=' . $beforePttl
-                . 'ms, after=' . $afterPttl . 'ms, elapsed=' . $elapsedMs . 'ms).',
-            );
-            requireCondition(
-                $afterPttl >= $minAllowed,
-                $label . ' shortened a TTL beyond natural elapsed time (before=' . $beforePttl
-                . 'ms, after=' . $afterPttl . 'ms, elapsed=' . $elapsedMs . 'ms).',
+            continue;
+        }
+        requireCondition($beforePttl >= 0, $label . ' baseline PTTL ' . $beforePttl . ' does not establish a live expiry deadline.');
+        requireCondition($afterPttl !== -2, $label . ' deleted a persisted key.');
+        requireCondition($afterPttl !== -1, $label . ' removed TTL (PERSIST) from an expiring key.');
+        requireCondition($afterPttl >= 0, $label . ' after PTTL ' . $afterPttl . ' does not establish a live expiry state.');
+
+        $beforeDeadlineMin = $state['observedBeforeMs'] + $beforePttl;
+        $beforeDeadlineMax = $state['observedAfterMs'] + $beforePttl + 1;
+        $afterDeadlineMin = $after[$key]['observedBeforeMs'] + $afterPttl;
+        $afterDeadlineMax = $after[$key]['observedAfterMs'] + $afterPttl + 1;
+        if (max($beforeDeadlineMin, $afterDeadlineMin) > min($beforeDeadlineMax, $afterDeadlineMax)) {
+            $direction = $afterDeadlineMin > $beforeDeadlineMax ? 'extended' : 'shortened';
+            throw new RuntimeException(
+                $label . ' ' . $direction . ' the expiry deadline (before PTTL ' . $beforePttl
+                . 'ms over [' . $state['observedBeforeMs'] . ', ' . $state['observedAfterMs']
+                . '], after PTTL ' . $afterPttl . 'ms over [' . $after[$key]['observedBeforeMs']
+                . ', ' . $after[$key]['observedAfterMs'] . ']).',
             );
         }
     }
@@ -364,53 +448,108 @@ function expectRequirementFailure(callable $probe, string $fragment, string $lab
  */
 function verifyReadOnlySnapshotDetectorControls(): void
 {
-    $state = static fn(string $type, int $pttl, mixed $value, int $observedAtMs): array => [
+    $state = static fn(string $type, int $pttl, mixed $value, int $observedBeforeMs, int $observedAfterMs): array => [
         'type' => $type,
         'pttl' => $pttl,
-        'observedAtMs' => $observedAtMs,
+        'observedBeforeMs' => $observedBeforeMs,
+        'observedAfterMs' => $observedAfterMs,
         'value' => $value,
     ];
     requireReadOnlySnapshot(
-        ['persistent' => $state('hash', -1, ['value' => '1'], 1_000)],
-        ['persistent' => $state('hash', -1, ['value' => '1'], 2_000)],
+        ['persistent' => $state('hash', -1, ['value' => '1'], 1_000, 1_001)],
+        ['persistent' => $state('hash', -1, ['value' => '1'], 2_000, 2_001)],
         'snapshot detector persistent control',
     );
     requireReadOnlySnapshot(
-        ['decaying' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-        ['decaying' => $state('hash', 8_000, ['value' => '1'], 3_000)],
+        ['decaying' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_002)],
+        ['decaying' => $state('hash', 8_000, ['value' => '1'], 3_000, 3_002)],
         'snapshot detector natural-decay control',
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['short' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-            ['short' => $state('hash', 100, ['value' => '1'], 1_000)],
+            ['short' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['short' => $state('hash', 100, ['value' => '1'], 1_000, 1_001)],
             'snapshot detector short-TTL regression',
         ),
-        'shortened a TTL',
+        'shortened the expiry deadline',
         'snapshot detector small absolute shortening',
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['short' => $state('hash', 600_000, ['value' => '1'], 1_000)],
-            ['short' => $state('hash', 575_000, ['value' => '1'], 1_000)],
+            ['short' => $state('hash', 600_000, ['value' => '1'], 1_000, 1_001)],
+            ['short' => $state('hash', 575_000, ['value' => '1'], 1_000, 1_001)],
             'snapshot detector large-TTL regression',
         ),
-        'shortened a TTL',
+        'shortened the expiry deadline',
         'snapshot detector large absolute shortening',
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['extended' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-            ['extended' => $state('hash', 11_000, ['value' => '1'], 1_000)],
+            ['extended' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['extended' => $state('hash', 11_000, ['value' => '1'], 1_000, 1_001)],
             'snapshot detector extension regression',
         ),
-        'extended a TTL',
+        'extended the expiry deadline',
         'snapshot detector TTL extension',
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['persist' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-            ['persist' => $state('hash', -1, ['value' => '1'], 1_000)],
+            ['within' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['within' => $state('hash', 9_750, ['value' => '1'], 1_000, 1_001)],
+            'snapshot detector sub-tolerance shortening regression',
+        ),
+        'shortened the expiry deadline',
+        'snapshot detector shortening within the removed fixed allowance',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['within' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['within' => $state('hash', 10_250, ['value' => '1'], 1_000, 1_001)],
+            'snapshot detector sub-tolerance extension regression',
+        ),
+        'extended the expiry deadline',
+        'snapshot detector extension within the removed fixed allowance',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['missing-baseline' => $state('hash', -2, ['value' => '1'], 1_000, 1_001)],
+            ['missing-baseline' => $state('hash', 10_000, ['value' => '1'], 2_000, 2_001)],
+            'snapshot detector missing-baseline regression',
+        ),
+        'baseline PTTL -2',
+        'snapshot detector missing baseline TTL',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['missing-baseline' => $state('hash', -3, ['value' => '1'], 1_000, 1_001)],
+            ['missing-baseline' => $state('hash', -3, ['value' => '1'], 2_000, 2_001)],
+            'snapshot detector unreadable-baseline regression',
+        ),
+        'baseline PTTL -3',
+        'snapshot detector unreadable baseline TTL',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['missing-after' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['missing-after' => $state('hash', -2, ['value' => '1'], 2_000, 2_001)],
+            'snapshot detector after-deletion regression',
+        ),
+        'deleted a persisted key',
+        'snapshot detector after TTL -2',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['missing-after' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['missing-after' => $state('hash', -3, ['value' => '1'], 2_000, 2_001)],
+            'snapshot detector after-unreadable regression',
+        ),
+        'does not establish a live expiry state',
+        'snapshot detector after TTL -3',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['persist' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['persist' => $state('hash', -1, ['value' => '1'], 1_000, 1_001)],
             'snapshot detector PERSIST regression',
         ),
         'removed TTL',
@@ -418,7 +557,7 @@ function verifyReadOnlySnapshotDetectorControls(): void
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['deleted' => $state('hash', 10_000, ['value' => '1'], 1_000)],
+            ['deleted' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
             [],
             'snapshot detector deletion regression',
         ),
@@ -427,8 +566,8 @@ function verifyReadOnlySnapshotDetectorControls(): void
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['type' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-            ['type' => $state('string', 10_000, ['value' => '1'], 1_000)],
+            ['type' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['type' => $state('string', 10_000, ['value' => '1'], 2_000, 2_001)],
             'snapshot detector type regression',
         ),
         'changed persisted key type',
@@ -436,12 +575,30 @@ function verifyReadOnlySnapshotDetectorControls(): void
     );
     expectRequirementFailure(
         static fn() => requireReadOnlySnapshot(
-            ['content' => $state('hash', 10_000, ['value' => '1'], 1_000)],
-            ['content' => $state('hash', 10_000, ['value' => '2'], 1_000)],
+            ['content' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['content' => $state('hash', 10_000, ['value' => '2'], 2_000, 2_001)],
             'snapshot detector content regression',
         ),
         'changed persisted content',
         'snapshot detector content change',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['clock' => $state('hash', 10_000, ['value' => '1'], 1_001, 1_000)],
+            ['clock' => $state('hash', 10_000, ['value' => '1'], 2_000, 2_001)],
+            'snapshot detector baseline-clock regression',
+        ),
+        'observation time moved backwards',
+        'snapshot detector baseline clock regression',
+    );
+    expectRequirementFailure(
+        static fn() => requireReadOnlySnapshot(
+            ['clock' => $state('hash', 10_000, ['value' => '1'], 1_000, 1_001)],
+            ['clock' => $state('hash', 10_000, ['value' => '1'], 2_001, 2_000)],
+            'snapshot detector after-clock regression',
+        ),
+        'observation time moved backwards',
+        'snapshot detector after clock regression',
     );
 }
 
@@ -482,6 +639,90 @@ function verifyRedisKeysDetectorControls(): void
 
 verifyReadOnlySnapshotDetectorControls();
 verifyRedisKeysDetectorControls();
+
+/** Permanent negative and positive controls for CVH-1 material admission parity (D95). */
+function verifyAdmissionParityDetectorControls(): void
+{
+    $outcome = static fn(string $decision, ?int $blockLevel, ?int $retryAfter, string $failureMode): array => [
+        'decision' => $decision,
+        'blockLevel' => $blockLevel,
+        'retryAfter' => $retryAfter,
+        'failureMode' => $failureMode,
+    ];
+
+    requireAdmissionMaterialParity(
+        $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'NORMAL'),
+        $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'NORMAL'),
+        'admission parity allow control',
+    );
+    requireAdmissionMaterialParity(
+        $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 30, 'NORMAL'),
+        $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 30, 'NORMAL'),
+        'admission parity soft-block control',
+    );
+    requireOpenAdmissionControl(
+        $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'NORMAL'),
+        true,
+        'admission open control',
+    );
+
+    expectRequirementFailure(
+        static fn() => requireAdmissionMaterialParity(
+            $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 30, 'NORMAL'),
+            $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 3, 120, 'NORMAL'),
+            'admission parity block-level regression',
+        ),
+        'block-level parity failed',
+        'admission parity class-equal different blockLevel/retryAfter',
+    );
+    expectRequirementFailure(
+        static fn() => requireAdmissionMaterialParity(
+            $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 30, 'NORMAL'),
+            $outcome(RateLimitResultDTO::DECISION_SOFT_BLOCK, 1, 120, 'NORMAL'),
+            'admission parity retry-after regression',
+        ),
+        'retry-after parity failed',
+        'admission parity class-equal different retryAfter',
+    );
+    expectRequirementFailure(
+        static fn() => requireAdmissionMaterialParity(
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'DEGRADED_MODE'),
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'DEGRADED_MODE'),
+            'admission parity both-error regression',
+        ),
+        'did not observe a NORMAL result',
+        'admission parity both_error non-NORMAL',
+    );
+    expectRequirementFailure(
+        static fn() => requireAdmissionMaterialParity(
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'DEGRADED_MODE'),
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'NORMAL'),
+            'admission parity degraded-variant regression',
+        ),
+        'did not observe a NORMAL result',
+        'admission parity degraded_variant',
+    );
+    expectRequirementFailure(
+        static fn() => requireOpenAdmissionControl(
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'DEGRADED_MODE'),
+            true,
+            'admission open-error degraded regression',
+        ),
+        'did not observe a NORMAL ALLOW with a permit',
+        'admission open_error non-NORMAL',
+    );
+    expectRequirementFailure(
+        static fn() => requireOpenAdmissionControl(
+            $outcome(RateLimitResultDTO::DECISION_ALLOW, 0, null, 'NORMAL'),
+            false,
+            'admission open-error missing-permit regression',
+        ),
+        'did not observe a NORMAL ALLOW with a permit',
+        'admission open_error missing permit',
+    );
+}
+
+verifyAdmissionParityDetectorControls();
 
 function deleteRedisKeys(mixed $redis, array $keys): void
 {
@@ -1328,11 +1569,10 @@ $admissionCommand = static fn(bool $success, ?string $permit): RateLimitCommand 
 $admissionContext = static function (string $account, string $ip, ?string $instance = null, ?string $credential = null): RateLimitContextDTO {
     return new RateLimitContextDTO($ip, 'Mozilla/5.0 consumer-admission', $account, ['device' => 'device-' . $account], null, false, [], false, null, clientInstanceId: $instance, admissionCredential: $credential);
 };
-$admissionDecision = static fn(RateLimitResultDTO $r): string => $r->decision === RateLimitResultDTO::DECISION_ALLOW ? 'A' : ($r->decision === RateLimitResultDTO::DECISION_HARD_BLOCK ? 'H' : 'S');
-
 // CVH-1: the variant with its fence never opened decides as login_protection; no admission key is written. Control: fence open.
-$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, string $label) use ($admissionContext, $admissionDecision): string {
-    $decisions = '';
+/** @return list<array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string}> */
+$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, string $label) use ($admissionContext): array {
+    $outcomes = [];
     for ($step = 0; $step < 40; $step++) {
         $command = match ($step % 5) {
             0, 3 => RateLimitCommand::checkOnly('login_protection'),
@@ -1340,26 +1580,28 @@ $cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, stri
             default => RateLimitCommand::recordSuccess('login_protection'),
         };
         $result = $runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command);
-        requireCondition($result->failureMode === 'NORMAL', "CVH-1 ({$label}): step {$step} returned non-NORMAL failureMode {$result->failureMode}.");
-        $decisions .= $admissionDecision($result);
+        $outcome = admissionMaterialOutcome($result);
+        requireNormalAdmissionOutcome($outcome, "CVH-1 ({$label}) step {$step}");
+        $outcomes[] = $outcome;
     }
 
-    return $decisions;
+    return $outcomes;
 };
 $cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()), 'closed-variant');
 $cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()), 'preset');
-requireCondition($cvh1Variant === $cvh1Preset, "CVH-1: the variant behind a closed fence did not decide as login_protection: variant {$cvh1Variant}, preset {$cvh1Preset}.");
+requireCondition(count($cvh1Variant) === count($cvh1Preset), 'CVH-1: variant and preset produced different step counts.');
+foreach ($cvh1Variant as $step => $variantOutcome) {
+    requireAdmissionMaterialParity($variantOutcome, $cvh1Preset[$step], "CVH-1 step {$step}");
+}
 requireCondition(array_values(array_filter(redisKeys($raw), static fn(string $k): bool => str_contains($k, ':adm:'))) === [], 'CVH-1: a closed fence wrote admission state.');
 $cvh1Open = $admissionBuild('cvh1-open', new LoginProtectionAdmissionPolicy());
 requireCondition($cvh1Open instanceof AdmissionFenceControlInterface, 'CVH-1: the composite runtime has no fence control.');
 $cvh1Open->openAdmissionFence('login');
 $cvh1OpenCheck = $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
-requireCondition(
-    $cvh1OpenCheck->decision === RateLimitResultDTO::DECISION_ALLOW
-    && $cvh1OpenCheck->failureMode === 'NORMAL'
-    && is_string($cvh1OpenCheck->metadata?->permit)
-    && $cvh1OpenCheck->metadata->permit !== '',
-    'CVH-1 control: an open fence did not issue a normal admission permit on checkOnly.',
+requireOpenAdmissionControl(
+    admissionMaterialOutcome($cvh1OpenCheck),
+    is_string($cvh1OpenCheck->metadata?->permit) && $cvh1OpenCheck->metadata->permit !== '',
+    'CVH-1 control',
 );
 $cvh1OpenRejectedWithoutPermit = false;
 try {

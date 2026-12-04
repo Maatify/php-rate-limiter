@@ -116,9 +116,37 @@ case "${1:-}" in
     network)
         case "${2:-}" in
             create) exit "${FAKE_NETWORK_CREATE_STATUS:-0}" ;;
+            inspect)
+                if [[ "${FAKE_NETWORK_EXISTS:-0}" == '1' ]]; then
+                    printf '[{"Name":"%s"}]\n' "${3:-}"
+                    exit 0
+                fi
+                if [[ -n "${FAKE_NETWORK_INSPECT_STATUS:-}" && "${FAKE_NETWORK_INSPECT_STATUS}" != '0' ]]; then
+                    printf 'Error response from daemon: network inspect failed\n' >&2
+                    exit "${FAKE_NETWORK_INSPECT_STATUS}"
+                fi
+                printf 'Error: No such network: %s\n' "${3:-}" >&2
+                exit 1
+                ;;
             rm)
                 printf 'NETWORK_RM %s\n' "$*" >> "$DOCKER_LOG"
                 exit "${FAKE_NET_RM_STATUS:-0}"
+                ;;
+        esac
+        ;;
+    container)
+        case "${2:-}" in
+            inspect)
+                if [[ "${FAKE_CONTAINER_EXISTS:-0}" == '1' ]]; then
+                    printf '[{"Id":"fake"}]\n'
+                    exit 0
+                fi
+                if [[ -n "${FAKE_CONTAINER_INSPECT_STATUS:-}" && "${FAKE_CONTAINER_INSPECT_STATUS}" != '0' ]]; then
+                    printf 'Error response from daemon: container inspect failed\n' >&2
+                    exit "${FAKE_CONTAINER_INSPECT_STATUS}"
+                fi
+                printf 'Error: No such container: %s\n' "${3:-}" >&2
+                exit 1
                 ;;
         esac
         ;;
@@ -175,6 +203,7 @@ SH);
         ];
 
         try {
+            @unlink($log);
             $success = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh', '--group', 'php32', '--filter', 'Consumer'],
                 $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
@@ -184,6 +213,7 @@ SH);
             self::assertStringContainsString('PHPUNIT ', $successLog);
             self::assertStringContainsString('--group php32 --filter Consumer', $successLog);
 
+            @unlink($log);
             $phpunitFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
                 $baseEnv + ['FAKE_PHPUNIT_STATUS' => '7', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
@@ -191,6 +221,7 @@ SH);
             self::assertSame(7, $phpunitFailure['code']);
             self::assertStringContainsString('PHPUNIT ', (string) file_get_contents($log));
 
+            @unlink($log);
             $cleanupFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
                 $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '9'],
@@ -199,6 +230,7 @@ SH);
             self::assertStringContainsString('container cleanup failed', $cleanupFailure['stderr']);
             self::assertStringContainsString('NETWORK_RM ', (string) file_get_contents($log));
 
+            @unlink($log);
             $preserveFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
                 $baseEnv + ['FAKE_PHPUNIT_STATUS' => '7', 'FAKE_RM_STATUS' => '9'],
@@ -234,28 +266,73 @@ SH);
             self::assertStringContainsString('NETWORK_RM ', $readinessLog);
 
             @unlink($log);
-            $networkStartFailure = $this->runCmd(
+            $networkAbsentFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_PHPUNIT_STATUS' => '0'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '0', 'FAKE_PHPUNIT_STATUS' => '0'],
             );
-            self::assertSame(5, $networkStartFailure['code']);
-            $networkStartLog = (string) file_get_contents($log);
-            self::assertStringNotContainsString('PHPUNIT ', $networkStartLog);
-            self::assertStringNotContainsString('CONTAINER_RM ', $networkStartLog);
-            self::assertStringNotContainsString('NETWORK_RM ', $networkStartLog);
-            self::assertStringContainsString('network was not created', $networkStartFailure['stderr']);
+            self::assertSame(5, $networkAbsentFailure['code']);
+            $networkAbsentLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('PHPUNIT ', $networkAbsentLog);
+            self::assertStringNotContainsString('CONTAINER_RM ', $networkAbsentLog);
+            self::assertStringNotContainsString('NETWORK_RM ', $networkAbsentLog);
+            self::assertStringContainsString('network was confirmed absent', $networkAbsentFailure['stderr']);
+            self::assertStringContainsString('container creation was not attempted', $networkAbsentFailure['stderr']);
 
             @unlink($log);
-            $redisStartFailure = $this->runCmd(
+            $networkPartialFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
             );
-            self::assertSame(5, $redisStartFailure['code']);
-            $redisStartLog = (string) file_get_contents($log);
-            self::assertStringNotContainsString('PHPUNIT ', $redisStartLog);
-            self::assertStringNotContainsString('CONTAINER_RM ', $redisStartLog);
-            self::assertStringContainsString('NETWORK_RM ', $redisStartLog);
-            self::assertStringContainsString('container was not created', $redisStartFailure['stderr']);
+            self::assertSame(5, $networkPartialFailure['code']);
+            $networkPartialLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('PHPUNIT ', $networkPartialLog);
+            self::assertStringNotContainsString('CONTAINER_RM ', $networkPartialLog);
+            self::assertStringContainsString('NETWORK_RM ', $networkPartialLog);
+            self::assertStringContainsString('Removed the partially created 32-bit Redis network.', $networkPartialFailure['stderr']);
+
+            @unlink($log);
+            $networkInspectError = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_INSPECT_STATUS' => '2', 'FAKE_PHPUNIT_STATUS' => '0'],
+            );
+            self::assertSame(5, $networkInspectError['code']);
+            self::assertStringContainsString('Unable to confirm whether the 32-bit Redis network exists', $networkInspectError['stderr']);
+
+            @unlink($log);
+            $redisAbsentFailure = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_EXISTS' => '0', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+            );
+            self::assertSame(5, $redisAbsentFailure['code']);
+            $redisAbsentLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('PHPUNIT ', $redisAbsentLog);
+            self::assertStringNotContainsString('CONTAINER_RM ', $redisAbsentLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisAbsentLog);
+            self::assertStringContainsString('container was confirmed absent', $redisAbsentFailure['stderr']);
+
+            @unlink($log);
+            $redisPartialFailure = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_EXISTS' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '9'],
+            );
+            self::assertSame(5, $redisPartialFailure['code']);
+            $redisPartialLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('PHPUNIT ', $redisPartialLog);
+            self::assertStringContainsString('CONTAINER_RM ', $redisPartialLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisPartialLog);
+            self::assertStringContainsString('Removed the partially created 32-bit Redis container.', $redisPartialFailure['stderr']);
+            self::assertStringContainsString('network cleanup failed', $redisPartialFailure['stderr']);
+
+            @unlink($log);
+            $redisInspectError = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_INSPECT_STATUS' => '2', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+            );
+            self::assertSame(5, $redisInspectError['code']);
+            $redisInspectLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('CONTAINER_RM ', $redisInspectLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisInspectLog);
+            self::assertStringContainsString('Unable to confirm whether the 32-bit Redis container exists', $redisInspectError['stderr']);
 
             @unlink($log);
             $networkCleanupFailure = $this->runCmd(
@@ -277,7 +354,11 @@ SH);
         $this->writeExecutable($fakeDocker, <<<'SH'
 #!/usr/bin/env bash
 set -u
-printf 'ARG:%s\n' "$@" >> "$DOCKER_LOG"
+printf 'CALL' >> "$DOCKER_LOG"
+for arg in "$@"; do
+    printf '\t%s' "$arg" >> "$DOCKER_LOG"
+done
+printf '\n' >> "$DOCKER_LOG"
 case " $* " in
     *' up '*) exit "${FAKE_UP_STATUS:-0}" ;;
     *' port '*) printf '127.0.0.1:6399\n' ;;
@@ -286,8 +367,31 @@ esac
 exit 0
 SH);
 
+        $assertComposeCalls = static function (string $logPath, string $expectedCompose): void {
+            $lines = array_values(array_filter(explode("\n", trim((string) file_get_contents($logPath))), static fn(string $line): bool => $line !== ''));
+            self::assertCount(3, $lines);
+            $expectedActions = [
+                ['up', '-d', '--wait'],
+                ['port', 'redis', '6379'],
+                ['down', '--volumes', '--remove-orphans'],
+            ];
+            foreach ($expectedActions as $index => $actionTokens) {
+                $parts = explode("\t", $lines[$index]);
+                self::assertSame('CALL', $parts[0]);
+                $argv = array_slice($parts, 1);
+                self::assertCount(8, $argv);
+                self::assertSame('compose', $argv[0]);
+                self::assertSame('-p', $argv[1]);
+                self::assertNotSame('', $argv[2]);
+                self::assertSame('-f', $argv[3]);
+                self::assertSame($expectedCompose, $argv[4]);
+                self::assertSame($actionTokens, array_slice($argv, 5));
+            }
+        };
+
         try {
-            $normalEnv = ['REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
+            $normalEnv = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $fakeDocker,
                 'DOCKER_LOG' => $log,
                 'FAKE_UP_STATUS' => '0',
                 'FAKE_DOWN_STATUS' => '0',
@@ -298,20 +402,30 @@ SH);
             );
             self::assertSame(0, $normal['code'], $normal['stderr']);
             self::assertStringContainsString('CONSUMER:arg with space:6399', $normal['stdout']);
-            $normalLog = (string) file_get_contents($log);
-            self::assertStringContainsString('ARG:' . $this->root . '/docker/redis-integration/compose.yaml', $normalLog);
+            $assertComposeCalls($log, $this->root . '/docker/redis-integration/compose.yaml');
 
             $spaceRoot = $tmp . '/checkout with space';
             mkdir($spaceRoot . '/scripts/ci', 0700, true);
             mkdir($spaceRoot . '/docker/redis-integration', 0700, true);
             self::assertNotFalse(copy($this->root . '/scripts/ci/run-with-redis-service.sh', $spaceRoot . '/scripts/ci/run-with-redis-service.sh'));
             self::assertNotFalse(file_put_contents($spaceRoot . '/docker/redis-integration/compose.yaml', "services: {}\n"));
+
+            @unlink($log);
+            $checkoutOnly = $this->runCmd(
+                ['bash', $spaceRoot . '/scripts/ci/run-with-redis-service.sh', 'bash', '-c', 'printf "CONSUMER:%s:%s\n" "$1" "$REDIS_INTEGRATION_PORT"', '_', 'arg with space'],
+                $normalEnv,
+            );
+            self::assertSame(0, $checkoutOnly['code'], $checkoutOnly['stderr']);
+            self::assertStringContainsString('CONSUMER:arg with space:6399', $checkoutOnly['stdout']);
+            $assertComposeCalls($log, $spaceRoot . '/docker/redis-integration/compose.yaml');
+
             $spaceDocker = $tmp . '/fake docker.sh';
             self::assertNotFalse(copy($fakeDocker, $spaceDocker));
             chmod($spaceDocker, 0755);
             @unlink($log);
 
-            $spacedEnv = ['REDIS_INTEGRATION_DOCKER_BIN' => $spaceDocker,
+            $spacedEnv = [
+                'REDIS_INTEGRATION_DOCKER_BIN' => $spaceDocker,
                 'DOCKER_LOG' => $log,
                 'FAKE_UP_STATUS' => '0',
                 'FAKE_DOWN_STATUS' => '0',
@@ -322,7 +436,7 @@ SH);
             );
             self::assertSame(0, $spaced['code'], $spaced['stderr']);
             self::assertStringContainsString('CONSUMER:arg with space:6399', $spaced['stdout']);
-            self::assertStringContainsString('ARG:' . $spaceRoot . '/docker/redis-integration/compose.yaml', (string) file_get_contents($log));
+            $assertComposeCalls($log, $spaceRoot . '/docker/redis-integration/compose.yaml');
         } finally {
             $this->removeDir($tmp);
         }
@@ -523,6 +637,18 @@ fi
 exec "__REAL_HASH__" "$@"
 SH,
         ));
+        $realRm = trim((string) shell_exec('command -v rm 2>/dev/null'));
+        self::assertNotSame('', $realRm);
+        $this->writeExecutable($bin . '/rm', str_replace('__REAL_RM__', $realRm, <<<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'rm %s\n' "$*" >> "$COMPOSER_LOG"
+if [[ -n "${FAKE_RM_BACKUP_STATUS:-}" && "$*" == *'maatify-composer-json.'* ]]; then
+    printf 'injected backup rm failure\n' >&2
+    exit "${FAKE_RM_BACKUP_STATUS}"
+fi
+exec "__REAL_RM__" "$@"
+SH));
         self::assertNotFalse(copy($this->root . '/tests/Support/Redis/fake-docker.sh', $work . '/fake-docker.sh'));
         chmod($work . '/fake-docker.sh', 0755);
 
@@ -852,6 +978,18 @@ fi
 exec "__REAL_HASH__" "$@"
 SH,
         ));
+        $realRm = trim((string) shell_exec('command -v rm 2>/dev/null'));
+        self::assertNotSame('', $realRm);
+        $this->writeExecutable($bin . '/rm', str_replace('__REAL_RM__', $realRm, <<<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'rm %s\n' "$*" >> "$COMPOSER_LOG"
+if [[ -n "${FAKE_RM_BACKUP_STATUS:-}" && "$*" == *'maatify-composer-json.'* ]]; then
+    printf 'injected backup rm failure\n' >&2
+    exit "${FAKE_RM_BACKUP_STATUS}"
+fi
+exec "__REAL_RM__" "$@"
+SH));
 
         return ['work' => $work, 'bin' => $bin, 'log' => $log, 'json' => $original, 'lock' => "fixture-lock\n"];
     }
@@ -984,6 +1122,35 @@ SH,
             self::assertSame(1, $originalHashFailure['code']);
             self::assertStringContainsString("Unable to compute SHA-256 digest for 'composer.json'", $originalHashFailure['stderr']);
             self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
+
+            @unlink($harness['log']);
+            $backupRemoveOnSuccess = $this->runComposerUpdateScript(
+                $harness,
+                ['FAKE_UPDATE_MUTATE' => '1', 'FAKE_UPDATE_STATUS' => '0', 'FAKE_RM_BACKUP_STATUS' => '9'],
+            );
+            self::assertSame(1, $backupRemoveOnSuccess['code']);
+            self::assertStringContainsString('Unable to remove the composer.json backup', $backupRemoveOnSuccess['stderr']);
+            self::assertStringContainsString('retained', $backupRemoveOnSuccess['stderr']);
+            self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
+            self::assertStringNotContainsString('composer show --no-ansi', (string) file_get_contents($harness['log']));
+            self::assertCount(1, $this->retainedBackups($harness));
+            foreach ($this->retainedBackups($harness) as $backup) {
+                @unlink($backup);
+            }
+
+            @unlink($harness['log']);
+            $backupRemovePreservesFailure = $this->runComposerUpdateScript(
+                $harness,
+                ['FAKE_UPDATE_MUTATE' => '1', 'FAKE_UPDATE_STATUS' => '7', 'FAKE_RM_BACKUP_STATUS' => '9'],
+            );
+            self::assertSame(7, $backupRemovePreservesFailure['code']);
+            self::assertStringContainsString('Unable to remove the composer.json backup', $backupRemovePreservesFailure['stderr']);
+            self::assertStringContainsString('retained', $backupRemovePreservesFailure['stderr']);
+            self::assertSame($harness['json'], (string) file_get_contents($harness['work'] . '/composer.json'));
+            self::assertCount(1, $this->retainedBackups($harness));
+            foreach ($this->retainedBackups($harness) as $backup) {
+                @unlink($backup);
+            }
         } finally {
             $this->removeDir($harness['work']);
         }
@@ -1000,8 +1167,11 @@ SH,
         $this->writeExecutable($runner, <<<'SH'
 #!/usr/bin/env bash
 set -u
-printf 'phpunit %s\n' "$*" >> "$PHPUNIT_LOG"
-printf 'HOST=%s PORT=%s\n' "${REDIS_INTEGRATION_HOST:-}" "${REDIS_INTEGRATION_PORT:-}" >> "$PHPUNIT_LOG"
+printf 'ARGC=%d' "$#" >> "$PHPUNIT_LOG"
+for arg in "$@"; do
+    printf '\t%s' "$arg" >> "$PHPUNIT_LOG"
+done
+printf '\nHOST=%s PORT=%s\n' "${REDIS_INTEGRATION_HOST:-}" "${REDIS_INTEGRATION_PORT:-}" >> "$PHPUNIT_LOG"
 exit "${FAKE_PHPUNIT_STATUS:-0}"
 SH);
         $baseEnv = [
@@ -1011,6 +1181,7 @@ SH);
 
         try {
             $selections = [
+                [],
                 ['--testsuite', 'Unit'],
                 ['--exclude-group', 'archive'],
                 ['--testsuite', 'Integration'],
@@ -1021,8 +1192,11 @@ SH);
                 $result = $this->runCmd(array_merge(['bash', $script], $selection), $baseEnv, $tmp);
                 self::assertSame(0, $result['code'], $result['stderr']);
                 $logged = (string) file_get_contents($log);
-                self::assertStringContainsString('phpunit ' . implode(' ', $selection), $logged);
-                self::assertStringContainsString('HOST=127.0.0.1 PORT=6379', $logged);
+                $lines = explode("\n", trim($logged));
+                $expectedArgLine = 'ARGC=' . count($selection) . ($selection === [] ? '' : "\t" . implode("\t", $selection));
+                self::assertCount(2, $lines);
+                self::assertSame($expectedArgLine, $lines[0]);
+                self::assertSame('HOST=127.0.0.1 PORT=6379', $lines[1]);
             }
 
             @unlink($log);
@@ -1032,7 +1206,7 @@ SH);
                 $tmp,
             );
             self::assertSame(7, $runnerFailure['code']);
-            self::assertStringContainsString('phpunit --testsuite Unit', (string) file_get_contents($log));
+            self::assertStringContainsString("ARGC=2\t--testsuite\tUnit", (string) file_get_contents($log));
 
             @unlink($log);
             $teardownFailure = $this->runCmd(
@@ -1041,7 +1215,7 @@ SH);
                 $tmp,
             );
             self::assertSame(9, $teardownFailure['code']);
-            self::assertStringContainsString('phpunit --testsuite Unit', (string) file_get_contents($log));
+            self::assertStringContainsString("ARGC=2\t--testsuite\tUnit", (string) file_get_contents($log));
 
             @unlink($log);
             $preserveFailure = $this->runCmd(
@@ -1058,7 +1232,9 @@ SH);
                 $baseEnv,
                 $tmp,
             );
-            self::assertNotSame(0, $missingRunner['code']);
+            self::assertContains($missingRunner['code'], [1, 127]);
+            self::assertStringContainsString('vendor/bin/phpunit', $missingRunner['stderr']);
+            self::assertFileDoesNotExist($log);
 
             foreach (['0', ''] as $override) {
                 @unlink($log);

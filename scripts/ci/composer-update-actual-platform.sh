@@ -71,7 +71,15 @@ restore_composer_json() {
         fi
         return 1
     fi
-    rm -f "$ORIG_BACKUP"
+    local remove_status=0
+    rm -f "$ORIG_BACKUP" || remove_status=$?
+    if (( remove_status != 0 )); then
+        echo "FAIL: Unable to remove the composer.json backup '$ORIG_BACKUP'; it was retained (status $remove_status)." >&2
+        if (( rc != 0 )); then
+            return "$rc"
+        fi
+        return 1
+    fi
     return "$rc"
 }
 trap restore_composer_json EXIT

@@ -69,7 +69,7 @@ composer test:unit
 composer test:integration
 composer test:core
 composer test:archive
-bash scripts/ci/run-phpunit-32bit.sh
+bash scripts/ci/run-phpunit-32bit.sh --group php32
 composer audit --no-interaction --abandoned=fail
 bash scripts/ci/run-consumer-verification.sh
 bash scripts/ci/check-php-syntax.sh
@@ -97,9 +97,11 @@ both PHP `ext-pcntl` (for forked PHP worker concurrency proofs) and PHP
 `ext-redis` (`RedisFullCapabilityStoreExtRedisIntegrationTest` fails explicitly
 if `ext-redis` is absent under Redis orchestration); neither `ext-pcntl`,
 `ext-redis`, nor Predis is a package runtime dependency in `composer.json`.
-`bash scripts/ci/run-phpunit-32bit.sh` runs PHPUnit on an actual 32-bit PHP
+`bash scripts/ci/run-phpunit-32bit.sh --group php32` runs PHPUnit on an actual 32-bit PHP
 (`linux/386`) container against an isolated Redis container (requires Docker with
-`linux/386` emulation/support).
+`linux/386` emulation/support). The bare script forwards its arguments to PHPUnit,
+so omitting `--group php32` runs the unfiltered suite on the 32-bit runtime rather
+than the dedicated CI lane.
 System tests are included
 in the full `composer test` run and protect end-to-end engine workflows and
 behavioral contracts.
@@ -159,6 +161,13 @@ The CI verification mapping is intentionally split across its gates:
 
 The `check-php-runtime-security.php` check is a standalone guard over the technical PHP floor and
 the selected security floor, while `test-php-security-and-boundary.php` exercises the boundary controls.
+Run both local equivalents directly:
+
+```bash
+php scripts/ci/check-php-runtime-security.php
+php scripts/ci/test-php-security-and-boundary.php
+```
+
 `composer-update-actual-platform.sh` verifies dependency resolution against the actual local PHP platform;
 it is not a substitute for the dedicated 32-bit job or for running the Unit suite without Redis/Docker.
 `ext-redis` is a verification prerequisite for the Redis-backed Integration and Consumer Verification
