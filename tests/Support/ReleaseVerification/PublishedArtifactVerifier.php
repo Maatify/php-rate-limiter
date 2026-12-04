@@ -540,14 +540,14 @@ final class PublishedArtifactVerifier
         $target = self::text($evidence, 'target_version');
         $sha = self::text($evidence, 'candidate_sha');
 
-        if ($expectedTarget !== null && $expectedTarget !== '' && $expectedTarget !== $target) {
+        if ($expectedTarget !== null && $expectedTarget !== $target) {
             return [
                 'status' => 'FAIL',
                 'message' => sprintf('Caller target version "%s" does not match qualification evidence target "%s".', $expectedTarget, $target),
             ];
         }
 
-        if ($expectedSha !== null && $expectedSha !== '' && strtolower($expectedSha) !== strtolower($sha)) {
+        if ($expectedSha !== null && (! ReleaseContract::isSha($expectedSha) || strtolower($expectedSha) !== strtolower($sha))) {
             return [
                 'status' => 'FAIL',
                 'message' => sprintf('Caller qualified SHA "%s" does not match qualification evidence candidate SHA "%s".', $expectedSha, $sha),
@@ -568,8 +568,11 @@ final class PublishedArtifactVerifier
      */
     public function evaluateChannelBinding(string $qualifiedChannel, ?string $requestedRepository): array
     {
-        if ($requestedRepository !== null && trim($requestedRepository) !== '') {
-            if (ReleaseContract::normalizeChannel($requestedRepository) !== ReleaseContract::normalizeChannel($qualifiedChannel)) {
+        if ($requestedRepository !== null) {
+            if (
+                ! ReleaseContract::isValidChannel($requestedRepository)
+                || ReleaseContract::normalizeChannel($requestedRepository) !== ReleaseContract::normalizeChannel($qualifiedChannel)
+            ) {
                 return [
                     'status' => 'FAIL',
                     'message' => sprintf(
@@ -793,11 +796,25 @@ final class PublishedArtifactVerifier
         // 2. Qualified Release Reference Correspondence (Must Prove the SHA)
         $observed = $mode === 'dist' ? $dist : ($mode === 'source' ? $source : null);
         $observedRef = $observed['reference'] ?? null;
+        $lockObserved = ($lockPkg !== null && ($mode === 'dist' || $mode === 'source'))
+            ? $this->describeReference($lockPkg[$mode] ?? null)
+            : null;
+        $lockRef = $lockObserved['reference'] ?? null;
 
         if ($observedRef === null || $observedRef === '') {
             $checks['qualified_reference'] = [
                 'status' => 'FAIL',
                 'message' => 'Installed package metadata does not expose an exact commit or tag reference.',
+            ];
+        } elseif ($lockPkg !== null && ($mode === 'dist' || $mode === 'source') && ($lockRef === null || $lockRef === '' || strtolower($lockRef) !== strtolower($observedRef))) {
+            $checks['qualified_reference'] = [
+                'status' => 'FAIL',
+                'message' => sprintf(
+                    'Contradictory selected-delivery reference between installed.json ("%s") and composer.lock ("%s") for mode "%s".',
+                    $observedRef,
+                    $lockRef ?? 'missing',
+                    $mode,
+                ),
             ];
         } elseif (strtolower($observedRef) !== strtolower($qualifiedSha)) {
             $checks['qualified_reference'] = [
@@ -898,7 +915,7 @@ final class PublishedArtifactVerifier
                     'status' => 'FAIL',
                     'message' => sprintf('Installed composer.json license is "%s", expected "%s".', $instLicense, self::EXPECTED_LICENSE),
                 ];
-            } elseif (isset($parsed['version'])) {
+            } elseif (array_key_exists('version', $parsed)) {
                 $checks['installed_composer_manifest'] = [
                     'status' => 'FAIL',
                     'message' => 'Installed composer.json must not declare a static version property.',
@@ -1223,14 +1240,47 @@ final class PublishedArtifactVerifier
      */
     private function resolveInstalledPath(string $root, array $installedPkg, string $package): ?string
     {
-        $installPath = $installedPkg['install-path'] ?? null;
-        $expected = realpath($root . '/vendor/' . $package);
-        if (! is_string($installPath) || $installPath === '') {
-            return $expected === false ? null : $expected;
+        $realRoot = realpath($root);
+        if ($realRoot === false) {
+            return null;
         }
-        $resolved = realpath($root . '/vendor/composer/' . $installPath);
-        $vendor = realpath($root . '/vendor');
-        if ($resolved === false || $vendor === false || ! str_starts_with($resolved, $vendor . '/') || ($expected !== false && $expected !== $resolved)) {
+        $rawVendor = $root . '/vendor';
+        if (is_link($rawVendor)) {
+            return null;
+        }
+        $vendor = realpath($rawVendor);
+        if ($vendor === false || ! str_starts_with($vendor, $realRoot . '/')) {
+            return null;
+        }
+        $cursor = $rawVendor;
+        foreach (explode('/', $package) as $segment) {
+            $cursor .= '/' . $segment;
+            if (is_link($cursor)) {
+                return null;
+            }
+        }
+        $expected = realpath($root . '/vendor/' . $package);
+        if ($expected === false || ! str_starts_with($expected, $vendor . '/')) {
+            return null;
+        }
+        $installPath = $installedPkg['install-path'] ?? null;
+        if (! is_string($installPath) || $installPath === '') {
+            return $expected;
+        }
+        if (is_link($rawVendor . '/composer')) {
+            return null;
+        }
+        $rawResolved = $root . '/vendor/composer/' . $installPath;
+        if (is_link($rawResolved)) {
+            return null;
+        }
+        $resolved = realpath($rawResolved);
+        if (
+            $resolved === false
+            || ! str_starts_with($resolved, $realRoot . '/')
+            || ! str_starts_with($resolved, $vendor . '/')
+            || $expected !== $resolved
+        ) {
             return null;
         }
 

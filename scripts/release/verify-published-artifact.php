@@ -56,19 +56,44 @@ HELP);
 
 $verifier = new PublishedArtifactVerifier();
 
+// Preserve explicit empty/bare/duplicate assertions that getopt(::) either turns into false, drops on '=', or collapses.
+/** @var list<string> $rawArgv */
+$rawArgv = is_array($_SERVER['argv'] ?? null) ? array_values(array_filter($_SERVER['argv'], 'is_string')) : [];
+$extractOptionalAssertion = static function (string $name) use ($options, $rawArgv): ?string {
+    $prefix = '--' . $name;
+    $rawMatches = [];
+    foreach (array_slice($rawArgv, 1) as $arg) {
+        if ($arg === $prefix || str_starts_with($arg, $prefix . '=')) {
+            $rawMatches[] = str_starts_with($arg, $prefix . '=') ? substr($arg, strlen($prefix) + 1) : '';
+        }
+    }
+    if ($rawMatches !== []) {
+        if (count($rawMatches) > 1) {
+            return '';
+        }
+
+        return $rawMatches[0];
+    }
+    if (array_key_exists($name, $options)) {
+        return is_string($options[$name]) ? $options[$name] : '';
+    }
+
+    return null;
+};
+
 $verifyOptions = [
-    'qualification_evidence_file' => (string) $qualificationEvidenceFile,
-    'package' => isset($options['package']) ? (string) $options['package'] : PublishedArtifactVerifier::DEFAULT_PACKAGE_NAME,
-    'target' => isset($options['target']) ? (string) $options['target'] : null,
-    'qualified_sha' => isset($options['qualified-sha']) ? (string) $options['qualified-sha'] : null,
-    'composer_repository' => isset($options['composer-repository']) ? (string) $options['composer-repository'] : null,
+    'qualification_evidence_file' => $qualificationEvidenceFile,
+    'package' => $extractOptionalAssertion('package') ?? PublishedArtifactVerifier::DEFAULT_PACKAGE_NAME,
+    'target' => $extractOptionalAssertion('target'),
+    'qualified_sha' => $extractOptionalAssertion('qualified-sha'),
+    'composer_repository' => $extractOptionalAssertion('composer-repository'),
     'repo_path' => (string) realpath(__DIR__ . '/../..'),
     'keep_temp' => isset($options['keep-temp']),
 ];
 
 $result = $verifier->verifyQualifying($verifyOptions, $reportDestination);
 
-$format = isset($options['format']) ? strtolower((string) $options['format']) : 'summary';
+$format = is_string($options['format'] ?? null) ? strtolower($options['format']) : 'summary';
 
 if ($format === 'json') {
     fwrite(STDOUT, (string) json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
@@ -90,8 +115,10 @@ if ($result['installed_path'] !== '') {
     fwrite(STDOUT, sprintf("  Installed package path: %s\n", $result['installed_path']));
 }
 $audit = $result['composer_audit'];
-fwrite(STDOUT, sprintf("  Composer version: %s\n", (string) ($audit['composer_version'] ?? 'UNKNOWN')));
-fwrite(STDOUT, sprintf("  Approved channel (qualification-bound): %s\n", (string) ($audit['effective_repository'] ?? 'UNKNOWN')));
+$composerVersion = is_string($audit['composer_version'] ?? null) ? $audit['composer_version'] : 'UNKNOWN';
+$effectiveRepo = is_string($audit['effective_repository'] ?? null) ? $audit['effective_repository'] : 'UNKNOWN';
+fwrite(STDOUT, sprintf("  Composer version: %s\n", $composerVersion));
+fwrite(STDOUT, sprintf("  Approved channel (qualification-bound): %s\n", $effectiveRepo));
 
 foreach ($result['checks'] as $name => $check) {
     fwrite(STDOUT, sprintf("  [%s] %s: %s\n", $check['status'], $name, $check['message']));

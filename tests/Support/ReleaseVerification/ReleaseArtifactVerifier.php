@@ -79,8 +79,8 @@ final class ReleaseArtifactVerifier
     public function verify(array $options): array
     {
         $startedAt = gmdate('Y-m-d\TH:i:s\Z');
-        $target = trim($options['target']);
-        $candidateSha = trim($options['candidate_sha']);
+        $target = $options['target'];
+        $candidateSha = $options['candidate_sha'];
         $repoPath = realpath($options['repo_path'] ?? (string) getcwd());
         if ($repoPath === false || ! is_dir($repoPath)) {
             throw new RuntimeException('Invalid repository path provided: ' . ($options['repo_path'] ?? ''));
@@ -577,7 +577,7 @@ final class ReleaseArtifactVerifier
             ];
         }
 
-        if (isset($manifest['version'])) {
+        if (array_key_exists('version', $manifest)) {
             return [
                 'status' => 'FAIL',
                 'message' => 'composer.json MUST NOT declare a static "version" field; versions are governed by Git tags.',
@@ -618,7 +618,7 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Scans the given tree for prohibited artifacts and invalid export exclusions.
+     * Scans the given tree for prohibited artifacts.
      *
      * @return array{status: 'PASS'|'FAIL', message: string, details?: list<string>}
      */
@@ -628,15 +628,6 @@ final class ReleaseArtifactVerifier
         foreach (ReleaseContract::listFiles($repoPath) as $file) {
             if (ReleaseContract::isForbiddenPath($file)) {
                 $forbiddenFound[] = $file;
-            }
-        }
-
-        if (file_exists($repoPath . '/.gitattributes')) {
-            $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
-            foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
-                if (preg_match('/^' . preg_quote($rf, '/') . '\/?\s+.*export-ignore/m', $gitAttr)) {
-                    $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
-                }
             }
         }
 
@@ -650,7 +641,7 @@ final class ReleaseArtifactVerifier
 
         return [
             'status' => 'PASS',
-            'message' => 'Distribution safety verified: no forbidden artifacts or invalid export exclusions.',
+            'message' => 'Distribution safety verified: no forbidden tracked artifacts.',
         ];
     }
 
@@ -697,11 +688,14 @@ final class ReleaseArtifactVerifier
             if ($treeDir === null) {
                 $treeDir = $work . '/tree';
                 mkdir($treeDir, 0777, true);
-                $git->exportTree($candidateSha, $treeDir);
+                $exported = $git->exportTree($candidateSha, $treeDir);
+                $trackedFiles = $exported['files'];
+            } else {
+                $trackedFiles = $git->listFiles($candidateSha);
             }
 
             $requiredFiles = array_values(array_filter(
-                ReleaseContract::listFiles($treeDir),
+                $trackedFiles,
                 static fn(string $p): bool => self::isRequiredPath($p),
             ));
             if ($requiredFiles === []) {
@@ -1270,11 +1264,15 @@ final class ReleaseArtifactVerifier
                 $fullName = $prefix !== '' ? $prefix . '/' . $name : $name;
 
                 $paddedSize = (int) (ceil($size / 512) * 512);
-                $data = $paddedSize > 0 ? fread($fh, $paddedSize) : '';
-                if ($paddedSize > 0 && ($data === false || strlen($data) !== $paddedSize)) {
-                    return ['error' => 'truncated tar data block', 'entries' => []];
+                if ($paddedSize > 0) {
+                    $data = fread($fh, $paddedSize);
+                    if ($data === false || strlen($data) !== $paddedSize) {
+                        return ['error' => 'truncated tar data block', 'entries' => []];
+                    }
+                    $payload = $size > 0 ? substr($data, 0, $size) : '';
+                } else {
+                    $payload = '';
                 }
-                $payload = $size > 0 && is_string($data) ? substr($data, 0, $size) : '';
 
                 if ($typeFlag === 'g') {
                     $pax = $this->parsePaxRecords($payload);
@@ -1508,6 +1506,7 @@ final class ReleaseArtifactVerifier
         preg_match_all('/^## \[([^\]]+)\](.*)$/m', $changelogContent, $headingMatches, PREG_SET_ORDER);
         $unreleasedIndices = [];
         $targetIndices = [];
+        $targetTrailingFound = [];
         $versionedHeadings = [];
 
         foreach ($headingMatches as $idx => $match) {
@@ -1517,10 +1516,20 @@ final class ReleaseArtifactVerifier
                 $unreleasedIndices[] = $idx;
             } else {
                 $versionedHeadings[] = ['idx' => $idx, 'name' => $headingName, 'trailing' => $trailing];
-                if ($headingName === $target && $trailing === '') {
+                if ($headingName === $target) {
                     $targetIndices[] = $idx;
+                    if ($trailing !== '') {
+                        $targetTrailingFound[] = $trailing;
+                    }
                 }
             }
+        }
+
+        if ($targetTrailingFound !== []) {
+            return [
+                'status' => 'FAIL',
+                'message' => sprintf('CHANGELOG.md target section "[%s]" must be an exact undated heading without trailing suffix ("%s").', $target, $targetTrailingFound[0]),
+            ];
         }
 
         if (count($unreleasedIndices) > 1) {

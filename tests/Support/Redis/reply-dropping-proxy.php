@@ -100,7 +100,7 @@ while (true) {
                         }
                     }
                 }
-            } elseif ($armed && $dropsLeft > 0) {
+            } elseif ($armed) {
                 // Redis answered the save: the answer is discarded and the client side is closed.
                 $dropsLeft--;
                 fclose($client);
