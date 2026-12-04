@@ -130,6 +130,29 @@ function requireAdmissionMaterialParity(array $variant, array $preset, string $l
     }
 }
 
+/**
+ * @param callable(RateLimitContextDTO, RateLimitCommand): RateLimitResultDTO $limitFn
+ * @param callable(string, string): RateLimitContextDTO $contextFactory
+ * @return list<array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string}>
+ */
+function playCvh1AdmissionSequence(callable $limitFn, callable $contextFactory, string $label): array
+{
+    $outcomes = [];
+    for ($step = 0; $step < 40; $step++) {
+        $command = match ($step % 5) {
+            0, 3 => RateLimitCommand::checkOnly('login_protection'),
+            1, 2 => RateLimitCommand::recordFailure('login_protection'),
+            default => RateLimitCommand::recordSuccess('login_protection'),
+        };
+        $result = $limitFn($contextFactory('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command);
+        $outcome = admissionMaterialOutcome($result);
+        requireNormalAdmissionOutcome($outcome, "CVH-1 ({$label}) step {$step}");
+        $outcomes[] = $outcome;
+    }
+
+    return $outcomes;
+}
+
 /** @param array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string} $outcome */
 function requireOpenAdmissionControl(array $outcome, bool $hasPermit, string $label): void
 {
@@ -270,7 +293,6 @@ function redisStateSnapshot(mixed $redis, array $keys): array
 {
     $snapshot = [];
     foreach ($keys as $key) {
-        $observedBeforeMs = monotonicMillis();
         $type = (string) $redis->execute(['TYPE', $key]);
         $value = match ($type) {
             'string' => $redis->execute(['GET', $key]),
@@ -280,12 +302,17 @@ function redisStateSnapshot(mixed $redis, array $keys): array
             'list' => $redis->execute(['LRANGE', $key, '0', '-1']),
             default => null,
         };
-        $pttl = (int) $redis->execute(['PTTL', $key]);
+        $observedBeforeMs = monotonicMillis();
+        $rawPttl = $redis->execute(['PTTL', $key]);
+        $observedAfterMs = monotonicMillis();
+        if (! is_int($rawPttl)) {
+            throw new RuntimeException(sprintf('Snapshot PTTL for key %s returned non-integer reply (%s).', $key, get_debug_type($rawPttl)));
+        }
         $snapshot[$key] = [
             'type' => $type,
-            'pttl' => $pttl,
+            'pttl' => $rawPttl,
             'observedBeforeMs' => $observedBeforeMs,
-            'observedAfterMs' => monotonicMillis(),
+            'observedAfterMs' => $observedAfterMs,
             'value' => $value,
         ];
     }
@@ -372,13 +399,13 @@ function findPauseState(array $snapshot, int $now): ?array
  * Requires a Redis key set to be read-only across two measured observations.
  *
  * Each PTTL reading bounds the key's absolute expiry deadline: if PTTL is `p`
- * and the read happened between monotonic instants `b` and `a`, the deadline
- * lies in `[b + p, a + p]` (PTTL truncates sub-millisecond remainders, so the
- * interval is widened by one millisecond). A read-only observation must produce
- * overlapping deadline intervals. Any extension or shortening — including one
- * that is small in absolute terms, or one hidden inside a fixed tolerance —
- * moves the deadline outside the observed interval. Persistent keys (`-1`) must
- * stay persistent, and a missing or unreadable baseline/after TTL is not a
+ * and the PTTL read itself happened between monotonic instants `b` and `a`, the
+ * deadline lies in `[b + p, a + p + 1]` (accounting for PTTL sub-millisecond
+ * truncation). A read-only observation proves the baseline and after deadline
+ * intervals overlap within the measured PTTL observation resolution and rejects
+ * disjoint deadline ranges; it does not claim an exact guarantee at finer
+ * resolution than the PTTL observation window itself. Persistent keys (`-1`)
+ * must stay persistent, and a missing or unreadable baseline/after TTL is not a
  * qualifying read-only observation.
  *
  * @param array<string, array{type:string, pttl:int, observedBeforeMs:int, observedAfterMs:int, value:mixed}> $before
@@ -600,6 +627,41 @@ function verifyReadOnlySnapshotDetectorControls(): void
         'observation time moved backwards',
         'snapshot detector after clock regression',
     );
+
+    $snapshotRedis = static fn(mixed $pttlReply, int $typeDelayMs = 0): object => new class ($pttlReply, $typeDelayMs) {
+        public function __construct(private readonly mixed $pttlReply, private readonly int $typeDelayMs) {}
+
+        /** @param array<int|string, mixed> $command */
+        public function execute(array $command): mixed
+        {
+            $op = strtoupper((string) ($command[0] ?? ''));
+            if ($op === 'TYPE') {
+                if ($this->typeDelayMs > 0) {
+                    usleep($this->typeDelayMs * 1_000);
+                }
+                return 'string';
+            }
+            if ($op === 'GET') {
+                return 'v';
+            }
+            if ($op === 'PTTL') {
+                return $this->pttlReply;
+            }
+            return null;
+        }
+    };
+    foreach (['null' => null, 'non-numeric' => 'oops', 'string-int' => '-1'] as $kind => $reply) {
+        expectRequirementFailure(
+            static fn() => redisStateSnapshot($snapshotRedis($reply), ['k']),
+            'non-integer reply',
+            'snapshot PTTL non-integer reply (' . $kind . ')',
+        );
+    }
+    $persistentSnap = redisStateSnapshot($snapshotRedis(-1), ['k']);
+    requireCondition($persistentSnap['k']['pttl'] === -1, 'snapshot PTTL native -1 was not preserved.');
+    $delayedSnap = redisStateSnapshot($snapshotRedis(10_000, 15), ['k']);
+    $pttlSpanMs = $delayedSnap['k']['observedAfterMs'] - $delayedSnap['k']['observedBeforeMs'];
+    requireCondition($pttlSpanMs >= 0 && $pttlSpanMs < 15, 'snapshot PTTL bracket included preceding TYPE work (' . $pttlSpanMs . 'ms).');
 }
 
 /** Permanent negative controls for the strict Redis key inventory reader. */
@@ -720,6 +782,26 @@ function verifyAdmissionParityDetectorControls(): void
         'did not observe a NORMAL ALLOW with a permit',
         'admission open_error missing permit',
     );
+
+    $dummyContext = static fn(string $account, string $ip): RateLimitContextDTO => new RateLimitContextDTO($ip, 'Mozilla/5.0', $account);
+    $throwingLimit = static function (RateLimitContextDTO $ctx, RateLimitCommand $cmd): RateLimitResultDTO {
+        throw new \Maatify\RateLimiter\Exception\BackendFailureException('injected invocation failure');
+    };
+    $bothThrowPropagated = false;
+    try {
+        playCvh1AdmissionSequence($throwingLimit, $dummyContext, 'both-throw-variant');
+    } catch (RateLimiterException) {
+        $bothThrowPropagated = true;
+    }
+    requireCondition($bothThrowPropagated, 'CVH-1 both_error exception was swallowed instead of propagating.');
+
+    $openThrowPropagated = false;
+    try {
+        $throwingLimit($dummyContext('open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
+    } catch (RateLimiterException) {
+        $openThrowPropagated = true;
+    }
+    requireCondition($openThrowPropagated, 'CVH-1 open_error exception was swallowed instead of propagating.');
 }
 
 verifyAdmissionParityDetectorControls();
@@ -1570,25 +1652,18 @@ $admissionContext = static function (string $account, string $ip, ?string $insta
     return new RateLimitContextDTO($ip, 'Mozilla/5.0 consumer-admission', $account, ['device' => 'device-' . $account], null, false, [], false, null, clientInstanceId: $instance, admissionCredential: $credential);
 };
 // CVH-1: the variant with its fence never opened decides as login_protection; no admission key is written. Control: fence open.
-/** @return list<array{decision:string, blockLevel:?int, retryAfter:?int, failureMode:string}> */
-$cvh1Play = static function (CompositeRateLimiterRuntimeInterface $runtime, string $label) use ($admissionContext): array {
-    $outcomes = [];
-    for ($step = 0; $step < 40; $step++) {
-        $command = match ($step % 5) {
-            0, 3 => RateLimitCommand::checkOnly('login_protection'),
-            1, 2 => RateLimitCommand::recordFailure('login_protection'),
-            default => RateLimitCommand::recordSuccess('login_protection'),
-        };
-        $result = $runtime->limit($admissionContext('cvh1-' . ($step % 4), '198.51.100.' . (20 + $step % 4)), $command);
-        $outcome = admissionMaterialOutcome($result);
-        requireNormalAdmissionOutcome($outcome, "CVH-1 ({$label}) step {$step}");
-        $outcomes[] = $outcome;
-    }
-
-    return $outcomes;
-};
-$cvh1Variant = $cvh1Play($admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy()), 'closed-variant');
-$cvh1Preset = $cvh1Play($admissionBuild('cvh1-preset', new LoginProtectionPolicy()), 'preset');
+$cvh1VariantRuntime = $admissionBuild('cvh1-variant', new LoginProtectionAdmissionPolicy());
+$cvh1PresetRuntime = $admissionBuild('cvh1-preset', new LoginProtectionPolicy());
+$cvh1Variant = playCvh1AdmissionSequence(
+    static fn(RateLimitContextDTO $ctx, RateLimitCommand $cmd): RateLimitResultDTO => $cvh1VariantRuntime->limit($ctx, $cmd),
+    $admissionContext,
+    'closed-variant',
+);
+$cvh1Preset = playCvh1AdmissionSequence(
+    static fn(RateLimitContextDTO $ctx, RateLimitCommand $cmd): RateLimitResultDTO => $cvh1PresetRuntime->limit($ctx, $cmd),
+    $admissionContext,
+    'preset',
+);
 requireCondition(count($cvh1Variant) === count($cvh1Preset), 'CVH-1: variant and preset produced different step counts.');
 foreach ($cvh1Variant as $step => $variantOutcome) {
     requireAdmissionMaterialParity($variantOutcome, $cvh1Preset[$step], "CVH-1 step {$step}");

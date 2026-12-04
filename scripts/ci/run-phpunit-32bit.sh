@@ -14,6 +14,7 @@ if [[ -z "$docker_bin" || ! -x "$docker_bin" ]]; then
 fi
 
 suffix="${RANDOM}-${RANDOM}-$$"
+owner_label="maatify.php32.run=${suffix}"
 network="maatify-rl-php32-${suffix}"
 redis_name="maatify-rl-php32-redis-${suffix}"
 image="maatify-rl-php32:local"
@@ -23,8 +24,8 @@ redis_started=0
 redis_attempted=0
 
 # Distinguishes a confirmed absent resource (1) from an inspection that could
-# not establish absence (2). A failed create/start command alone cannot prove
-# that the resource was never created.
+# not establish absence (2). Only resource-specific absence diagnostics for
+# the named target confirm absence; unrelated errors fail closed.
 probe_resource() {
     local kind="$1"
     local name="$2"
@@ -34,83 +35,109 @@ probe_resource() {
     if (( status == 0 )); then
         return 0
     fi
-    case "$output" in
-        *'No such object'*|*'No such container'*|*'No such network'*|*'not found'*|*'does not exist'*) return 1 ;;
-        *) return 2 ;;
+    case "$kind" in
+        container)
+            case "$output" in
+                *"No such container: ${name}"*|*"No such object: ${name}"*) return 1 ;;
+                *) return 2 ;;
+            esac
+            ;;
+        network)
+            case "$output" in
+                *"No such network: ${name}"*|*"network ${name} not found"*|*"No such object: ${name}"*) return 1 ;;
+                *) return 2 ;;
+            esac
+            ;;
+        *)
+            return 2
+            ;;
     esac
+}
+
+# Confirms whether an existing resource carries this invocation's ownership label.
+resource_owned_by_run() {
+    local kind="$1"
+    local name="$2"
+    local format='{{index .Labels "maatify.php32.run"}}'
+    local actual=""
+    if [[ "$kind" == "container" ]]; then
+        format='{{index .Config.Labels "maatify.php32.run"}}'
+    fi
+    actual="$("$docker_bin" "$kind" inspect --format "$format" "$name" 2>/dev/null || true)"
+    [[ "$actual" == "$suffix" ]]
+}
+
+remove_resource() {
+    local kind="$1"
+    local name="$2"
+    local status=0
+    if [[ "$kind" == "container" ]]; then
+        "$docker_bin" rm -f "$name" >/dev/null 2>&1 || status=$?
+    else
+        "$docker_bin" network rm "$name" >/dev/null 2>&1 || status=$?
+    fi
+    return "$status"
+}
+
+cleanup_resource() {
+    local kind="$1"
+    local name="$2"
+    local created="$3"
+    local attempted="$4"
+    local label="$5"
+    local probe_status=0
+    local remove_status=0
+    if (( created == 1 )); then
+        remove_resource "$kind" "$name" || remove_status=$?
+        if (( remove_status == 0 )); then
+            return 0
+        fi
+        probe_resource "$kind" "$name" || probe_status=$?
+        if (( probe_status == 1 )); then
+            printf '32-bit Redis %s was already absent during cleanup.\n' "$label" >&2
+            return 0
+        fi
+        printf '32-bit Redis %s cleanup failed with status %s.\n' "$label" "$remove_status" >&2
+        return "$remove_status"
+    fi
+    if (( attempted == 1 )); then
+        probe_resource "$kind" "$name" || probe_status=$?
+        if (( probe_status == 0 )); then
+            if ! resource_owned_by_run "$kind" "$name"; then
+                printf '32-bit Redis %s %s is not owned by this run; skipping cleanup.\n' "$label" "$name" >&2
+                return 0
+            fi
+            remove_resource "$kind" "$name" || remove_status=$?
+            if (( remove_status == 0 )); then
+                printf 'Removed the partially created 32-bit Redis %s.\n' "$label" >&2
+                return 0
+            fi
+            printf '32-bit Redis %s cleanup failed with status %s.\n' "$label" "$remove_status" >&2
+            return "$remove_status"
+        fi
+        if (( probe_status == 1 )); then
+            printf '32-bit Redis %s was confirmed absent; no %s cleanup needed.\n' "$label" "$label" >&2
+            return 0
+        fi
+        printf 'Unable to confirm whether the 32-bit Redis %s exists; %s inspect failed.\n' "$label" "$label" >&2
+        return 1
+    fi
+    printf '32-bit Redis %s creation was not attempted; no %s cleanup needed.\n' "$label" "$label" >&2
+    return 0
 }
 
 cleanup() {
     local original_status=$?
     local cleanup_status=0
-    local probe_status=0
-    local remove_status=0
+    local container_status=0
     local net_status=0
-    if (( redis_started == 1 )); then
-        if "$docker_bin" rm -f "$redis_name" >/dev/null 2>&1; then
-            :
-        else
-            remove_status=$?
-            cleanup_status=$remove_status
-            printf '32-bit Redis container cleanup failed with status %s.\n' "$remove_status" >&2
-        fi
-    elif (( redis_attempted == 1 )); then
-        if probe_resource container "$redis_name"; then
-            probe_status=0
-        else
-            probe_status=$?
-        fi
-        if (( probe_status == 0 )); then
-            if "$docker_bin" rm -f "$redis_name" >/dev/null 2>&1; then
-                printf 'Removed the partially created 32-bit Redis container.\n' >&2
-            else
-                remove_status=$?
-                cleanup_status=$remove_status
-                printf '32-bit Redis container cleanup failed with status %s.\n' "$remove_status" >&2
-            fi
-        elif (( probe_status == 1 )); then
-            printf '32-bit Redis container was confirmed absent; no container cleanup needed.\n' >&2
-        else
-            cleanup_status=1
-            printf 'Unable to confirm whether the 32-bit Redis container exists; container inspect failed.\n' >&2
-        fi
-    else
-        printf '32-bit Redis container creation was not attempted; no container cleanup needed.\n' >&2
+    cleanup_resource container "$redis_name" "$redis_started" "$redis_attempted" "container" || container_status=$?
+    if (( container_status != 0 )); then
+        cleanup_status=$container_status
     fi
-    if (( network_created == 1 )); then
-        if "$docker_bin" network rm "$network" >/dev/null 2>&1; then
-            :
-        else
-            net_status=$?
-            if (( cleanup_status == 0 )); then
-                cleanup_status=$net_status
-            fi
-            printf '32-bit Redis network cleanup failed with status %s.\n' "$net_status" >&2
-        fi
-    elif (( network_attempted == 1 )); then
-        if probe_resource network "$network"; then
-            probe_status=0
-        else
-            probe_status=$?
-        fi
-        if (( probe_status == 0 )); then
-            if "$docker_bin" network rm "$network" >/dev/null 2>&1; then
-                printf 'Removed the partially created 32-bit Redis network.\n' >&2
-            else
-                net_status=$?
-                if (( cleanup_status == 0 )); then
-                    cleanup_status=$net_status
-                fi
-                printf '32-bit Redis network cleanup failed with status %s.\n' "$net_status" >&2
-            fi
-        elif (( probe_status == 1 )); then
-            printf '32-bit Redis network was confirmed absent; no network cleanup needed.\n' >&2
-        else
-            cleanup_status=1
-            printf 'Unable to confirm whether the 32-bit Redis network exists; network inspect failed.\n' >&2
-        fi
-    else
-        printf '32-bit Redis network creation was not attempted; no network cleanup needed.\n' >&2
+    cleanup_resource network "$network" "$network_created" "$network_attempted" "network" || net_status=$?
+    if (( net_status != 0 && cleanup_status == 0 )); then
+        cleanup_status=$net_status
     fi
     if (( original_status != 0 )); then
         return "$original_status"
@@ -125,7 +152,7 @@ echo "Runner: ${ImageOS:-unknown} ${ImageVersion:-unknown}; $(uname -srm); $("$d
 "$docker_bin" build --progress=plain --platform linux/386 -t "$image" "$package_root/docker/php32"
 network_status=0
 network_attempted=1
-"$docker_bin" network create "$network" >/dev/null || network_status=$?
+"$docker_bin" network create --label "$owner_label" "$network" >/dev/null || network_status=$?
 if (( network_status != 0 )); then
     printf '32-bit Redis network creation failed with status %s.\n' "$network_status" >&2
     exit "$network_status"
@@ -133,7 +160,7 @@ fi
 network_created=1
 redis_status=0
 redis_attempted=1
-"$docker_bin" run -d --name "$redis_name" --network "$network" redis:7.0.15-alpine redis-server --save "" --appendonly no >/dev/null || redis_status=$?
+"$docker_bin" run -d --label "$owner_label" --name "$redis_name" --network "$network" redis:7.0.15-alpine redis-server --save "" --appendonly no >/dev/null || redis_status=$?
 if (( redis_status != 0 )); then
     printf '32-bit Redis container start failed with status %s.\n' "$redis_status" >&2
     exit "$redis_status"

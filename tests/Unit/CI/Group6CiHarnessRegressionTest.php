@@ -115,11 +115,30 @@ case "${1:-}" in
         ;;
     network)
         case "${2:-}" in
-            create) exit "${FAKE_NETWORK_CREATE_STATUS:-0}" ;;
+            create)
+                for arg in "$@"; do
+                    if [[ "$arg" == maatify.php32.run=* ]]; then
+                        printf '%s\n' "${arg#maatify.php32.run=}" > "${DOCKER_LOG}.net_owner"
+                    fi
+                done
+                exit "${FAKE_NETWORK_CREATE_STATUS:-0}"
+                ;;
             inspect)
+                if [[ "${3:-}" == '--format' ]]; then
+                    if [[ "${FAKE_NETWORK_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.net_owner" ]]; then
+                        cat "${DOCKER_LOG}.net_owner"
+                    else
+                        printf 'other-run\n'
+                    fi
+                    exit 0
+                fi
                 if [[ "${FAKE_NETWORK_EXISTS:-0}" == '1' ]]; then
                     printf '[{"Name":"%s"}]\n' "${3:-}"
                     exit 0
+                fi
+                if [[ -n "${FAKE_NETWORK_INSPECT_ERR:-}" ]]; then
+                    printf '%s\n' "$FAKE_NETWORK_INSPECT_ERR" >&2
+                    exit "${FAKE_NETWORK_INSPECT_STATUS:-1}"
                 fi
                 if [[ -n "${FAKE_NETWORK_INSPECT_STATUS:-}" && "${FAKE_NETWORK_INSPECT_STATUS}" != '0' ]]; then
                     printf 'Error response from daemon: network inspect failed\n' >&2
@@ -137,9 +156,21 @@ case "${1:-}" in
     container)
         case "${2:-}" in
             inspect)
+                if [[ "${3:-}" == '--format' ]]; then
+                    if [[ "${FAKE_CONTAINER_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.container_owner" ]]; then
+                        cat "${DOCKER_LOG}.container_owner"
+                    else
+                        printf 'other-run\n'
+                    fi
+                    exit 0
+                fi
                 if [[ "${FAKE_CONTAINER_EXISTS:-0}" == '1' ]]; then
                     printf '[{"Id":"fake"}]\n'
                     exit 0
+                fi
+                if [[ -n "${FAKE_CONTAINER_INSPECT_ERR:-}" ]]; then
+                    printf '%s\n' "$FAKE_CONTAINER_INSPECT_ERR" >&2
+                    exit "${FAKE_CONTAINER_INSPECT_STATUS:-1}"
                 fi
                 if [[ -n "${FAKE_CONTAINER_INSPECT_STATUS:-}" && "${FAKE_CONTAINER_INSPECT_STATUS}" != '0' ]]; then
                     printf 'Error response from daemon: container inspect failed\n' >&2
@@ -152,6 +183,11 @@ case "${1:-}" in
         ;;
     run)
         if [[ "${2:-}" == '-d' ]]; then
+            for arg in "$@"; do
+                if [[ "$arg" == maatify.php32.run=* ]]; then
+                    printf '%s\n' "${arg#maatify.php32.run=}" > "${DOCKER_LOG}.container_owner"
+                fi
+            done
             exit "${FAKE_REDIS_START_STATUS:-0}"
         fi
         if [[ "$*" == *'php -r'* ]]; then
@@ -224,11 +260,27 @@ SH);
             @unlink($log);
             $cleanupFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '9'],
+                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '9', 'FAKE_CONTAINER_EXISTS' => '1'],
             );
             self::assertSame(9, $cleanupFailure['code']);
             self::assertStringContainsString('container cleanup failed', $cleanupFailure['stderr']);
             self::assertStringContainsString('NETWORK_RM ', (string) file_get_contents($log));
+
+            @unlink($log);
+            $containerAlreadyAbsent = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '1', 'FAKE_CONTAINER_EXISTS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+            );
+            self::assertSame(0, $containerAlreadyAbsent['code'], $containerAlreadyAbsent['stderr']);
+            self::assertStringContainsString('already absent during cleanup', $containerAlreadyAbsent['stderr']);
+
+            @unlink($log);
+            $networkAlreadyAbsent = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '1', 'FAKE_NETWORK_EXISTS' => '0'],
+            );
+            self::assertSame(0, $networkAlreadyAbsent['code'], $networkAlreadyAbsent['stderr']);
+            self::assertStringContainsString('already absent during cleanup', $networkAlreadyAbsent['stderr']);
 
             @unlink($log);
             $preserveFailure = $this->runCmd(
@@ -281,7 +333,7 @@ SH);
             @unlink($log);
             $networkPartialFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_NETWORK_OWNER_MATCH' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
             );
             self::assertSame(5, $networkPartialFailure['code']);
             $networkPartialLog = (string) file_get_contents($log);
@@ -289,6 +341,15 @@ SH);
             self::assertStringNotContainsString('CONTAINER_RM ', $networkPartialLog);
             self::assertStringContainsString('NETWORK_RM ', $networkPartialLog);
             self::assertStringContainsString('Removed the partially created 32-bit Redis network.', $networkPartialFailure['stderr']);
+
+            @unlink($log);
+            $networkConflictSkipped = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '1', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_NETWORK_OWNER_MATCH' => '0', 'FAKE_PHPUNIT_STATUS' => '0'],
+            );
+            self::assertSame(1, $networkConflictSkipped['code']);
+            self::assertStringNotContainsString('NETWORK_RM ', (string) file_get_contents($log));
+            self::assertStringContainsString('not owned by this run; skipping cleanup', $networkConflictSkipped['stderr']);
 
             @unlink($log);
             $networkInspectError = $this->runCmd(
@@ -313,7 +374,7 @@ SH);
             @unlink($log);
             $redisPartialFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_EXISTS' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '9'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_EXISTS' => '1', 'FAKE_CONTAINER_OWNER_MATCH' => '1', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '9', 'FAKE_NETWORK_EXISTS' => '1'],
             );
             self::assertSame(5, $redisPartialFailure['code']);
             $redisPartialLog = (string) file_get_contents($log);
@@ -322,6 +383,34 @@ SH);
             self::assertStringContainsString('NETWORK_RM ', $redisPartialLog);
             self::assertStringContainsString('Removed the partially created 32-bit Redis container.', $redisPartialFailure['stderr']);
             self::assertStringContainsString('network cleanup failed', $redisPartialFailure['stderr']);
+
+            @unlink($log);
+            $redisConflictSkipped = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '125', 'FAKE_CONTAINER_EXISTS' => '1', 'FAKE_CONTAINER_OWNER_MATCH' => '0', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+            );
+            self::assertSame(125, $redisConflictSkipped['code']);
+            $redisConflictLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('CONTAINER_RM ', $redisConflictLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisConflictLog);
+            self::assertStringContainsString('not owned by this run; skipping cleanup', $redisConflictSkipped['stderr']);
+
+            foreach ([
+                'Error: No such network: target',
+                'Error: context unavailable: context not found',
+                'Error: Docker configuration does not exist',
+            ] as $unrelatedDiag) {
+                @unlink($log);
+                $redisUnrelatedInspect = $this->runCmd(
+                    ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                    $baseEnv + ['FAKE_REDIS_START_STATUS' => '5', 'FAKE_CONTAINER_INSPECT_STATUS' => '1', 'FAKE_CONTAINER_INSPECT_ERR' => $unrelatedDiag, 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+                );
+                self::assertSame(5, $redisUnrelatedInspect['code']);
+                $redisUnrelatedLog = (string) file_get_contents($log);
+                self::assertStringNotContainsString('CONTAINER_RM ', $redisUnrelatedLog);
+                self::assertStringContainsString('NETWORK_RM ', $redisUnrelatedLog);
+                self::assertStringContainsString('Unable to confirm whether the 32-bit Redis container exists', $redisUnrelatedInspect['stderr']);
+            }
 
             @unlink($log);
             $redisInspectError = $this->runCmd(
@@ -337,7 +426,7 @@ SH);
             @unlink($log);
             $networkCleanupFailure = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
-                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '8'],
+                $baseEnv + ['FAKE_PHPUNIT_STATUS' => '0', 'FAKE_RM_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '8', 'FAKE_NETWORK_EXISTS' => '1'],
             );
             self::assertSame(8, $networkCleanupFailure['code']);
             self::assertStringContainsString('network cleanup failed', $networkCleanupFailure['stderr']);
@@ -637,18 +726,6 @@ fi
 exec "__REAL_HASH__" "$@"
 SH,
         ));
-        $realRm = trim((string) shell_exec('command -v rm 2>/dev/null'));
-        self::assertNotSame('', $realRm);
-        $this->writeExecutable($bin . '/rm', str_replace('__REAL_RM__', $realRm, <<<'SH'
-#!/usr/bin/env bash
-set -u
-printf 'rm %s\n' "$*" >> "$COMPOSER_LOG"
-if [[ -n "${FAKE_RM_BACKUP_STATUS:-}" && "$*" == *'maatify-composer-json.'* ]]; then
-    printf 'injected backup rm failure\n' >&2
-    exit "${FAKE_RM_BACKUP_STATUS}"
-fi
-exec "__REAL_RM__" "$@"
-SH));
         self::assertNotFalse(copy($this->root . '/tests/Support/Redis/fake-docker.sh', $work . '/fake-docker.sh'));
         chmod($work . '/fake-docker.sh', 0755);
 
