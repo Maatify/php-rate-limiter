@@ -206,7 +206,7 @@ MD;
 
             $verifier = new ReleaseArtifactVerifier();
 
-            // Unset via -export-ignore: dual-archive owner passes and distribution_safety (false) passes
+            // Unset via -export-ignore: dual-archive owner passes and unconditional distribution_safety passes
             file_put_contents($dir . '/.gitattributes', "README.md export-ignore\nREADME.md -export-ignore\n");
             $git->run(['add', '.']);
             $git->run(['commit', '-q', '-m', 'unset']);
@@ -227,7 +227,10 @@ MD;
 
             $resIgnored = $verifier->evaluateCandidateArchiveExport($dir, $shaIgnored);
             self::assertSame('FAIL', $resIgnored['status']);
-            self::assertStringContainsString('README.md', $resIgnored['message']);
+            self::assertStringContainsString('omits required release content file(s): README.md', $resIgnored['message']);
+            $gitArchiveDetails = is_array($resIgnored['details']['git_archive'] ?? null) ? $resIgnored['details']['git_archive'] : [];
+            $missingFiles = is_array($gitArchiveDetails['required_files_missing'] ?? null) ? $gitArchiveDetails['required_files_missing'] : [];
+            self::assertContains('README.md', $missingFiles);
         } finally {
             ReleaseContract::removeTree($dir);
         }
@@ -845,7 +848,10 @@ MD;
                 $archiveRes = $verifier->evaluateCandidateArchiveExport($dir, $sha);
                 self::assertSame($expectedStatus, $archiveRes['status'], $label . ' (dual-archive owner): ' . $archiveRes['message']);
                 if ($expectedStatus === 'FAIL') {
-                    self::assertStringContainsString('README.md', $archiveRes['message']);
+                    self::assertStringContainsString('omits required release content file(s): README.md', $archiveRes['message']);
+                    $gitArchiveDetails = is_array($archiveRes['details']['git_archive'] ?? null) ? $archiveRes['details']['git_archive'] : [];
+                    $missingFiles = is_array($gitArchiveDetails['required_files_missing'] ?? null) ? $gitArchiveDetails['required_files_missing'] : [];
+                    self::assertContains('README.md', $missingFiles);
                 }
             }
 

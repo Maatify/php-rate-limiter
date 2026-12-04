@@ -186,7 +186,10 @@ final class ReleaseArtifactVerifierTest extends TestCase
             $result = $verifier->evaluateCandidateArchiveExport($repo->path, $candidate);
 
             self::assertSame('FAIL', $result['status']);
-            self::assertStringContainsString('README.md', $result['message']);
+            self::assertStringContainsString('omits required release content file(s): README.md', $result['message']);
+            $gitArchiveDetails = is_array($result['details']['git_archive'] ?? null) ? $result['details']['git_archive'] : [];
+            $missingFiles = is_array($gitArchiveDetails['required_files_missing'] ?? null) ? $gitArchiveDetails['required_files_missing'] : [];
+            self::assertContains('README.md', $missingFiles);
         } finally {
             $repo->cleanup();
         }
