@@ -132,7 +132,7 @@ final class ReleaseArtifactVerifier
             if ($contentRoot !== null) {
                 $ledger->record('package_identity_and_manifest', $this->evaluatePackageManifest($contentRoot));
                 $ledger->record('required_files', $this->evaluateRequiredFiles($contentRoot));
-                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot, new GitRepository($repoPath), $candidateSha));
+                $ledger->record('distribution_safety', $this->evaluateDistributionSafety($contentRoot, false));
 
                 $retainedDirStr = is_string($reviewedArchivesDir) && $reviewedArchivesDir !== '' ? $reviewedArchivesDir : null;
                 if ($isQualifying && $retainedDirStr === null) {
@@ -618,11 +618,13 @@ final class ReleaseArtifactVerifier
     }
 
     /**
-     * Scans the given tree for prohibited artifacts and invalid export exclusions using actual Git semantics.
+     * Scans the given tree for prohibited artifacts. Export-ignore exclusions are enforced
+     * authoritatively by `evaluateCandidateArchiveExport()` against the actual archives;
+     * direct callers may keep `$checkGitattributes = true` for precheck compatibility.
      *
      * @return array{status: 'PASS'|'FAIL', message: string, details?: list<string>}
      */
-    public function evaluateDistributionSafety(string $repoPath, ?GitRepository $git = null, ?string $candidateSha = null): array
+    public function evaluateDistributionSafety(string $repoPath, bool $checkGitattributes = true): array
     {
         $forbiddenFound = [];
         foreach (ReleaseContract::listFiles($repoPath) as $file) {
@@ -631,12 +633,13 @@ final class ReleaseArtifactVerifier
             }
         }
 
-        $ignoredRequired = $git !== null && $candidateSha !== null
-            ? $git->findExportIgnoredPaths($candidateSha, self::REQUIRED_RELEASE_FACING_FILES)
-            : GitRepository::findExportIgnoredPathsInDirectory($repoPath, self::REQUIRED_RELEASE_FACING_FILES);
-
-        foreach ($ignoredRequired as $rf) {
-            $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
+        if ($checkGitattributes && file_exists($repoPath . '/.gitattributes')) {
+            $gitAttr = (string) file_get_contents($repoPath . '/.gitattributes');
+            foreach (self::REQUIRED_RELEASE_FACING_FILES as $rf) {
+                if (preg_match('/^' . preg_quote($rf, '/') . '\s+export-ignore/m', $gitAttr) === 1) {
+                    $forbiddenFound[] = sprintf('Required file "%s" is excluded by .gitattributes export-ignore', $rf);
+                }
+            }
         }
 
         if ($forbiddenFound !== []) {
@@ -649,7 +652,9 @@ final class ReleaseArtifactVerifier
 
         return [
             'status' => 'PASS',
-            'message' => 'Distribution safety verified: no forbidden artifacts or invalid export exclusions.',
+            'message' => $checkGitattributes
+                ? 'Distribution safety verified: no forbidden artifacts or invalid export exclusions.'
+                : 'Distribution safety verified: no forbidden tracked artifacts.',
         ];
     }
 

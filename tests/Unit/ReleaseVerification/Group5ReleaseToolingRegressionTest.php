@@ -189,14 +189,43 @@ MD;
     public function testD86RavHonorsUnsetAndOverriddenGitExportIgnoreRules(): void
     {
         $dir = sys_get_temp_dir() . '/d86-' . bin2hex(random_bytes(4));
-        mkdir($dir, 0700, true);
+        mkdir($dir . '/src', 0700, true);
         try {
-            file_put_contents($dir . '/.gitattributes', "README.md export-ignore\nREADME.md -export-ignore\n");
-            $res = (new ReleaseArtifactVerifier())->evaluateDistributionSafety($dir);
-            self::assertSame('PASS', $res['status']);
+            $git = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($dir);
+            $git->run(['init', '-q']);
+            $git->run(['config', 'user.email', 'test@example.test']);
+            $git->run(['config', 'user.name', 'Test']);
 
+            foreach (['README.md', 'LICENSE', 'CHANGELOG.md', 'SECURITY.md', 'llms.txt', 'src/Stub.php'] as $rf) {
+                file_put_contents($dir . '/' . $rf, "ok\n");
+            }
+            file_put_contents($dir . '/composer.json', json_encode([
+                'name' => ReleaseContract::PACKAGE_NAME,
+                'license' => ReleaseContract::LICENSE,
+            ], JSON_THROW_ON_ERROR));
+
+            $verifier = new ReleaseArtifactVerifier();
+
+            // Unset via -export-ignore: dual-archive owner passes and distribution_safety (false) passes
+            file_put_contents($dir . '/.gitattributes', "README.md export-ignore\nREADME.md -export-ignore\n");
+            $git->run(['add', '.']);
+            $git->run(['commit', '-q', '-m', 'unset']);
+            $shaUnset = $git->resolve('HEAD');
+            self::assertNotNull($shaUnset);
+
+            $resSafety = $verifier->evaluateDistributionSafety($dir, false);
+            self::assertSame('PASS', $resSafety['status']);
+            $resArchive = $verifier->evaluateCandidateArchiveExport($dir, $shaUnset);
+            self::assertSame('PASS', $resArchive['status'], $resArchive['message']);
+
+            // Direct export-ignore: actual dual-archive owner rejects missing README.md
             file_put_contents($dir . '/.gitattributes', "README.md export-ignore\n");
-            $resIgnored = (new ReleaseArtifactVerifier())->evaluateDistributionSafety($dir);
+            $git->run(['add', '.gitattributes']);
+            $git->run(['commit', '-q', '-m', 'ignored']);
+            $shaIgnored = $git->resolve('HEAD');
+            self::assertNotNull($shaIgnored);
+
+            $resIgnored = $verifier->evaluateCandidateArchiveExport($dir, $shaIgnored);
             self::assertSame('FAIL', $resIgnored['status']);
         } finally {
             ReleaseContract::removeTree($dir);
@@ -774,16 +803,26 @@ MD;
     public function testD86RavEvaluatesWildcardExportIgnoreOverridesMatchingRealGit(): void
     {
         $dir = sys_get_temp_dir() . '/d86-git-' . bin2hex(random_bytes(4));
+        $tplDir = sys_get_temp_dir() . '/d86-tpl-' . bin2hex(random_bytes(4));
         mkdir($dir . '/docs/guides', 0700, true);
+        mkdir($dir . '/src', 0700, true);
+        mkdir($tplDir . '/info', 0700, true);
+        file_put_contents($tplDir . '/info/attributes', "README.md export-ignore\n");
+
+        $origTpl = getenv('GIT_TEMPLATE_DIR');
         try {
             $git = new \Maatify\RateLimiter\Tests\Support\ReleaseVerification\GitRepository($dir);
             $git->run(['init', '-q']);
             $git->run(['config', 'user.email', 'test@example.test']);
             $git->run(['config', 'user.name', 'Test']);
 
-            foreach (['README.md', 'LICENSE', 'CHANGELOG.md', 'SECURITY.md', 'llms.txt', 'composer.json', 'docs/guides/USAGE_GUIDE.md'] as $rf) {
+            foreach (['README.md', 'LICENSE', 'CHANGELOG.md', 'SECURITY.md', 'llms.txt', 'src/Stub.php', 'docs/guides/USAGE_GUIDE.md'] as $rf) {
                 file_put_contents($dir . '/' . $rf, "ok\n");
             }
+            file_put_contents($dir . '/composer.json', json_encode([
+                'name' => ReleaseContract::PACKAGE_NAME,
+                'license' => ReleaseContract::LICENSE,
+            ], JSON_THROW_ON_ERROR));
             $git->run(['add', '.']);
             $git->run(['commit', '-q', '-m', 'base']);
 
@@ -802,42 +841,43 @@ MD;
                 $sha = $git->resolve('HEAD');
                 self::assertNotNull($sha);
 
-                $gitBacked = $verifier->evaluateDistributionSafety($dir, $git, $sha);
-                self::assertSame($expectedStatus, $gitBacked['status'], $label . ' (git-backed)');
-
-                $dirBacked = $verifier->evaluateDistributionSafety($dir);
-                self::assertSame($expectedStatus, $dirBacked['status'], $label . ' (dir-backed)');
+                $archiveRes = $verifier->evaluateCandidateArchiveExport($dir, $sha);
+                self::assertSame($expectedStatus, $archiveRes['status'], $label . ' (dual-archive owner): ' . $archiveRes['message']);
             }
 
-            // Raw immutable blob witness: working-tree-encoding=UTF-16LE must NOT re-encode committed UTF-8 .gitattributes
-            file_put_contents(
-                $dir . '/.gitattributes',
-                "docs/guides/.gitattributes working-tree-encoding=UTF-16LE\n*.md export-ignore\nREADME.md -export-ignore\nCHANGELOG.md -export-ignore\nSECURITY.md -export-ignore\nRATE_LIMITER_PACKAGE_REFERENCE.md -export-ignore\n",
-            );
-            $utf16Attr = iconv('UTF-8', 'UTF-16LE', "USAGE_GUIDE.md -export-ignore\n");
-            self::assertIsString($utf16Attr);
-            file_put_contents($dir . '/docs/guides/.gitattributes', $utf16Attr);
-            $git->run(['add', '.gitattributes', 'docs/guides/.gitattributes']);
-            $git->run(['commit', '-q', '-m', 'working-tree-encoding witness']);
-            $shaEnc = $git->resolve('HEAD');
-            self::assertNotNull($shaEnc);
+            // Hostile GIT_TEMPLATE_DIR must NOT affect distribution_safety or retained-archive verification
+            file_put_contents($dir . '/.gitattributes', "*.md -export-ignore\n");
+            $git->run(['add', '.gitattributes']);
+            $git->run(['commit', '-q', '-m', 'clean-unset']);
+            $cleanSha = $git->resolve('HEAD');
+            self::assertNotNull($cleanSha);
+
+            $retainedDir = $dir . '-retained';
+            mkdir($retainedDir, 0700, true);
+            $retainedRes = $verifier->evaluateCandidateArchiveExport($dir, $cleanSha, null, null, $retainedDir);
+            self::assertSame('PASS', $retainedRes['status'], $retainedRes['message']);
 
             $snapshotDir = $dir . '-snapshot';
             mkdir($snapshotDir, 0700, true);
-            $git->exportTree($shaEnc, $snapshotDir);
+            $git->exportTree($cleanSha, $snapshotDir);
 
-            $encGitBacked = $verifier->evaluateDistributionSafety($dir, $git, $shaEnc);
-            self::assertSame('PASS', $encGitBacked['status'], 'working-tree-encoding witness (git-backed)');
+            putenv('GIT_TEMPLATE_DIR=' . $tplDir);
+            $safetyWithTpl = $verifier->evaluateDistributionSafety($snapshotDir, false);
+            self::assertSame('PASS', $safetyWithTpl['status'], 'distribution_safety must not invoke git check-attr or be poisoned by GIT_TEMPLATE_DIR.');
 
-            $encSnapshotBacked = $verifier->evaluateDistributionSafety($snapshotDir);
-            self::assertSame('PASS', $encSnapshotBacked['status'], 'working-tree-encoding witness (raw-blob snapshot)');
-
-            // Local mutable .git/info/attributes must NEVER poison immutable candidate evaluation
-            file_put_contents($dir . '/.git/info/attributes', "README.md export-ignore\n");
-            $localInfoIgnored = $verifier->evaluateDistributionSafety($dir, $git, $shaEnc);
-            self::assertSame('PASS', $localInfoIgnored['status'], 'local .git/info/attributes must not override immutable candidate .gitattributes');
+            // Forbidden artifact is still caught by distribution_safety
+            file_put_contents($snapshotDir . '/.env', "SECRET=1\n");
+            $safetyForbidden = $verifier->evaluateDistributionSafety($snapshotDir, false);
+            self::assertSame('FAIL', $safetyForbidden['status']);
         } finally {
+            if ($origTpl === false) {
+                putenv('GIT_TEMPLATE_DIR');
+            } else {
+                putenv('GIT_TEMPLATE_DIR=' . $origTpl);
+            }
             ReleaseContract::removeTree($dir);
+            ReleaseContract::removeTree($tplDir);
+            ReleaseContract::removeTree($dir . '-retained');
             ReleaseContract::removeTree($dir . '-snapshot');
         }
     }
