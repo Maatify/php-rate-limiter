@@ -37,7 +37,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 "${compose[@]}" up -d --wait
-port="$(${compose[@]} port redis 6379 | awk -F: 'NF {print $NF}' | tail -n 1)"
+port="$("${compose[@]}" port redis 6379 | awk -F: 'NF {print $NF}' | tail -n 1)"
 if [[ ! "$port" =~ ^[0-9]+$ || "$port" == 0 ]]; then
     echo 'Unable to discover the dynamically published Redis port.' >&2
     exit 1
