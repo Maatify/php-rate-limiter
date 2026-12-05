@@ -785,7 +785,7 @@ function verifyAdmissionParityDetectorControls(): void
 
     $dummyContext = static fn(string $account, string $ip): RateLimitContextDTO => new RateLimitContextDTO($ip, 'Mozilla/5.0', $account);
     $throwingLimit = static function (RateLimitContextDTO $ctx, RateLimitCommand $cmd): RateLimitResultDTO {
-        throw new \Maatify\RateLimiter\Exception\BackendFailureException('injected invocation failure');
+        throw new RateLimiterException('injected invocation failure');
     };
     $bothThrowPropagated = false;
     try {
