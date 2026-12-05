@@ -54,17 +54,25 @@ probe_resource() {
     esac
 }
 
-# Confirms whether an existing resource carries this invocation's ownership label.
+# Confirms whether an existing resource carries this invocation's ownership label:
+# 0 = confirmed owned, 1 = confirmed not owned, 2 = ownership inspect failed.
 resource_owned_by_run() {
     local kind="$1"
     local name="$2"
     local format='{{index .Labels "maatify.php32.run"}}'
     local actual=""
+    local status=0
     if [[ "$kind" == "container" ]]; then
         format='{{index .Config.Labels "maatify.php32.run"}}'
     fi
-    actual="$("$docker_bin" "$kind" inspect --format "$format" "$name" 2>/dev/null || true)"
-    [[ "$actual" == "$suffix" ]]
+    actual="$("$docker_bin" "$kind" inspect --format "$format" "$name" 2>/dev/null)" || status=$?
+    if (( status != 0 )); then
+        return 2
+    fi
+    if [[ "$actual" == "$suffix" ]]; then
+        return 0
+    fi
+    return 1
 }
 
 remove_resource() {
@@ -87,6 +95,7 @@ cleanup_resource() {
     local label="$5"
     local probe_status=0
     local remove_status=0
+    local ownership_status=0
     if (( created == 1 )); then
         remove_resource "$kind" "$name" || remove_status=$?
         if (( remove_status == 0 )); then
@@ -103,13 +112,24 @@ cleanup_resource() {
     if (( attempted == 1 )); then
         probe_resource "$kind" "$name" || probe_status=$?
         if (( probe_status == 0 )); then
-            if ! resource_owned_by_run "$kind" "$name"; then
+            resource_owned_by_run "$kind" "$name" || ownership_status=$?
+            if (( ownership_status == 1 )); then
                 printf '32-bit Redis %s %s is not owned by this run; skipping cleanup.\n' "$label" "$name" >&2
                 return 0
+            fi
+            if (( ownership_status != 0 )); then
+                printf 'Unable to confirm ownership of 32-bit Redis %s %s; ownership inspect failed.\n' "$label" "$name" >&2
+                return 1
             fi
             remove_resource "$kind" "$name" || remove_status=$?
             if (( remove_status == 0 )); then
                 printf 'Removed the partially created 32-bit Redis %s.\n' "$label" >&2
+                return 0
+            fi
+            probe_status=0
+            probe_resource "$kind" "$name" || probe_status=$?
+            if (( probe_status == 1 )); then
+                printf '32-bit Redis %s was already absent during cleanup.\n' "$label" >&2
                 return 0
             fi
             printf '32-bit Redis %s cleanup failed with status %s.\n' "$label" "$remove_status" >&2

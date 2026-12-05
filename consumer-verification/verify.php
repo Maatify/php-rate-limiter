@@ -166,6 +166,17 @@ function requireOpenAdmissionControl(array $outcome, bool $hasPermit, string $la
     );
 }
 
+/** @param callable(RateLimitContextDTO, RateLimitCommand): RateLimitResultDTO $limitFn */
+function verifyOpenAdmissionProbe(callable $limitFn, RateLimitContextDTO $context, string $label): void
+{
+    $check = $limitFn($context, RateLimitCommand::checkOnly('login_protection'));
+    requireOpenAdmissionControl(
+        admissionMaterialOutcome($check),
+        is_string($check->metadata?->permit) && $check->metadata->permit !== '',
+        $label,
+    );
+}
+
 /**
  * Circuit state is read through one package-owned EVAL (DEC-018). Harness outage injection fails the
  * score/budget workload while keeping that circuit-state persistence reachable, as it did when the
@@ -628,23 +639,39 @@ function verifyReadOnlySnapshotDetectorControls(): void
         'snapshot detector after clock regression',
     );
 
-    $snapshotRedis = static fn(mixed $pttlReply, int $typeDelayMs = 0): object => new class ($pttlReply, $typeDelayMs) {
-        public function __construct(private readonly mixed $pttlReply, private readonly int $typeDelayMs) {}
+    $snapshotRedis = static fn(mixed $pttlReply, int $typeDelayMs = 0, int $pttlDelayMs = 0): object => new class ($pttlReply, $typeDelayMs, $pttlDelayMs) {
+        public int $typeStartedMs = 0;
+        public int $typeFinishedMs = 0;
+        public int $pttlStartedMs = 0;
+        public int $pttlFinishedMs = 0;
+
+        public function __construct(
+            private readonly mixed $pttlReply,
+            private readonly int $typeDelayMs,
+            private readonly int $pttlDelayMs,
+        ) {}
 
         /** @param array<int|string, mixed> $command */
         public function execute(array $command): mixed
         {
             $op = strtoupper((string) ($command[0] ?? ''));
             if ($op === 'TYPE') {
+                $this->typeStartedMs = monotonicMillis();
                 if ($this->typeDelayMs > 0) {
                     usleep($this->typeDelayMs * 1_000);
                 }
+                $this->typeFinishedMs = monotonicMillis();
                 return 'string';
             }
             if ($op === 'GET') {
                 return 'v';
             }
             if ($op === 'PTTL') {
+                $this->pttlStartedMs = monotonicMillis();
+                if ($this->pttlDelayMs > 0) {
+                    usleep($this->pttlDelayMs * 1_000);
+                }
+                $this->pttlFinishedMs = monotonicMillis();
                 return $this->pttlReply;
             }
             return null;
@@ -659,9 +686,15 @@ function verifyReadOnlySnapshotDetectorControls(): void
     }
     $persistentSnap = redisStateSnapshot($snapshotRedis(-1), ['k']);
     requireCondition($persistentSnap['k']['pttl'] === -1, 'snapshot PTTL native -1 was not preserved.');
-    $delayedSnap = redisStateSnapshot($snapshotRedis(10_000, 15), ['k']);
-    $pttlSpanMs = $delayedSnap['k']['observedAfterMs'] - $delayedSnap['k']['observedBeforeMs'];
-    requireCondition($pttlSpanMs >= 0 && $pttlSpanMs < 15, 'snapshot PTTL bracket included preceding TYPE work (' . $pttlSpanMs . 'ms).');
+    $delayedClient = $snapshotRedis(10_000, 5, 20);
+    $delayedSnap = redisStateSnapshot($delayedClient, ['k']);
+    requireCondition(
+        $delayedClient->typeStartedMs < $delayedClient->typeFinishedMs
+        && $delayedSnap['k']['observedBeforeMs'] >= $delayedClient->typeFinishedMs
+        && $delayedSnap['k']['observedBeforeMs'] <= $delayedClient->pttlStartedMs
+        && $delayedSnap['k']['observedAfterMs'] >= $delayedClient->pttlFinishedMs,
+        'snapshot PTTL bracket did not isolate the PTTL read from preceding TYPE work.',
+    );
 }
 
 /** Permanent negative controls for the strict Redis key inventory reader. */
@@ -797,7 +830,7 @@ function verifyAdmissionParityDetectorControls(): void
 
     $openThrowPropagated = false;
     try {
-        $throwingLimit($dummyContext('open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
+        verifyOpenAdmissionProbe($throwingLimit, $dummyContext('open-probe', '198.51.100.99'), 'CVH-1 open control');
     } catch (RateLimiterException) {
         $openThrowPropagated = true;
     }
@@ -1672,10 +1705,9 @@ requireCondition(array_values(array_filter(redisKeys($raw), static fn(string $k)
 $cvh1Open = $admissionBuild('cvh1-open', new LoginProtectionAdmissionPolicy());
 requireCondition($cvh1Open instanceof AdmissionFenceControlInterface, 'CVH-1: the composite runtime has no fence control.');
 $cvh1Open->openAdmissionFence('login');
-$cvh1OpenCheck = $cvh1Open->limit($admissionContext('cvh1-open-probe', '198.51.100.99'), RateLimitCommand::checkOnly('login_protection'));
-requireOpenAdmissionControl(
-    admissionMaterialOutcome($cvh1OpenCheck),
-    is_string($cvh1OpenCheck->metadata?->permit) && $cvh1OpenCheck->metadata->permit !== '',
+verifyOpenAdmissionProbe(
+    static fn(RateLimitContextDTO $ctx, RateLimitCommand $cmd): RateLimitResultDTO => $cvh1Open->limit($ctx, $cmd),
+    $admissionContext('cvh1-open-probe', '198.51.100.99'),
     'CVH-1 control',
 );
 $cvh1OpenRejectedWithoutPermit = false;

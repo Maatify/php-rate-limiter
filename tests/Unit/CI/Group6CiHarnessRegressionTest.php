@@ -125,6 +125,12 @@ case "${1:-}" in
                 ;;
             inspect)
                 if [[ "${3:-}" == '--format' ]]; then
+                    if [[ -n "${FAKE_NETWORK_OWNER_INSPECT_STATUS:-}" && "${FAKE_NETWORK_OWNER_INSPECT_STATUS}" != '0' ]]; then
+                        if [[ "${FAKE_NETWORK_OWNER_INSPECT_STDOUT:-}" == 'match' && -f "${DOCKER_LOG}.net_owner" ]]; then
+                            cat "${DOCKER_LOG}.net_owner"
+                        fi
+                        exit "${FAKE_NETWORK_OWNER_INSPECT_STATUS}"
+                    fi
                     if [[ "${FAKE_NETWORK_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.net_owner" ]]; then
                         cat "${DOCKER_LOG}.net_owner"
                     else
@@ -157,12 +163,22 @@ case "${1:-}" in
         case "${2:-}" in
             inspect)
                 if [[ "${3:-}" == '--format' ]]; then
+                    if [[ -n "${FAKE_CONTAINER_OWNER_INSPECT_STATUS:-}" && "${FAKE_CONTAINER_OWNER_INSPECT_STATUS}" != '0' ]]; then
+                        if [[ "${FAKE_CONTAINER_OWNER_INSPECT_STDOUT:-}" == 'match' && -f "${DOCKER_LOG}.container_owner" ]]; then
+                            cat "${DOCKER_LOG}.container_owner"
+                        fi
+                        exit "${FAKE_CONTAINER_OWNER_INSPECT_STATUS}"
+                    fi
                     if [[ "${FAKE_CONTAINER_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.container_owner" ]]; then
                         cat "${DOCKER_LOG}.container_owner"
                     else
                         printf 'other-run\n'
                     fi
                     exit 0
+                fi
+                if [[ "${FAKE_CONTAINER_ABSENT_AFTER_RM:-0}" == '1' && -f "${DOCKER_LOG}.container_rm_called" ]]; then
+                    printf 'Error: No such container: %s\n' "${3:-}" >&2
+                    exit 1
                 fi
                 if [[ "${FAKE_CONTAINER_EXISTS:-0}" == '1' ]]; then
                     printf '[{"Id":"fake"}]\n'
@@ -218,6 +234,7 @@ case "${1:-}" in
         ;;
     rm)
         printf 'CONTAINER_RM %s\n' "$*" >> "$DOCKER_LOG"
+        : > "${DOCKER_LOG}.container_rm_called"
         exit "${FAKE_RM_STATUS:-0}"
         ;;
 esac
@@ -352,6 +369,16 @@ SH);
             self::assertStringContainsString('not owned by this run; skipping cleanup', $networkConflictSkipped['stderr']);
 
             @unlink($log);
+            $networkOwnerInspectFailed = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_NETWORK_OWNER_INSPECT_STATUS' => '7', 'FAKE_NETWORK_OWNER_INSPECT_STDOUT' => 'match', 'FAKE_PHPUNIT_STATUS' => '0'],
+            );
+            self::assertSame(5, $networkOwnerInspectFailed['code']);
+            self::assertStringNotContainsString('NETWORK_RM ', (string) file_get_contents($log));
+            self::assertStringContainsString('Unable to confirm ownership', $networkOwnerInspectFailed['stderr']);
+            self::assertStringNotContainsString('not owned by this run', $networkOwnerInspectFailed['stderr']);
+
+            @unlink($log);
             $networkInspectError = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
                 $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_INSPECT_STATUS' => '2', 'FAKE_PHPUNIT_STATUS' => '0'],
@@ -394,6 +421,48 @@ SH);
             self::assertStringNotContainsString('CONTAINER_RM ', $redisConflictLog);
             self::assertStringContainsString('NETWORK_RM ', $redisConflictLog);
             self::assertStringContainsString('not owned by this run; skipping cleanup', $redisConflictSkipped['stderr']);
+
+            foreach (['', 'match'] as $ownerStdoutMode) {
+                @unlink($log);
+                $redisOwnerInspectFailed = $this->runCmd(
+                    ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                    $baseEnv + [
+                        'FAKE_REDIS_START_STATUS' => '5',
+                        'FAKE_CONTAINER_EXISTS' => '1',
+                        'FAKE_CONTAINER_OWNER_INSPECT_STATUS' => '7',
+                        'FAKE_CONTAINER_OWNER_INSPECT_STDOUT' => $ownerStdoutMode,
+                        'FAKE_PHPUNIT_STATUS' => '0',
+                        'FAKE_NET_RM_STATUS' => '0',
+                    ],
+                );
+                self::assertSame(5, $redisOwnerInspectFailed['code']);
+                $redisOwnerInspectLog = (string) file_get_contents($log);
+                self::assertStringNotContainsString('CONTAINER_RM ', $redisOwnerInspectLog);
+                self::assertStringContainsString('NETWORK_RM ', $redisOwnerInspectLog);
+                self::assertStringContainsString('Unable to confirm ownership', $redisOwnerInspectFailed['stderr']);
+                self::assertStringNotContainsString('not owned by this run', $redisOwnerInspectFailed['stderr']);
+            }
+
+            @unlink($log);
+            @unlink($log . '.container_rm_called');
+            $redisPartialAlreadyAbsent = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + [
+                    'FAKE_REDIS_START_STATUS' => '5',
+                    'FAKE_CONTAINER_EXISTS' => '1',
+                    'FAKE_CONTAINER_OWNER_MATCH' => '1',
+                    'FAKE_RM_STATUS' => '1',
+                    'FAKE_CONTAINER_ABSENT_AFTER_RM' => '1',
+                    'FAKE_PHPUNIT_STATUS' => '0',
+                    'FAKE_NET_RM_STATUS' => '0',
+                ],
+            );
+            self::assertSame(5, $redisPartialAlreadyAbsent['code']);
+            $redisPartialAbsentLog = (string) file_get_contents($log);
+            self::assertStringContainsString('CONTAINER_RM ', $redisPartialAbsentLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisPartialAbsentLog);
+            self::assertStringContainsString('already absent during cleanup', $redisPartialAlreadyAbsent['stderr']);
+            @unlink($log . '.container_rm_called');
 
             foreach ([
                 'Error: No such network: target',
