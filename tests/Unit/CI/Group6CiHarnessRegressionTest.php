@@ -131,7 +131,9 @@ case "${1:-}" in
                         fi
                         exit "${FAKE_NETWORK_OWNER_INSPECT_STATUS}"
                     fi
-                    if [[ "${FAKE_NETWORK_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.net_owner" ]]; then
+                    if [[ "${FAKE_NETWORK_OWNER_MATCH:-1}" == 'same-suffix' ]]; then
+                        printf '%s\n' "${5#maatify-rl-php32-}"
+                    elif [[ "${FAKE_NETWORK_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.net_owner" ]]; then
                         cat "${DOCKER_LOG}.net_owner"
                     else
                         printf 'other-run\n'
@@ -169,7 +171,9 @@ case "${1:-}" in
                         fi
                         exit "${FAKE_CONTAINER_OWNER_INSPECT_STATUS}"
                     fi
-                    if [[ "${FAKE_CONTAINER_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.container_owner" ]]; then
+                    if [[ "${FAKE_CONTAINER_OWNER_MATCH:-1}" == 'same-suffix' ]]; then
+                        printf '%s\n' "${5#maatify-rl-php32-redis-}"
+                    elif [[ "${FAKE_CONTAINER_OWNER_MATCH:-1}" == '1' && -f "${DOCKER_LOG}.container_owner" ]]; then
                         cat "${DOCKER_LOG}.container_owner"
                     else
                         printf 'other-run\n'
@@ -369,6 +373,15 @@ SH);
             self::assertStringContainsString('not owned by this run; skipping cleanup', $networkConflictSkipped['stderr']);
 
             @unlink($log);
+            $networkConflictSameSuffix = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_NETWORK_OWNER_MATCH' => 'same-suffix', 'FAKE_PHPUNIT_STATUS' => '0'],
+            );
+            self::assertSame(5, $networkConflictSameSuffix['code']);
+            self::assertStringNotContainsString('NETWORK_RM ', (string) file_get_contents($log));
+            self::assertStringContainsString('not owned by this run; skipping cleanup', $networkConflictSameSuffix['stderr']);
+
+            @unlink($log);
             $networkOwnerInspectFailed = $this->runCmd(
                 ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
                 $baseEnv + ['FAKE_NETWORK_CREATE_STATUS' => '5', 'FAKE_NETWORK_EXISTS' => '1', 'FAKE_NETWORK_OWNER_INSPECT_STATUS' => '7', 'FAKE_NETWORK_OWNER_INSPECT_STDOUT' => 'match', 'FAKE_PHPUNIT_STATUS' => '0'],
@@ -421,6 +434,17 @@ SH);
             self::assertStringNotContainsString('CONTAINER_RM ', $redisConflictLog);
             self::assertStringContainsString('NETWORK_RM ', $redisConflictLog);
             self::assertStringContainsString('not owned by this run; skipping cleanup', $redisConflictSkipped['stderr']);
+
+            @unlink($log);
+            $redisConflictSameSuffix = $this->runCmd(
+                ['bash', $this->root . '/scripts/ci/run-phpunit-32bit.sh'],
+                $baseEnv + ['FAKE_REDIS_START_STATUS' => '125', 'FAKE_CONTAINER_EXISTS' => '1', 'FAKE_CONTAINER_OWNER_MATCH' => 'same-suffix', 'FAKE_PHPUNIT_STATUS' => '0', 'FAKE_NET_RM_STATUS' => '0'],
+            );
+            self::assertSame(125, $redisConflictSameSuffix['code']);
+            $redisSameSuffixLog = (string) file_get_contents($log);
+            self::assertStringNotContainsString('CONTAINER_RM ', $redisSameSuffixLog);
+            self::assertStringContainsString('NETWORK_RM ', $redisSameSuffixLog);
+            self::assertStringContainsString('not owned by this run; skipping cleanup', $redisConflictSameSuffix['stderr']);
 
             foreach (['', 'match'] as $ownerStdoutMode) {
                 @unlink($log);

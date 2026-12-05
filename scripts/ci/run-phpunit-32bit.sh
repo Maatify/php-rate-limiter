@@ -14,7 +14,11 @@ if [[ -z "$docker_bin" || ! -x "$docker_bin" ]]; then
 fi
 
 suffix="${RANDOM}-${RANDOM}-$$"
-owner_label="maatify.php32.run=${suffix}"
+run_token="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+if [[ -z "$run_token" ]]; then
+    run_token="$(php -r 'echo bin2hex(random_bytes(16));')"
+fi
+owner_label="maatify.php32.run=${run_token}"
 network="maatify-rl-php32-${suffix}"
 redis_name="maatify-rl-php32-redis-${suffix}"
 image="maatify-rl-php32:local"
@@ -69,7 +73,7 @@ resource_owned_by_run() {
     if (( status != 0 )); then
         return 2
     fi
-    if [[ "$actual" == "$suffix" ]]; then
+    if [[ -n "$run_token" && "$actual" == "$run_token" ]]; then
         return 0
     fi
     return 1
