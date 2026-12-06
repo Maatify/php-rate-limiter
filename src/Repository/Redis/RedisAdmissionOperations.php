@@ -21,19 +21,25 @@ use Maatify\RateLimiter\Service\KeyPreimageFraming;
 /**
  * Redis implementation of the admission store operations (DEC-024, contract §2.4), used by `RedisFullCapabilityStore`.
  *
- * One Lua script per operation. Every script takes the caller's `now` and relative TTLs and never calls `TIME` (DEC-016).
- * Every script reads and validates the type and the fields (of a sorted set, every score) of every key it is going to
- * touch before its first write, because Redis does not roll back the writes of a script that fails half way. On Redis 7.0+,
- * the write paths (`RESERVE`, `OUTCOME`, and `CLAIM_WITH_OUTCOME`) derive their exact write plan in execution order and
- * check every planned write command with `redis.acl_check_cmd` before the first write (`NOPERM …` naming only the command
- * and plan position, never keys, values, or permit ids); an ACL preflight refusal writes nothing (it is not a rollback for
+ * One Lua script per operation. No script calls `TIME` (DEC-016); time-dependent scripts (`RESERVE`, `OUTCOME`,
+ * `CLAIM`, and `CLAIM_WITH_OUTCOME`) take the caller's `now` and relative TTLs, while `CONFIG_REBIND` and
+ * `MONOTONIC_COUNTER` do not depend on caller time. Before its first write, each script validates the keys, types,
+ * expiry invariants, and relevant fields/scores touched by its operation (`CLAIM` validates the permit record;
+ * `OUTCOME` and `CLAIM_WITH_OUTCOME` validate the touched scopes and relevant scores; `RESERVE` validates the scopes,
+ * permit record, and carried durable shared configuration), because Redis does not roll back the writes of a script
+ * that fails half way. Present durable shared configuration (`pcfg`) and binding-epoch keys must carry no TTL
+ * (`PTTL == -1`); `CONFIG_REBIND` replaces the registered configuration durably. On Redis 7.0+, the write paths
+ * (`RESERVE`, `OUTCOME`, and `CLAIM_WITH_OUTCOME`) derive their exact write plan in execution order and check every
+ * planned write command with `redis.acl_check_cmd` before the first write (`NOPERM …` naming only the command and
+ * plan position, never keys, values, or permit ids); an ACL preflight refusal writes nothing (it is not a rollback for
  * other runtime Redis errors). Request-overlay commits (`RedisRequestOverlay`, DEC-037 / DEC-042) are separate. Malformed
  * stored state is a Lua error reply `malformed admission state: …`, returned before any write. The reference test executor
  * (`RespRedisCommandExecutor`) raises it as `RateLimiterException`; a Host executor whose client throws on an error reply
  * (phpredis: `RedisException`) propagates that exception unchanged, as `RedisCommandExecutorInterface` requires. It is
- * never a `BackendFailureException` and never a fallback. A refusal writes nothing, never prunes, and a previous
- * generation is never written. Every key carries the namespace hash tag, so all admission keys of a namespace (hence of
- * every verifier class) share one hash slot on the single, non-clustered Redis the store supports.
+ * never a `BackendFailureException` and never a fallback. A refusal writes nothing, never prunes, and `RESERVE` never
+ * writes a previous generation (while `OUTCOME` settlement may release a distinct previous-derived pending counter
+ * scope when explicitly named per DEC-049). Every key carries the namespace hash tag, so all admission keys of a
+ * namespace (hence of every verifier class) share one hash slot on the single, non-clustered Redis the store supports.
  *
  * Failure classification stays with the Host executor: `BackendFailureException` and every other throwable propagate
  * unchanged; nothing is wrapped and there is no fallback.
@@ -78,6 +84,9 @@ local function canonical(v)
   end
   return nil
 end
+local function nonBlank(v)
+  return type(v) == 'string' and string.match(v, '[^ \t\r\n\11\12]') ~= nil
+end
 local function keyType(k) return redis.call('TYPE', k)['ok'] end
 local function hasExpiry(k) return redis.call('TTL', k) >= 0 end
 local function bad(what) return redis.error_reply('malformed admission state: ' .. what) end
@@ -89,7 +98,7 @@ local function readPermit(k)
   if not hasExpiry(k) then return nil, 'permit record has no expiry' end
   local f = redis.call('HMGET', k, 'state', 'lane', 'subject', 'operation', 'deadline', 'grace', 'outcome')
   local deadline, grace = canonical(f[5]), canonical(f[6])
-  if (f[1] ~= 'ISSUED' and f[1] ~= 'CLAIMED') or not f[2] or not f[3] or not f[4] or deadline == nil or grace == nil then
+  if (f[1] ~= 'ISSUED' and f[1] ~= 'CLAIMED') or not nonBlank(f[2]) or not nonBlank(f[3]) or not nonBlank(f[4]) or deadline == nil or grace == nil or deadline > EXACT - grace then
     return nil, 'permit record fields are malformed'
   end
   if f[1] == 'CLAIMED' and f[7] ~= 'failure' and f[7] ~= 'success' then return nil, 'permit record outcome is malformed' end
@@ -275,8 +284,10 @@ if cfgValue ~= '' then
     local t = keyType(cfgKey)
     if t ~= 'none' then
       if t ~= 'string' then return bad('shared configuration key has type ' .. t) end
+      if redis.call('PTTL', cfgKey) ~= -1 then return bad('shared configuration key has an expiry') end
       local v = redis.call('GET', cfgKey)
-      if v ~= 'off' and canonical(v) == nil then return bad('shared configuration value is malformed') end
+      local n = canonical(v)
+      if v ~= 'off' and (n == nil or n < 1) then return bad('shared configuration value is malformed') end
       stored = v
     end
   end
@@ -608,6 +619,7 @@ local function readCounter(k)
   local t = keyType(k)
   if t == 'none' then return 0, false end
   if t ~= 'string' then return nil, label .. ' key has type ' .. t end
+  if label == 'epoch' and redis.call('PTTL', k) ~= -1 then return nil, label .. ' key has an expiry' end
   local v = canonical(redis.call('GET', k))
   if v == nil then return nil, label .. ' value is not a canonical non-negative integer' end
   return v, true
@@ -761,21 +773,28 @@ LUA;
 
         $tuple = $this->tuple($this->eval(self::RESERVE, $keys, $args), 3, 'admission reservation');
         $verdict = $this->integer($tuple[0], 'admission reservation verdict');
-        if ($verdict === 2) {
-            throw new AdmissionConfigurationException('The admission shared configuration of this worker (proven pending permit limit ' . ($config->value ?? '') . ') differs from the one registered for budget group "' . $request->verifierClass . '". No reservation was made. Align every worker, or rebind the shared value explicitly (DEC-049).');
-        }
         $index = $this->integer($tuple[1], 'admission reservation scope');
         $retry = $this->integer($tuple[2], 'admission reservation retry-after');
+        if ($verdict === 2) {
+            if ($config === null || $index !== 0 || $retry !== 0) {
+                throw new RateLimiterException('Malformed admission reservation response.');
+            }
+            throw new AdmissionConfigurationException('The admission shared configuration of this worker (proven pending permit limit ' . $config->value . ') differs from the one registered for budget group "' . $request->verifierClass . '". No reservation was made. Align every worker, or rebind the shared value explicitly (DEC-049).');
+        }
         if ($verdict === 1 && $index === 0 && $retry === 0) {
             return new AdmissionReservationResultDTO(true);
         }
-        if ($verdict !== 0 || $retry < 0) {
+        if ($verdict !== 0) {
             throw new RateLimiterException('Malformed admission reservation response.');
         }
-        if ($index === 0 && $permit !== null) {
+        if ($index === 0) {
+            if ($permit === null || $retry !== 0) {
+                throw new RateLimiterException('Malformed admission reservation response.');
+            }
+
             return new AdmissionReservationResultDTO(false, self::PERMIT_EXISTS);
         }
-        if ($index < 1 || $index > count($request->scopes)) {
+        if ($index < 1 || $index > count($request->scopes) || $retry < 1) {
             throw new RateLimiterException('Malformed admission reservation response.');
         }
 
@@ -922,7 +941,8 @@ LUA;
             ),
             'admission ' . $label . ' response',
         );
-        if ($value < 0) {
+        $min = $mode === 'bump' ? 1 : 0;
+        if ($value < $min || $value > self::EXACT_MAX) {
             throw new RateLimiterException('Malformed admission ' . $label . ' response.');
         }
 
@@ -962,6 +982,7 @@ LUA;
     private function assertScopes(array $scopes, int $now, bool $reserve): void
     {
         $seen = [];
+        $previousKeys = [];
         foreach ($scopes as $scope) {
             if ($reserve && $scope->name === self::PERMIT_EXISTS) {
                 throw new RateLimiterException('Admission scope name is reserved.');
@@ -991,6 +1012,18 @@ LUA;
                 throw new RateLimiterException('An admission request names the same scope key twice.');
             }
             $seen[$scope->kind->value][$scope->key] = true;
+            if ($reserve && $previous !== null) {
+                $previousKeys[$scope->kind->value][$previous] = true;
+            }
+        }
+        if ($reserve) {
+            foreach ($previousKeys as $kind => $keysByKind) {
+                foreach (array_keys($keysByKind) as $previousKey) {
+                    if (isset($seen[$kind][$previousKey])) {
+                        throw new RateLimiterException('An admission reservation cannot write a scope key that another scope reads as its previous generation.');
+                    }
+                }
+            }
         }
     }
 
@@ -1012,11 +1045,11 @@ LUA;
     /** @return list<int|string|float> */
     private function tuple(mixed $value, int $size, string $label): array
     {
-        if (! is_array($value) || count($value) !== $size) {
+        if (! is_array($value) || ! array_is_list($value) || count($value) !== $size) {
             throw new RateLimiterException('Malformed ' . $label . ' response.');
         }
         $tuple = [];
-        foreach (array_values($value) as $part) {
+        foreach ($value as $part) {
             if (! is_int($part) && ! is_string($part) && ! is_float($part)) {
                 throw new RateLimiterException('Malformed ' . $label . ' response.');
             }

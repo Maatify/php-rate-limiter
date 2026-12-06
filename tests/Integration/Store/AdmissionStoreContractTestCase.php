@@ -327,4 +327,47 @@ abstract class AdmissionStoreContractTestCase extends TestCase
         self::assertSame(1, $store->bumpAdmissionFence('same-key', null));
         self::assertSame(2, $store->readBindingEpoch('same-key'));
     }
+
+    public function testConflictingCurrentAndPreviousRolesAreRejectedOnReservationWhileValidPositivesAndOutcomesRemainAllowed(): void
+    {
+        $store = $this->newStore();
+
+        $counterA = S::counter('a', 'c:A', 1, 600, 'c:B', 'm1');
+        $counterB = S::counter('b', 'c:B', 1, 600, null, 'm2');
+        foreach ([[$counterA, $counterB], [$counterB, $counterA]] as $pair) {
+            try {
+                $store->reserveAdmission(S::request(...$pair), self::NOW);
+                self::fail('Expected RateLimiterException for overlapping COUNTER Current/Previous roles.');
+            } catch (RateLimiterException) {
+            }
+        }
+
+        $deviceA = S::device('da', 'd:A', 2, 'dev-1', 600, 'd:B', 'dev-1');
+        $deviceB = S::device('db', 'd:B', 2, 'dev-2', 600);
+        foreach ([[$deviceA, $deviceB], [$deviceB, $deviceA]] as $pair) {
+            try {
+                $store->reserveAdmission(S::request(...$pair), self::NOW);
+                self::fail('Expected RateLimiterException for overlapping DEVICE_MEMBER Current/Previous roles.');
+            } catch (RateLimiterException) {
+            }
+        }
+
+        // Valid positives: self-alias, shared read-only Previous, distinct scope families.
+        self::assertTrue($this->admitted($store, S::request(S::counter('sa', 'c:self', 2, 600, 'c:self', 'm-sa'))));
+        self::assertTrue($this->admitted($store, S::request(
+            S::counter('sp1', 'c:sp1', 2, 600, 'c:shared', 'm-sp1'),
+            S::counter('sp2', 'c:sp2', 2, 600, 'c:shared', 'm-sp2'),
+        )));
+        self::assertTrue($this->admitted($store, S::request(
+            S::counter('dc', 'same:family', 2, 600, null, 'm-dc'),
+            S::device('dd', 'd:other', 2, 'dev-x', 600, 'same:family', 'dev-x'),
+        )));
+
+        // Outcome settlement is not restricted by the reservation-only Current/Previous overlap check (DEC-049).
+        $prevPending = S::counter('ppend_prev', 'c:prev-pend', 1, 600, null, 'm-prev');
+        $curPending = S::counter('ppend_cur', 'c:cur-pend', 1, 600, 'c:prev-pend', 'm-cur');
+        self::assertTrue($this->admitted($store, S::request($prevPending)));
+        $store->applyAdmissionOutcome(S::outcome(AdmissionOutcomeKindEnum::SUCCESS, $curPending, $prevPending), self::NOW);
+        self::assertTrue($this->admitted($store, S::request(S::counter('ppend_prev', 'c:prev-pend', 1, 600, null, 'm-after'))));
+    }
 }

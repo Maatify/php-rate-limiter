@@ -32,10 +32,15 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     /**
      * Reserve every scope of `$request` as one operation, judged at `$now` (Unix seconds, non-negative).
      *
-     * Admitted: every scope is reserved and, when the request carries a permit, its permit record is created.
-     * Refused: nothing is written; the result names the first refusing scope and the seconds to wait. A permit id that
-     * already exists refuses with the scope name `permit_exists`. A request that carries shared configuration
-     * (`AdmissionSharedConfigDTO`) registers it when its group has none and is compared with it otherwise.
+     * Admitted: every scope is reserved, when the request carries a permit its permit record is created, and the
+     * ordinary admitted result carries `retryAfterSeconds === 0`.
+     * Refused: nothing is written; on a gate refusal, the result names the first refusing scope in request order and
+     * reports the positive maximum wait (`retryAfterSeconds`) across all refusing gates, without guaranteeing that
+     * future traffic will be admitted after that wait. A permit id that already exists refuses with the scope name
+     * `permit_exists` and `retryAfterSeconds === 0`. A request that carries shared configuration
+     * (`AdmissionSharedConfigDTO`) registers it durably when its group has none and is compared with it otherwise.
+     * Conflicting scope roles in the same reservation (writing a current key that another scope of the same kind reads
+     * as its previous generation) are rejected before any write.
      *
      * @throws \Maatify\RateLimiter\Exception\AdmissionConfigurationException when the carried shared configuration
      *         differs from the registered one; nothing is reserved

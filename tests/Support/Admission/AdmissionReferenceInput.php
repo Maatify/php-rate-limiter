@@ -129,6 +129,18 @@ final class AdmissionReferenceInput
                 throw new RateLimiterException('An admission request names the same scope key twice.');
             }
             $seen[$scope->kind->value][$scope->key] = true;
+            if ($reserve && $previous !== null) {
+                $previousKeys[$scope->kind->value][$previous] = true;
+            }
+        }
+        if ($reserve) {
+            foreach ($previousKeys ?? [] as $kind => $keysByKind) {
+                foreach (array_keys($keysByKind) as $previousKey) {
+                    if (isset($seen[$kind][$previousKey])) {
+                        throw new RateLimiterException('An admission reservation cannot write a scope key that another scope reads as its previous generation.');
+                    }
+                }
+            }
         }
     }
 }
