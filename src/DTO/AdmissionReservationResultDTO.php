@@ -7,14 +7,17 @@ namespace Maatify\RateLimiter\DTO;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Result of a reservation: admitted, or refused by the first refusing scope with nothing written.
+ * Result of a reservation: admitted, or refused with nothing written.
  *
- * `$refusedScope` is the name of the first refusing scope in request order (or `permit_exists` for a permit id that
- * already exists) and is `null` exactly when `$admitted`. On a gate refusal, `$retryAfterSeconds` is the positive
- * maximum wait across all refusing gates (not only the first refusing scope) and does not guarantee that future
- * traffic will be admitted after that wait. A `permit_exists` refusal and an ordinary admitted result returned by the
- * official store adapter carry `$retryAfterSeconds === 0`. The constructor enforces its existing invariant: it throws
- * `RateLimiterException` for an admitted result that names a scope, a refusal that names none, or a negative wait.
+ * `$refusedScope` is `null` exactly when `$admitted`. On refusal, gate refusal takes precedence over a valid
+ * existing-permit collision (duplicate-ID detection does not override a gate refusal): when one or more gates refuse,
+ * `$refusedScope` names the first refusing scope in request order and `$retryAfterSeconds` is the positive maximum wait
+ * across all refusing gates (not only the first refusing scope), without guaranteeing that future traffic will be
+ * admitted after that wait. Only when no gate refuses (after applicable carried-configuration comparison and
+ * malformed-state validation) and the permit id already exists is the result refused with `$refusedScope === 'permit_exists'`
+ * and `$retryAfterSeconds === 0`. An ordinary admitted result returned by the official store adapter also carries
+ * `$retryAfterSeconds === 0`. The constructor enforces its existing invariant: it throws `RateLimiterException` for an
+ * admitted result that names a scope, a refusal that names none, or a negative wait.
  */
 final readonly class AdmissionReservationResultDTO
 {

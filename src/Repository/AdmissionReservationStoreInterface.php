@@ -36,13 +36,16 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
      * request carries shared configuration (`AdmissionSharedConfigDTO`) for a group that has none yet it is registered
      * durably on this first accepted reservation (DEC-049), and the ordinary admitted result carries
      * `retryAfterSeconds === 0`.
-     * Refused: nothing is written (including no shared-configuration registration); on a gate refusal, the result names
-     * the first refusing scope in request order and reports the positive maximum wait (`retryAfterSeconds`) across all
-     * refusing gates, without guaranteeing that future traffic will be admitted after that wait. A permit id that
-     * already exists refuses with the scope name `permit_exists` and `retryAfterSeconds === 0`. When a request carries
-     * shared configuration (`AdmissionSharedConfigDTO`), it is compared against any already-registered configuration
-     * before gate evaluation (raising `AdmissionConfigurationException` on mismatch with nothing written); explicit
-     * operator rebinding is governed separately by `SharedAdmissionConfigStoreInterface::rebindAdmissionConfig()`.
+     * Refused: nothing is written (including no shared-configuration registration). Gate refusal takes precedence over
+     * a valid existing-permit refusal (duplicate-ID detection does not override a gate refusal): on a gate refusal, the
+     * result names the first refusing scope in request order and reports the positive maximum wait
+     * (`retryAfterSeconds`) across all refusing gates, without guaranteeing that future traffic will be admitted after
+     * that wait. Only if no gate refuses (after applicable carried-configuration comparison and malformed-state
+     * validation) and the permit id already exists does the reservation refuse with the scope name `permit_exists` and
+     * `retryAfterSeconds === 0`. When a request carries shared configuration (`AdmissionSharedConfigDTO`), it is compared
+     * against any already-registered configuration before gate evaluation (raising `AdmissionConfigurationException` on
+     * mismatch with nothing written); explicit operator rebinding is governed separately by
+     * `SharedAdmissionConfigStoreInterface::rebindAdmissionConfig()`.
      * Conflicting scope roles in the same reservation (writing a current key that another scope of the same kind reads
      * as its previous generation) are rejected before any write.
      *
