@@ -21,9 +21,10 @@ use Maatify\RateLimiter\Service\KeyPreimageFraming;
 /**
  * Redis implementation of the admission store operations (DEC-024, contract §2.4), used by `RedisFullCapabilityStore`.
  *
- * One Lua script per operation. No script calls `TIME` (DEC-016); time-dependent scripts (`RESERVE`, `OUTCOME`,
- * `CLAIM`, and `CLAIM_WITH_OUTCOME`) take the caller's `now` and relative TTLs, while `CONFIG_REBIND` and
- * `MONOTONIC_COUNTER` do not depend on caller time. Before its first write, each script validates the keys, types,
+ * One Lua script per operation. No script calls `TIME` (DEC-016); `RESERVE`, `OUTCOME`, and `CLAIM_WITH_OUTCOME` take
+ * the caller's `now` and relative TTLs, `CLAIM` takes the caller's `now`, bindings, and outcome and judges against the
+ * stored `deadline` and `grace` (no relative TTL input), while `CONFIG_REBIND` and `MONOTONIC_COUNTER` do not depend
+ * on caller time. Before its first write, each script validates the keys, types,
  * expiry invariants, and relevant fields/scores touched by its operation (`CLAIM` validates the permit record;
  * `OUTCOME` and `CLAIM_WITH_OUTCOME` validate the touched scopes and relevant scores; `RESERVE` validates the scopes,
  * permit record, and carried durable shared configuration), because Redis does not roll back the writes of a script

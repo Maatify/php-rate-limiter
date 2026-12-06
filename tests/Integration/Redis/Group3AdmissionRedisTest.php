@@ -21,7 +21,9 @@ use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\RateLimiter\Tests\Support\Admission\AdmissionRedisDump;
 use Maatify\RateLimiter\Tests\Support\Admission\ReplyValue;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class Group3AdmissionRedisTest extends TestCase
@@ -47,21 +49,100 @@ final class Group3AdmissionRedisTest extends TestCase
     }
 
     /**
-     * @param array<string, mixed> $beforeDump
-     * @param array<string, int> $beforePttl
+     * Exact absolute expiry deadline per key via Redis `PEXPIRETIME` (`-1` for durable/no-TTL,
+     * positive millisecond epoch for expiring keys). Strict reply validation rejects `-2` (missing)
+     * or non-integer replies. Natural elapsed time does not alter `PEXPIRETIME`, whereas any
+     * shortening, extension, or expiry removal (`PERSIST`) changes it immediately.
+     *
+     * @return array<string, int>
      */
-    private function assertNoStateMutation(array $beforeDump, array $beforePttl): void
+    private function captureDeadlines(): array
+    {
+        $deadlines = [];
+        foreach (ReplyValue::list($this->executor->execute(['KEYS', '*'])) as $reply) {
+            $key = ReplyValue::text($reply);
+            $raw = $this->executor->execute(['PEXPIRETIME', $key]);
+            self::assertIsInt($raw, "PEXPIRETIME reply for {$key} must be an integer.");
+            self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0, got {$raw}.");
+            $deadlines[$key] = $raw;
+        }
+        ksort($deadlines);
+
+        return $deadlines;
+    }
+
+    /**
+     * @param array<string, mixed> $beforeDump
+     * @param array<string, int> $beforeDeadlines
+     */
+    private function assertNoStateMutation(array $beforeDump, array $beforeDeadlines): void
     {
         self::assertSame($beforeDump, AdmissionRedisDump::take($this->executor));
-        $afterPttl = AdmissionRedisDump::pttl($this->executor);
-        self::assertSame(array_keys($beforePttl), array_keys($afterPttl));
-        foreach ($beforePttl as $key => $pttl) {
-            if ($pttl === -1) {
-                self::assertSame(-1, $afterPttl[$key], "Durable key {$key} must remain without TTL.");
-            } else {
-                self::assertGreaterThan(0, $afterPttl[$key]);
-                self::assertLessThanOrEqual($pttl, $afterPttl[$key], "Key {$key} TTL must not be refreshed.");
-            }
+        self::assertSame($beforeDeadlines, $this->captureDeadlines(), 'Exact key set and absolute PEXPIRETIME deadlines must remain unchanged.');
+    }
+
+    public function testNoStateMutationOracleAcceptsNaturalElapsedAndDurableAndRejectsExpiryOrContentChanges(): void
+    {
+        // Positive 1: natural elapsed time on an expiring key passes without false failure.
+        $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
+        $this->executor->execute(['SET', 'oracle:dur', 'd1']);
+        $beforeDump = AdmissionRedisDump::take($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
+        usleep(20_000);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+
+        // Negative 1: expiry shortening MUST be rejected.
+        $this->executor->execute(['PEXPIRE', 'oracle:exp', '10000']);
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+            self::fail('Oracle must reject expiry shortening.');
+        } catch (AssertionFailedError) {
+        }
+
+        // Reset baseline and verify Negative 2: expiry extension MUST be rejected.
+        $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
+        $beforeDump = AdmissionRedisDump::take($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
+        $this->executor->execute(['PEXPIRE', 'oracle:exp', '120000']);
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+            self::fail('Oracle must reject expiry extension.');
+        } catch (AssertionFailedError) {
+        }
+
+        // Reset baseline and verify Negative 3: expiry removal (PERSIST) MUST be rejected.
+        $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
+        $beforeDump = AdmissionRedisDump::take($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
+        $this->executor->execute(['PERSIST', 'oracle:exp']);
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+            self::fail('Oracle must reject expiry removal.');
+        } catch (AssertionFailedError) {
+        }
+
+        // Reset baseline and verify Negative 4: content mutation with KEEPTTL MUST be rejected.
+        $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
+        $beforeDump = AdmissionRedisDump::take($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
+        $this->executor->execute(['SET', 'oracle:exp', 'v2', 'KEEPTTL']);
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+            self::fail('Oracle must reject content mutation.');
+        } catch (AssertionFailedError) {
+        }
+
+        // Reset baseline and verify Negative 5: type change preserving absolute deadline MUST be rejected.
+        $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
+        $beforeDump = AdmissionRedisDump::take($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
+        $this->executor->execute(['DEL', 'oracle:exp']);
+        $this->executor->execute(['HSET', 'oracle:exp', 'f', 'v1']);
+        $this->executor->execute(['PEXPIREAT', 'oracle:exp', (string) $beforeDeadlines['oracle:exp']]);
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+            self::fail('Oracle must reject type change.');
+        } catch (AssertionFailedError) {
         }
     }
 
@@ -110,7 +191,7 @@ final class Group3AdmissionRedisTest extends TestCase
         $this->executor->execute(['EXPIRE', $permitKey, '630']);
 
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
 
         // 1. Direct claimAdmissionPermit must fail as malformed (not REJECTED).
         try {
@@ -119,7 +200,7 @@ final class Group3AdmissionRedisTest extends TestCase
         } catch (RateLimiterException $e) {
             self::assertStringContainsString('malformed', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         // 2. Atomic claimAdmissionPermitWithOutcome must fail as malformed before scope mutation.
         $outcomeScope = new AdmissionScopeDTO('s1', AdmissionScopeKindEnum::COUNTER, 'k-atomic', 5, 60, member: 'm1');
@@ -135,7 +216,7 @@ final class Group3AdmissionRedisTest extends TestCase
         } catch (RateLimiterException $e) {
             self::assertStringContainsString('malformed', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         // 3. Duplicate-id reserveAdmission must fail as malformed (not permit_exists).
         $dupPermit = new AdmissionPermitDTO($permitId, 'U', 'acctT', 'login', self::NOW + 30, 600);
@@ -145,12 +226,13 @@ final class Group3AdmissionRedisTest extends TestCase
         } catch (RateLimiterException $e) {
             self::assertStringContainsString('malformed', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
     }
 
-    public function testD45ExactRangeDeadlinePlusGraceInvalidAndValidBoundaryControls(): void
+    public function testD45ExactRangeDeadlinePlusGraceInvalidAcrossAllThreePathsAndValidBoundaryControls(): void
     {
-        // Invalid sums exceeding 2^53 - 1
+        // Reader boundary: invalid combined deadline + grace > 2^53 - 1 rejected across direct claim, atomic claim, and duplicate-id reservation without mutation.
+        $scope = new AdmissionScopeDTO('s1', AdmissionScopeKindEnum::COUNTER, 'k-sum', 5, 60, member: 'm-sum');
         foreach ([['d45-sum-1', '9007199254740991', '1'], ['d45-sum-2', '9007199254740990', '2']] as [$id, $deadline, $grace]) {
             $key = $this->ops->permitKey($id);
             $this->executor->execute([
@@ -159,18 +241,44 @@ final class Group3AdmissionRedisTest extends TestCase
             ]);
             $this->executor->execute(['EXPIRE', $key, '630']);
             $beforeDump = AdmissionRedisDump::take($this->executor);
-            $beforePttl = AdmissionRedisDump::pttl($this->executor);
+            $beforeDeadlines = $this->captureDeadlines();
 
+            // 1. Direct claim
             try {
                 $this->store->claimAdmissionPermit($id, 'U', 'acctT', 'login', AdmissionOutcomeKindEnum::FAILURE, self::NOW);
-                self::fail("Expected RateLimiterException for overflow deadline+grace on {$id}.");
+                self::fail("Expected RateLimiterException on direct claim for overflow deadline+grace on {$id}.");
             } catch (RateLimiterException $e) {
                 self::assertStringContainsString('malformed', strtolower($e->getMessage()));
             }
-            $this->assertNoStateMutation($beforeDump, $beforePttl);
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+
+            // 2. Atomic claim with outcome
+            try {
+                $this->store->claimAdmissionPermitWithOutcome(
+                    'U',
+                    'acctT',
+                    'login',
+                    new AdmissionOutcomeDTO('login', AdmissionOutcomeKindEnum::FAILURE, [$scope], permitId: $id),
+                    self::NOW,
+                );
+                self::fail("Expected RateLimiterException on atomic claim for overflow deadline+grace on {$id}.");
+            } catch (RateLimiterException $e) {
+                self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            }
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+
+            // 3. Duplicate-id reservation with ordinary valid caller args/permit (must fail as malformed, not permit_exists)
+            $dupPermit = new AdmissionPermitDTO($id, 'U', 'acctT', 'login', self::NOW + 30, 600);
+            try {
+                $this->store->reserveAdmission(new AdmissionReservationRequestDTO('login', [$scope], $dupPermit), self::NOW);
+                self::fail("Expected RateLimiterException on duplicate-id reservation for overflow deadline+grace on {$id}.");
+            } catch (RateLimiterException $e) {
+                self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            }
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
         }
 
-        // Valid exact-boundary controls: deadline + grace == 2^53 - 1
+        // Valid exact-boundary reader controls: deadline + grace == 2^53 - 1
         foreach ([['d45-exact-1', '9007199254740991', '0'], ['d45-exact-2', '9007199254740990', '1']] as [$id, $deadline, $grace]) {
             $key = $this->ops->permitKey($id);
             $this->executor->execute([
@@ -273,15 +381,17 @@ final class Group3AdmissionRedisTest extends TestCase
         // Witness 1a: expiring pcfg with matching value '2' rejected as malformed state, no mutation.
         $this->executor->execute(['SET', $cfgKey, '2', 'EX', '300']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
         try {
             $this->store->reserveAdmission($reqCarry2, self::NOW);
             self::fail('Expected RateLimiterException for matching expiring durable pcfg.');
         } catch (\Throwable $e) {
             self::assertSame(RateLimiterException::class, $e::class);
             self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            self::assertStringContainsString('expiry', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         // Witness 1b: expiring pcfg with MISMATCHING value ('2' vs '3') rejected as malformed BEFORE mismatch classification, no mutation.
         try {
@@ -290,13 +400,15 @@ final class Group3AdmissionRedisTest extends TestCase
         } catch (\Throwable $e) {
             self::assertSame(RateLimiterException::class, $e::class);
             self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            self::assertStringContainsString('expiry', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         // Witness 1c: expiring pcfg 'off' rejected for both matching and mismatching requests.
         $this->executor->execute(['SET', $cfgKey, 'off', 'EX', '300']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
         foreach ([$reqCarryOff, $reqCarry2] as $req) {
             try {
                 $this->store->reserveAdmission($req, self::NOW);
@@ -304,29 +416,32 @@ final class Group3AdmissionRedisTest extends TestCase
             } catch (\Throwable $e) {
                 self::assertSame(RateLimiterException::class, $e::class);
                 self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+                self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+                self::assertStringContainsString('expiry', strtolower($e->getMessage()));
             }
-            $this->assertNoStateMutation($beforeDump, $beforePttl);
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
         }
 
         // Witness 1d: durable pcfg with invalid domain values ('0', '02', '-1', '9007199254740992') rejected as malformed, NOT AdmissionConfigurationException.
         foreach (['0', '02', '-1', '9007199254740992'] as $badValue) {
             $this->executor->execute(['SET', $cfgKey, $badValue]);
             $beforeDump = AdmissionRedisDump::take($this->executor);
-            $beforePttl = AdmissionRedisDump::pttl($this->executor);
+            $beforeDeadlines = $this->captureDeadlines();
             try {
                 $this->store->reserveAdmission($reqCarry2, self::NOW);
                 self::fail("Expected RateLimiterException for invalid pcfg={$badValue}.");
             } catch (\Throwable $e) {
                 self::assertSame(RateLimiterException::class, $e::class);
                 self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+                self::assertStringContainsString('shared configuration value is malformed', strtolower($e->getMessage()));
             }
-            $this->assertNoStateMutation($beforeDump, $beforePttl);
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
         }
 
         // Explicit operator rebind replaces expiring or previously registered state cleanly with durable no-TTL state.
         $this->executor->execute(['SET', $cfgKey, '2', 'EX', '300']);
         $this->store->rebindAdmissionConfig('login', new AdmissionSharedConfigDTO('ppend', 'off'));
-        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PTTL', $cfgKey])));
+        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PEXPIRETIME', $cfgKey])));
         self::assertSame('off', $this->executor->execute(['GET', $cfgKey]));
         self::assertTrue($this->store->reserveAdmission($reqCarryOff, self::NOW)->admitted);
 
@@ -339,7 +454,7 @@ final class Group3AdmissionRedisTest extends TestCase
             self::assertStringContainsString('differs from the one registered', $e->getMessage());
         }
 
-        // Valid full positive decimal domain: '1' and '9007199254740991' register and rebind durably (PTTL == -1).
+        // Valid full positive decimal domain: '1' and '9007199254740991' register and rebind durably (PEXPIRETIME == -1).
         foreach (['1', '9007199254740991'] as $validDecimal) {
             $this->executor->execute(['FLUSHDB']);
             $req = new AdmissionReservationRequestDTO(
@@ -349,11 +464,12 @@ final class Group3AdmissionRedisTest extends TestCase
                 new AdmissionSharedConfigDTO('ppend', $validDecimal),
             );
             self::assertTrue($this->store->reserveAdmission($req, self::NOW)->admitted);
-            self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PTTL', $cfgKey])));
+            self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PEXPIRETIME', $cfgKey])));
             self::assertSame($validDecimal, $this->executor->execute(['GET', $cfgKey]));
         }
     }
 
+    #[Group('php32')]
     public function testD73RejectsExpiringBindingEpochOnReadAndBumpWithoutMutationAndPreservesValidDurableLifecycle(): void
     {
         // Absent epoch reads as 0; durable explicit '0' also reads as 0 and bumps to 1 durably.
@@ -362,45 +478,47 @@ final class Group3AdmissionRedisTest extends TestCase
         $this->executor->execute(['SET', $epochKey, '0']);
         self::assertSame(0, $this->store->readBindingEpoch('acct-zero'));
         self::assertSame(1, $this->store->bumpBindingEpoch('acct-zero'));
-        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PTTL', $epochKey])));
+        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PEXPIRETIME', $epochKey])));
         self::assertSame(2, $this->store->bumpBindingEpoch('acct-zero'));
-        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PTTL', $epochKey])));
+        self::assertSame(-1, ReplyValue::integer($this->executor->execute(['PEXPIRETIME', $epochKey])));
 
         // Expiring epoch key must be rejected on BOTH readBindingEpoch and bumpBindingEpoch with no mutation.
         $this->executor->execute(['EXPIRE', $epochKey, '300']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
 
         try {
             $this->store->readBindingEpoch('acct-zero');
             self::fail('Expected RateLimiterException for expiring epoch on read.');
         } catch (RateLimiterException $e) {
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
             self::assertStringContainsString('expiry', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         try {
             $this->store->bumpBindingEpoch('acct-zero');
             self::fail('Expected RateLimiterException for expiring epoch on bump.');
         } catch (RateLimiterException $e) {
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
             self::assertStringContainsString('expiry', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
-        // Native boundary for epoch: nativeMax readable, bump at nativeMax refused before write.
+        // Native boundary for epoch: nativeMax readable, bump at nativeMax refused before write on both 32-bit and 64-bit PHP.
         $nativeMax = PHP_INT_SIZE < 8 ? PHP_INT_MAX : 9_007_199_254_740_991;
         $boundKey = $this->ops->epochKey('acct-bound');
         $this->executor->execute(['SET', $boundKey, (string) $nativeMax]);
         self::assertSame($nativeMax, $this->store->readBindingEpoch('acct-bound'));
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
         try {
             $this->store->bumpBindingEpoch('acct-bound');
             self::fail('Expected RateLimiterException on epoch bump overflow at native ceiling.');
         } catch (RateLimiterException $e) {
             self::assertStringContainsString('overflow', strtolower($e->getMessage()));
         }
-        $this->assertNoStateMutation($beforeDump, $beforePttl);
+        $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
 
         // Fence is NOT subject to epoch's no-TTL policy.
         $fenceKey = $this->ops->fenceKey('fence-ttl');
@@ -414,7 +532,7 @@ final class Group3AdmissionRedisTest extends TestCase
         $seedScope = new AdmissionScopeDTO('seed', AdmissionScopeKindEnum::COUNTER, 'B', 5, 600, member: 'seed-m');
         self::assertTrue($this->store->reserveAdmission(new AdmissionReservationRequestDTO('g', [$seedScope]), self::NOW)->admitted);
         $beforeDump = AdmissionRedisDump::take($this->executor);
-        $beforePttl = AdmissionRedisDump::pttl($this->executor);
+        $beforeDeadlines = $this->captureDeadlines();
 
         $counterA = new AdmissionScopeDTO('a', AdmissionScopeKindEnum::COUNTER, 'A', 1, 600, previousKey: 'B', member: 'm1');
         $counterB = new AdmissionScopeDTO('b', AdmissionScopeKindEnum::COUNTER, 'B', 1, 600, member: 'm2');
@@ -425,7 +543,7 @@ final class Group3AdmissionRedisTest extends TestCase
             } catch (RateLimiterException $e) {
                 self::assertStringContainsString('previous generation', strtolower($e->getMessage()));
             }
-            $this->assertNoStateMutation($beforeDump, $beforePttl);
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
         }
 
         $deviceA = new AdmissionScopeDTO('da', AdmissionScopeKindEnum::DEVICE_MEMBER, 'DA', 2, 600, previousKey: 'DB', member: 'dev-1', previousMember: 'dev-1');
@@ -437,7 +555,7 @@ final class Group3AdmissionRedisTest extends TestCase
             } catch (RateLimiterException $e) {
                 self::assertStringContainsString('previous generation', strtolower($e->getMessage()));
             }
-            $this->assertNoStateMutation($beforeDump, $beforePttl);
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
         }
 
         // Valid positives on real Redis: self-alias, shared read-only Previous, distinct scope families.

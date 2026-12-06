@@ -815,6 +815,153 @@ final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
         self::assertSame($limit, $this->raw('GET', $physFence), 'Fence value must remain unchanged (rejected BEFORE write)');
     }
 
+    public function testD73PublicRuntimeAndHeldOverlayFailClosedOnExpiringDurableSharedConfigAndBindingEpoch(): void
+    {
+        $cfg = $this->config('outer-s1', null, self::BINDING_1, null);
+        $emitter = new RecordingFailureSignalEmitter();
+        $store = new RedisFullCapabilityStore($this->executor, self::NAMESPACE);
+        $runtime = RateLimiterBuilder::fromFullCapabilityStore($cfg, $store, $emitter)
+            ->withClock($this->clock)
+            ->withPolicy(new LoginProtectionAdmissionPolicy())
+            ->withProvenPendingPermitLimit(2)
+            ->build();
+
+        self::assertInstanceOf(AdmissionFenceControlInterface::class, $runtime);
+        self::assertInstanceOf(AdmissionBindingControlInterface::class, $runtime);
+        self::assertInstanceOf(AdmissionBindingEpochInterface::class, $runtime);
+        self::assertInstanceOf(AdmissionSharedConfigControlInterface::class, $runtime);
+        self::assertSame(1, $runtime->openAdmissionFence('login'));
+
+        // Seed valid durable shared configuration (`pcfg`) via ordinary public reservation.
+        $seedCtx = $this->context('acct-d73-seed', self::SOURCE);
+        $seedResult = $runtime->limit($seedCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertTrue($seedResult->isAllowed());
+        $this->settle($runtime, $seedCtx, $seedResult, true);
+
+        $pcfgKeys = array_values(array_filter(
+            array_keys($this->dump()),
+            static fn(string $key): bool => str_contains($key, ':adm:a1:cfg:'),
+        ));
+        self::assertCount(1, $pcfgKeys);
+        $pcfgKey = $pcfgKeys[0];
+        self::assertSame(-1, $this->raw('PEXPIRETIME', $pcfgKey));
+
+        // Corrupt durability by attaching a TTL to the present registered pcfg key.
+        $this->raw('EXPIRE', $pcfgKey, '300');
+        $beforeDump = $this->dump();
+        $beforeDeadlines = $this->captureExactDeadlines();
+
+        // Both matching (limit=2) and mismatching (limit=5) public runtimes (executing through held RedisRequestOverlay)
+        // must fail closed with explicit malformed RateLimiterException (never AdmissionConfigurationException or fallback).
+        $mismatchedRuntime = $this->buildRuntime($cfg, pendingLimit: 5);
+        foreach ([$runtime, $mismatchedRuntime] as $candidate) {
+            try {
+                $candidate->limit($this->context('acct-d73-bad-pcfg', self::SOURCE), RateLimitCommand::checkOnly('login_protection'));
+                self::fail('Expected RateLimiterException on public reservation with expiring durable pcfg.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+                self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+                self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+                self::assertStringContainsString('expiry', strtolower($e->getMessage()));
+            }
+            self::assertSame($beforeDump, $this->dump());
+            self::assertSame($beforeDeadlines, $this->captureExactDeadlines());
+        }
+        self::assertSame([], $emitter->getEmitted(), 'Malformed durable pcfg must not trigger backend-failure fallback signals.');
+
+        // Explicit operator rebind restores durable pcfg (`PEXPIRETIME === -1`) and valid public flow resumes.
+        $runtime->rebindAdmissionSharedConfig('login');
+        self::assertSame(-1, $this->raw('PEXPIRETIME', $pcfgKey));
+        $recovered = $runtime->limit($this->context('acct-d73-ok-pcfg', self::SOURCE), RateLimitCommand::checkOnly('login_protection'));
+        self::assertTrue($recovered->isAllowed());
+        $this->settle($runtime, $this->context('acct-d73-ok-pcfg', self::SOURCE), $recovered, true);
+
+        // Now establish a durable binding epoch via public revocation and attach an expiry to it.
+        $runtime->revokeAccountBinding('acct-d73-epoch');
+        self::assertSame(1, $runtime->bindingEpoch('acct-d73-epoch'));
+
+        $epochKeys = array_values(array_filter(
+            array_keys($this->dump()),
+            static fn(string $key): bool => str_contains($key, ':adm:a1:epoch:'),
+        ));
+        self::assertCount(1, $epochKeys);
+        $epochKey = $epochKeys[0];
+        self::assertSame(-1, $this->raw('PEXPIRETIME', $epochKey));
+
+        $this->raw('EXPIRE', $epochKey, '300');
+        $beforeDump = $this->dump();
+        $beforeDeadlines = $this->captureExactDeadlines();
+
+        $codec = AdmissionCredentialCodec::fromConfig($cfg);
+        $cred = $codec->encode(new AdmissionCredentialDTO('acct-d73-epoch', 'acct-d73-epoch', ['login'], 'inst-d73', 'jti-d73', self::NOW + 3600, self::NOW, 1));
+        $credCtx = $this->context('acct-d73-epoch', self::SOURCE, 'inst-d73', $cred);
+
+        // 1. Public credential-bearing limit() through held RedisRequestOverlay must fail closed (not downgrade to Lane U).
+        try {
+            $runtime->limit($credCtx, RateLimitCommand::checkOnly('login_protection'));
+            self::fail('Expected RateLimiterException on public credential-bearing flow with expiring epoch.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            self::assertStringContainsString('expiry', strtolower($e->getMessage()));
+        }
+        self::assertSame($beforeDump, $this->dump());
+        self::assertSame($beforeDeadlines, $this->captureExactDeadlines());
+
+        // 2. Public bindingEpoch() read and revokeAccountBinding() bump must also fail closed without mutation.
+        $epochOps = [
+            static fn() => $runtime->bindingEpoch('acct-d73-epoch'),
+            static fn() => $runtime->revokeAccountBinding('acct-d73-epoch'),
+        ];
+        foreach ($epochOps as $op) {
+            try {
+                $op();
+                self::fail('Expected RateLimiterException on public binding epoch read/revoke with expiring epoch.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+                self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+                self::assertStringContainsString('expiry', strtolower($e->getMessage()));
+            }
+            self::assertSame($beforeDump, $this->dump());
+            self::assertSame($beforeDeadlines, $this->captureExactDeadlines());
+        }
+
+        // 3. Explicit held-overlay transactRequest() readBindingEpoch exercises RedisRequestOverlay PTTL fail-closed path directly.
+        $logicalEpochKey = (new AdmissionKeyDeriver(self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET))->epochKey('acct-d73-epoch');
+        try {
+            $store->transactRequest(static fn(): int => $store->readBindingEpoch($logicalEpochKey));
+            self::fail('Expected RateLimiterException inside held RedisRequestOverlay for expiring epoch.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+            self::assertStringContainsString('malformed', strtolower($e->getMessage()));
+            self::assertStringContainsString('expiry', strtolower($e->getMessage()));
+        }
+        self::assertSame($beforeDump, $this->dump());
+        self::assertSame($beforeDeadlines, $this->captureExactDeadlines());
+        self::assertSame([], $emitter->getEmitted());
+
+        // Restoring durability (`PERSIST`) allows the valid positive public credential-bearing flow to succeed again.
+        $this->raw('PERSIST', $epochKey);
+        $validAfterPersist = $runtime->limit($credCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertTrue($validAfterPersist->isAllowed());
+        $this->settle($runtime, $credCtx, $validAfterPersist, true);
+    }
+
+    /** @return array<string, int> */
+    private function captureExactDeadlines(): array
+    {
+        $out = [];
+        foreach (array_keys($this->dump()) as $key) {
+            $raw = $this->raw('PEXPIRETIME', $key);
+            self::assertIsInt($raw, "PEXPIRETIME reply for {$key} must be an integer.");
+            self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0.");
+            $out[$key] = $raw;
+        }
+        ksort($out);
+
+        return $out;
+    }
+
     private function config(
         string $outer,
         ?string $previousOuter,
