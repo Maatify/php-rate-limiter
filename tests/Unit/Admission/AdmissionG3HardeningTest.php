@@ -615,6 +615,93 @@ final class AdmissionG3HardeningTest extends TestCase
         yield 'different credential' => ['different credential', static fn(EngineLab $l, RateLimitContextDTO $c): RateLimitContextDTO => new RateLimitContextDTO($c->ip, $c->ua, $c->accountId, null, null, false, [], false, $c->correlationId, clientInstanceId: $c->clientInstanceId, admissionCredential: $l->mint('acct-ctx', 'inst-ctx', subject: 'corr-ctx', jti: 'jti-different'))];
     }
 
+    /**
+     * D50 (DEC-048 D2/D5/D6): a permit v2 whose MAC is valid but whose raw id / lane-specific proof reference breaks the
+     * producer grammar (id: 32 lowercase hex; j: null for U, 32 lowercase hex for P) is `permit_unknown`, decided before the
+     * context comparison, any claim, refund or scoring. A well-formed permit of another context stays `permit_rejected`.
+     * The synthetic MAC-signed payloads model a token the runtime itself would never produce; no exploit is claimed.
+     *
+     * @param array<string, mixed> $override
+     */
+    #[DataProvider('malformedPermitPayloads')]
+    public function testMalformedSignedPermitShapeIsUnknownBeforeContextClaimOrScoring(string $label, array $override, bool $matchingCommitment): void
+    {
+        $lab = new EngineLab();
+        $credential = $lab->mint('acct-d50', 'inst-d50', subject: 'corr-d50');
+        $ctxP = new RateLimitContextDTO('198.51.100.51', 'Mozilla/5.0 Chrome/126', 'acct-d50', null, null, false, [], false, 'corr-d50', clientInstanceId: 'inst-d50', admissionCredential: $credential);
+        $ctxU = new RateLimitContextDTO('198.51.100.52', 'Mozilla/5.0 Chrome/126', 'acct-d50-u');
+        $realU = EngineLab::permit($lab->check($ctxU));
+        $realP = EngineLab::permit($lab->check($ctxP));
+        self::assertNotNull($realU);
+        self::assertNotNull($realP);
+
+        $deriver = new AdmissionKeyDeriver(EngineLab::ENV, EngineLab::TRUST_DOMAIN, EngineLab::STATE_SECRET);
+        $only = $override['__lane'] ?? null;
+        unset($override['__lane']);
+        foreach ([[$ctxU, 'U', null], [$ctxP, 'P', str_repeat('a', 32)]] as [$ctx, $lane, $proof]) {
+            if ($only !== null && $only !== $lane) {
+                continue;
+            }
+            $commitment = $matchingCommitment
+                ? $deriver->permitContextCommitment(EngineLab::GROUP, EngineLab::POLICY, $ctx)
+                : str_repeat('b', 64);
+            $payload = array_merge(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => $lane, 't0' => EngineLab::T0, 'j' => $proof, 'ctx' => $commitment], $override);
+            $forged = $lab->codec->signPermitToken(json_encode($payload, JSON_THROW_ON_ERROR));
+
+            $before = count($lab->admissionStore->calls);
+            $outcomesBefore = count($lab->admissionStore->outcomes);
+            $result = $lab->outcome($ctx, false, $forged);
+            $calls = array_slice($lab->admissionStore->calls, $before);
+
+            self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $result->decision, "{$label}/{$lane}");
+            self::assertSame('permit_unknown', $result->metadata?->cause, "{$label}/{$lane}");
+            self::assertSame([], array_filter($calls, static fn(string $c): bool => $c !== 'readFence' && ! str_contains(strtolower($c), 'fence')), "{$label}/{$lane}: only the fence read may run");
+            self::assertCount($outcomesBefore, $lab->admissionStore->outcomes, "{$label}/{$lane}: no outcome (refund/scoring) applied");
+        }
+
+        // the real outstanding permits are untouched: each still claims exactly once, then is a duplicate
+        foreach ([[$ctxU, $realU], [$ctxP, $realP]] as [$ctx, $permit]) {
+            self::assertNull($lab->outcome($ctx, true, $permit)->metadata?->cause, "{$label}: real permit claims once");
+            self::assertSame('permit_duplicate', $lab->outcome($ctx, true, $permit)->metadata?->cause, "{$label}: duplicate retained");
+        }
+    }
+
+    /** @return iterable<string, array{string, array<string, mixed>, bool}> */
+    public static function malformedPermitPayloads(): iterable
+    {
+        foreach ([true, false] as $match) {
+            $suffix = $match ? ' (matching ctx)' : ' (mismatched ctx)';
+            yield 'id too short' . $suffix => ['id too short', ['id' => str_repeat('c', 31)], $match];
+            yield 'id too long' . $suffix => ['id too long', ['id' => str_repeat('c', 33)], $match];
+            yield 'id uppercase' . $suffix => ['id uppercase', ['id' => str_repeat('C', 32)], $match];
+            yield 'id non-hex' . $suffix => ['id non-hex', ['id' => str_repeat('g', 32)], $match];
+            yield 'id blank' . $suffix => ['id blank', ['id' => ' '], $match];
+            yield 'id empty' . $suffix => ['id empty', ['id' => ''], $match];
+            yield 'id trailing newline' . $suffix => ['id newline', ['id' => str_repeat('c', 32) . "\n"], $match];
+            yield 'id integer' . $suffix => ['id integer', ['id' => 7], $match];
+            yield 'U carries proof ref' . $suffix => ['U with j', ['j' => str_repeat('a', 32), '__lane' => 'U'], $match];
+            yield 'P without proof ref' . $suffix => ['P without j', ['j' => null, '__lane' => 'P'], $match];
+            yield 'P proof ref short' . $suffix => ['P j short', ['j' => str_repeat('a', 31), '__lane' => 'P'], $match];
+            yield 'P proof ref uppercase' . $suffix => ['P j uppercase', ['j' => str_repeat('A', 32), '__lane' => 'P'], $match];
+            yield 'P proof ref non-string' . $suffix => ['P j int', ['j' => 5, '__lane' => 'P'], $match];
+        }
+    }
+
+    /** D50 controls: well-formed U/P shapes of the wrong context stay `permit_rejected` and never reach the claim. */
+    public function testWellFormedPermitShapeOfAnotherContextStaysRejectedWithoutClaim(): void
+    {
+        $lab = new EngineLab();
+        $ctx = new RateLimitContextDTO('198.51.100.53', 'Mozilla/5.0 Chrome/126', 'acct-d50-c');
+        $forged = $lab->codec->signPermitToken(json_encode(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => 'U', 't0' => EngineLab::T0, 'j' => null, 'ctx' => str_repeat('b', 64)], JSON_THROW_ON_ERROR));
+        $forgedP = $lab->codec->signPermitToken(json_encode(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => 'P', 't0' => EngineLab::T0, 'j' => str_repeat('a', 32), 'ctx' => str_repeat('b', 64)], JSON_THROW_ON_ERROR));
+
+        foreach ([$forged, $forgedP] as $token) {
+            $before = count($lab->admissionStore->calls);
+            self::assertSame('permit_rejected', $lab->outcome($ctx, false, $token)->metadata?->cause);
+            self::assertSame([], array_filter(array_slice($lab->admissionStore->calls, $before), static fn(string $c): bool => str_contains($c, 'claim')));
+        }
+    }
+
     #[Group('php32')]
     public function testPermitSizeCap512AbsentVsDashDistinctnessAndCrossPolicyOperationRejection(): void
     {

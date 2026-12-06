@@ -23,7 +23,9 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * independently of outer key, fingerprint, and state secrets: the current binding key signs, and the current
  * and at most one previous binding key verify. Legacy v1 tokens are unconditionally rejected.
  *
- * Verification never throws on a bad credential; it returns a verdict. Anything but VALID means "not proven".
+ * Verification never throws on a bad *credential*; it returns a verdict. Anything but VALID means "not proven". An invalid
+ * trusted caller input is not a credential verdict: a negative `$now` passed to {@see self::verify()} is rejected with
+ * `RateLimiterException` before any credential verdict is computed (DEC-017).
  */
 final class AdmissionCredentialCodec
 {
@@ -137,7 +139,11 @@ final class AdmissionCredentialCodec
     /**
      * Verify v2 integrity and trust-context MAC, then verify explicit `$account` (revocation identity),
      * effective `$subject` (correlation identity), `$budgetGroup`, `$instance`, expiry at `$now`, and
-     * `$currentEpoch`. Legacy v1 credentials are always rejected. Never throws on bad credentials.
+     * `$currentEpoch`. Legacy v1 credentials are always rejected. Never throws on bad credentials: every credential defect is
+     * a verdict. The trusted caller time is not part of the credential: `$now` is a non-negative Unix timestamp (DEC-017;
+     * zero is valid, and `$now >= exp` is `EXPIRED`).
+     *
+     * @throws RateLimiterException when `$now` is negative (invalid trusted caller input, raised before any credential verdict).
      */
     public function verify(
         string $credential,
@@ -148,6 +154,10 @@ final class AdmissionCredentialCodec
         int $now,
         int $currentEpoch,
     ): AdmissionCredentialVerificationDTO {
+        if ($now < 0) {
+            throw new RateLimiterException('Admission credential verification timestamp must be a non-negative Unix timestamp.');
+        }
+
         $verdict = static fn(AdmissionCredentialVerdictEnum $v): AdmissionCredentialVerificationDTO
             => new AdmissionCredentialVerificationDTO($v);
 
@@ -199,7 +209,9 @@ final class AdmissionCredentialCodec
 
     /**
      * Sign a bounded v2 permit-token payload with the current binding key under the framed permit MAC domain
-     * (DEC-048 D5/D6), enforcing the 512-character maximum token length.
+     * (DEC-048 D5/D6), enforcing the 512-character maximum token length. It frames and authenticates opaque bytes only: it
+     * does not validate the JSON schema or version of `$payload`; the internal runtime owns the permit v2 schema checks
+     * (this is not a Host permit-minting contract).
      *
      * @throws RateLimiterException when the encoded signed permit token exceeds 512 characters.
      */
@@ -216,7 +228,9 @@ final class AdmissionCredentialCodec
 
     /**
      * Return the payload of a bounded v2 permit token signed by the current or previous binding key within this
-     * trust context, else null (never throws). Rejects tokens over 512 characters and all legacy v1 tokens.
+     * trust context, else null (never throws). Rejects tokens over 512 characters and all legacy v1 tokens. A non-null result
+     * proves the framed MAC and size only; the payload's JSON schema, version and field grammar are validated by the internal
+     * runtime, not here.
      */
     public function verifyPermitToken(string $token): ?string
     {

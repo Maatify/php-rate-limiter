@@ -311,6 +311,42 @@ final class AdmissionCredentialCodecTest extends TestCase
         $this->codec('key', ' ');
     }
 
+    /**
+     * D76 (DEC-017, DEC-048 D5): the trusted caller `$now` is not part of the credential; a negative value is an invalid
+     * caller input, rejected with the package exception before any credential verdict, whatever the credential is.
+     */
+    public function testNegativeTrustedCallerTimeIsRejectedWithPackageExceptionBeforeAnyCredentialVerdict(): void
+    {
+        $codec = $this->codec();
+        $token = $codec->encode(new AdmissionCredentialDTO('acct-1', 'acct-1', ['login'], 'inst-1', 'jti-1', 1, 0, 0));
+
+        // detector: valid time keeps the exact boundaries (zero is valid, exp equality is expired)
+        self::assertSame(AdmissionCredentialVerdictEnum::VALID, $codec->verify($token, 'acct-1', 'acct-1', 'login', 'inst-1', 0, 0)->verdict);
+        self::assertSame(AdmissionCredentialVerdictEnum::EXPIRED, $codec->verify($token, 'acct-1', 'acct-1', 'login', 'inst-1', 1, 0)->verdict);
+
+        foreach ([-1, PHP_INT_MIN] as $now) {
+            try {
+                $codec->verify($token, 'acct-1', 'acct-1', 'login', 'inst-1', $now, 0);
+                self::fail('A negative trusted caller time must be rejected with RateLimiterException.');
+            } catch (RateLimiterException $e) {
+                self::assertStringNotContainsString($token, $e->getMessage());
+            }
+            // rejected even though the credential itself is malformed / mismatched: caller input is checked first
+            foreach (['', 'not-a-credential', $token . 'x'] as $bad) {
+                try {
+                    $codec->verify($bad, 'acct-1', 'acct-1', 'login', 'inst-1', $now, 0);
+                    self::fail('A negative trusted caller time must be rejected before the credential verdict.');
+                } catch (RateLimiterException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        }
+
+        // an invalid credential with valid caller time stays an ordinary verdict and never throws
+        self::assertSame(AdmissionCredentialVerdictEnum::MALFORMED, $codec->verify('not-a-credential', 'acct-1', 'acct-1', 'login', 'inst-1', 0, 0)->verdict);
+        self::assertSame(AdmissionCredentialVerdictEnum::WRONG_ACCOUNT, $codec->verify($token, 'acct-2', 'acct-1', 'login', 'inst-1', 0, 0)->verdict);
+    }
+
     private function claims(string $account = 'acct-1', string $subject = 'acct-1'): AdmissionCredentialDTO
     {
         return new AdmissionCredentialDTO($account, $subject, ['login', 'reauth'], 'inst-1', 'jti-1', self::NOW + 100, self::NOW - 10, 4);
