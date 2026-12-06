@@ -90,19 +90,21 @@ final class AdmissionIntegerWidthTest extends TestCase
 
     public function testARedisIntegerReplyThatANativeIntCannotHoldIsNeverSaturated(): void
     {
-        // A refusal of the first scope whose retry-after is 2^53 - 1: representable only where `int` is 64-bit.
+        // A refusal of the first scope whose retry-after is 2^53 - 1 (`EXACT_MAX`): within the Redis semantic retry
+        // domain (`1..EXACT_MAX - $now`) at `$now = 0` (DEC-017), and representable as a native `int` only on 64-bit PHP.
+        $now = 0;
         $operations = $this->operations([0, 1, self::EXACT_MAX_DECIMAL]);
         $request = S::request(S::counter('source_capacity', 'src', 1, 1200, null, 'member-1'));
 
         if (PHP_INT_SIZE >= 8) {
-            $result = $operations->reserve($request, S::NOW);
+            $result = $operations->reserve($request, $now);
             self::assertFalse($result->admitted);
             self::assertSame((int) self::EXACT_MAX_DECIMAL, $result->retryAfterSeconds);
 
             return;
         }
         try {
-            $operations->reserve($request, S::NOW);
+            $operations->reserve($request, $now);
             self::fail('A reply beyond the native integer must be rejected on 32-bit PHP.');
         } catch (RateLimiterException $exception) {
             self::assertStringContainsString('not representable as a native integer', $exception->getMessage());
