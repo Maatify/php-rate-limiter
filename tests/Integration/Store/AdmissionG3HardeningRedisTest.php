@@ -947,15 +947,21 @@ final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
         $this->settle($runtime, $credCtx, $validAfterPersist, true);
     }
 
-    /** @return array<string, int> */
+    /** @return array<string, string> */
     private function captureExactDeadlines(): array
     {
         $out = [];
         foreach (array_keys($this->dump()) as $key) {
             $raw = $this->raw('PEXPIRETIME', $key);
-            self::assertIsInt($raw, "PEXPIRETIME reply for {$key} must be an integer.");
-            self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0.");
-            $out[$key] = $raw;
+            if (is_int($raw)) {
+                self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0.");
+                $out[$key] = (string) $raw;
+            } elseif (is_string($raw)) {
+                self::assertMatchesRegularExpression('/\A(-1|[1-9]\d*)\z/D', $raw, "PEXPIRETIME string reply for {$key} must be -1 or a positive canonical decimal integer.");
+                $out[$key] = $raw;
+            } else {
+                self::fail("PEXPIRETIME reply for {$key} must be an integer or canonical decimal string.");
+            }
         }
         ksort($out);
 

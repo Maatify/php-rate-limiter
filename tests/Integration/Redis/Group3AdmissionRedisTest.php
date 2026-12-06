@@ -49,12 +49,14 @@ final class Group3AdmissionRedisTest extends TestCase
     }
 
     /**
-     * Exact absolute expiry deadline per key via Redis `PEXPIRETIME` (`-1` for durable/no-TTL,
-     * positive millisecond epoch for expiring keys). Strict reply validation rejects `-2` (missing)
-     * or non-integer replies. Natural elapsed time does not alter `PEXPIRETIME`, whereas any
-     * shortening, extension, or expiry removal (`PERSIST`) changes it immediately.
+     * Exact absolute expiry deadline per key via Redis `PEXPIRETIME` (`'-1'` for durable/no-TTL,
+     * positive canonical decimal millisecond epoch for expiring keys — represented as string so
+     * 13-digit millisecond timestamps remain exact on both 32-bit and 64-bit PHP). Strict reply
+     * validation rejects `-2` (missing), `'0'`, floats, or non-canonical replies. Natural elapsed
+     * time does not alter `PEXPIRETIME`, whereas any shortening, extension, or expiry removal
+     * (`PERSIST`) changes it immediately.
      *
-     * @return array<string, int>
+     * @return array<string, string>
      */
     private function captureDeadlines(): array
     {
@@ -62,9 +64,15 @@ final class Group3AdmissionRedisTest extends TestCase
         foreach (ReplyValue::list($this->executor->execute(['KEYS', '*'])) as $reply) {
             $key = ReplyValue::text($reply);
             $raw = $this->executor->execute(['PEXPIRETIME', $key]);
-            self::assertIsInt($raw, "PEXPIRETIME reply for {$key} must be an integer.");
-            self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0, got {$raw}.");
-            $deadlines[$key] = $raw;
+            if (is_int($raw)) {
+                self::assertTrue($raw === -1 || $raw > 0, "PEXPIRETIME for present key {$key} must be -1 or > 0, got {$raw}.");
+                $deadlines[$key] = (string) $raw;
+            } elseif (is_string($raw)) {
+                self::assertMatchesRegularExpression('/\A(-1|[1-9]\d*)\z/D', $raw, "PEXPIRETIME string reply for {$key} must be -1 or a positive canonical decimal integer, got {$raw}.");
+                $deadlines[$key] = $raw;
+            } else {
+                self::fail("PEXPIRETIME reply for {$key} must be an integer or canonical decimal string.");
+            }
         }
         ksort($deadlines);
 
@@ -73,7 +81,7 @@ final class Group3AdmissionRedisTest extends TestCase
 
     /**
      * @param array<string, mixed> $beforeDump
-     * @param array<string, int> $beforeDeadlines
+     * @param array<string, string> $beforeDeadlines
      */
     private function assertNoStateMutation(array $beforeDump, array $beforeDeadlines): void
     {
@@ -138,7 +146,7 @@ final class Group3AdmissionRedisTest extends TestCase
         $beforeDeadlines = $this->captureDeadlines();
         $this->executor->execute(['DEL', 'oracle:exp']);
         $this->executor->execute(['HSET', 'oracle:exp', 'f', 'v1']);
-        $this->executor->execute(['PEXPIREAT', 'oracle:exp', (string) $beforeDeadlines['oracle:exp']]);
+        $this->executor->execute(['PEXPIREAT', 'oracle:exp', $beforeDeadlines['oracle:exp']]);
         try {
             $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
             self::fail('Oracle must reject type change.');
