@@ -851,9 +851,14 @@ final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
         $beforeDump = $this->dump();
         $beforeDeadlines = $this->captureExactDeadlines();
 
-        // Both matching (limit=2) and mismatching (limit=5) public runtimes (executing through held RedisRequestOverlay)
-        // must fail closed with explicit malformed RateLimiterException (never AdmissionConfigurationException or fallback).
-        $mismatchedRuntime = $this->buildRuntime($cfg, pendingLimit: 5);
+        // Both matching (limit=2) and mismatching (limit=5) public runtimes (executing through held RedisRequestOverlay
+        // and sharing the observed failure-signal emitter) must fail closed with explicit malformed RateLimiterException
+        // (never AdmissionConfigurationException or fallback).
+        $mismatchedRuntime = RateLimiterBuilder::fromFullCapabilityStore(
+            $cfg,
+            new RedisFullCapabilityStore($this->executor, self::NAMESPACE),
+            $emitter,
+        )->withClock($this->clock)->withPolicy(new LoginProtectionAdmissionPolicy())->withProvenPendingPermitLimit(5)->build();
         foreach ([$runtime, $mismatchedRuntime] as $candidate) {
             try {
                 $candidate->limit($this->context('acct-d73-bad-pcfg', self::SOURCE), RateLimitCommand::checkOnly('login_protection'));

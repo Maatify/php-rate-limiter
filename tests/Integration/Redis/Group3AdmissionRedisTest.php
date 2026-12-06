@@ -89,9 +89,24 @@ final class Group3AdmissionRedisTest extends TestCase
         self::assertSame($beforeDeadlines, $this->captureDeadlines(), 'Exact key set and absolute PEXPIRETIME deadlines must remain unchanged.');
     }
 
+    /**
+     * @param array<string, mixed> $beforeDump
+     * @param array<string, string> $beforeDeadlines
+     */
+    private function assertOracleRejects(array $beforeDump, array $beforeDeadlines, string $reason): void
+    {
+        $rejected = false;
+        try {
+            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
+        } catch (AssertionFailedError) {
+            $rejected = true;
+        }
+        self::assertTrue($rejected, $reason);
+    }
+
     public function testNoStateMutationOracleAcceptsNaturalElapsedAndDurableAndRejectsExpiryOrContentChanges(): void
     {
-        // Positive 1: natural elapsed time on an expiring key passes without false failure.
+        // Positive 1: natural elapsed time on an expiring key and unchanged durable key pass without false failure.
         $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
         $this->executor->execute(['SET', 'oracle:dur', 'd1']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
@@ -101,44 +116,28 @@ final class Group3AdmissionRedisTest extends TestCase
 
         // Negative 1: expiry shortening MUST be rejected.
         $this->executor->execute(['PEXPIRE', 'oracle:exp', '10000']);
-        try {
-            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
-            self::fail('Oracle must reject expiry shortening.');
-        } catch (AssertionFailedError) {
-        }
+        $this->assertOracleRejects($beforeDump, $beforeDeadlines, 'Oracle must reject expiry shortening.');
 
         // Reset baseline and verify Negative 2: expiry extension MUST be rejected.
         $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
         $beforeDeadlines = $this->captureDeadlines();
         $this->executor->execute(['PEXPIRE', 'oracle:exp', '120000']);
-        try {
-            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
-            self::fail('Oracle must reject expiry extension.');
-        } catch (AssertionFailedError) {
-        }
+        $this->assertOracleRejects($beforeDump, $beforeDeadlines, 'Oracle must reject expiry extension.');
 
         // Reset baseline and verify Negative 3: expiry removal (PERSIST) MUST be rejected.
         $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
         $beforeDeadlines = $this->captureDeadlines();
         $this->executor->execute(['PERSIST', 'oracle:exp']);
-        try {
-            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
-            self::fail('Oracle must reject expiry removal.');
-        } catch (AssertionFailedError) {
-        }
+        $this->assertOracleRejects($beforeDump, $beforeDeadlines, 'Oracle must reject expiry removal.');
 
         // Reset baseline and verify Negative 4: content mutation with KEEPTTL MUST be rejected.
         $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
         $beforeDump = AdmissionRedisDump::take($this->executor);
         $beforeDeadlines = $this->captureDeadlines();
         $this->executor->execute(['SET', 'oracle:exp', 'v2', 'KEEPTTL']);
-        try {
-            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
-            self::fail('Oracle must reject content mutation.');
-        } catch (AssertionFailedError) {
-        }
+        $this->assertOracleRejects($beforeDump, $beforeDeadlines, 'Oracle must reject content mutation.');
 
         // Reset baseline and verify Negative 5: type change preserving absolute deadline MUST be rejected.
         $this->executor->execute(['SET', 'oracle:exp', 'v1', 'PX', '60000']);
@@ -147,11 +146,7 @@ final class Group3AdmissionRedisTest extends TestCase
         $this->executor->execute(['DEL', 'oracle:exp']);
         $this->executor->execute(['HSET', 'oracle:exp', 'f', 'v1']);
         $this->executor->execute(['PEXPIREAT', 'oracle:exp', $beforeDeadlines['oracle:exp']]);
-        try {
-            $this->assertNoStateMutation($beforeDump, $beforeDeadlines);
-            self::fail('Oracle must reject type change.');
-        } catch (AssertionFailedError) {
-        }
+        $this->assertOracleRejects($beforeDump, $beforeDeadlines, 'Oracle must reject type change.');
     }
 
     /** @return iterable<string, array{string, ?string}> */
