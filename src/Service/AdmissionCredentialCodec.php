@@ -12,7 +12,7 @@ use Maatify\RateLimiter\Enum\AdmissionCredentialVerdictEnum;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Encodes and verifies v2 admission credentials and v2 permit tokens bound to an explicit trust context
+ * Encodes and verifies v2 admission credentials and authenticates v2 permit-token envelopes bound to an explicit trust context
  * (`environmentScope`, `admissionTrustDomain`, and `admissionStateSecret`; DEC-048 D1/D5/D6).
  *
  * It is the format authority and nothing more: it never decides when a credential is issued, for how long,
@@ -21,7 +21,13 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * Both the Host issuer and the Builder runtime should obtain a codec from the same `RateLimiterConfig` via
  * {@see self::fromConfig()}, or supply the exact same trust context explicitly. Binding keys rotate
  * independently of outer key, fingerprint, and state secrets: the current binding key signs, and the current
- * and at most one previous binding key verify. Legacy v1 tokens are unconditionally rejected.
+ * and at most one previous binding key verify.
+ *
+ * Version authority differs by artifact. Credentials: `verify()` requires `v = 2` in the decoded payload, so a v1
+ * credential is never VALID. Permit tokens: `verifyPermitToken()` only checks the bounded envelope and the framed MAC
+ * (current or previous binding key; legacy-format envelopes do not authenticate under the v2 framed permit MAC domain) and
+ * returns the opaque payload without parsing its `v` field; the internal runtime owns the permit payload schema, version
+ * and field grammar (a MAC-valid payload declaring another version is returned here and rejected there).
  *
  * Verification never throws on a bad *credential*; it returns a verdict. Anything but VALID means "not proven". An invalid
  * trusted caller input is not a credential verdict: a negative `$now` passed to {@see self::verify()} is rejected with
@@ -139,9 +145,11 @@ final class AdmissionCredentialCodec
     /**
      * Verify v2 integrity and trust-context MAC, then verify explicit `$account` (revocation identity),
      * effective `$subject` (correlation identity), `$budgetGroup`, `$instance`, expiry at `$now`, and
-     * `$currentEpoch`. Legacy v1 credentials are always rejected. Never throws on bad credentials: every credential defect is
-     * a verdict. The trusted caller time is not part of the credential: `$now` is a non-negative Unix timestamp (DEC-017;
-     * zero is valid, and `$now >= exp` is `EXPIRED`).
+     * `$currentEpoch`, in that order. A credential whose decoded payload is not `v = 2` is MALFORMED, never VALID. Never
+     * throws on bad credentials: every credential defect is a verdict. The trusted caller time is not part of the
+     * credential: `$now` is a non-negative Unix timestamp (DEC-017; zero is valid). `EXPIRED` (`$now >= exp`) is reached
+     * only after the preceding checks pass; malformed, signature, account, subject, budget-group and instance failures
+     * keep their own verdicts even when `$now >= exp`.
      *
      * @throws RateLimiterException when `$now` is negative (invalid trusted caller input, raised before any credential verdict).
      */
@@ -228,8 +236,9 @@ final class AdmissionCredentialCodec
 
     /**
      * Return the payload of a bounded v2 permit token signed by the current or previous binding key within this
-     * trust context, else null (never throws). Rejects tokens over 512 characters and all legacy v1 tokens. A non-null result
-     * proves the framed MAC and size only; the payload's JSON schema, version and field grammar are validated by the internal
+     * trust context, else null (never throws). Rejects tokens over 512 characters and envelopes whose framed v2 permit MAC does
+     * not verify (so legacy-format tokens do not authenticate). A non-null result proves the bounded envelope and framed MAC
+     * only: this helper never parses the payload, so its JSON schema, `v` field and field grammar are validated by the internal
      * runtime, not here.
      */
     public function verifyPermitToken(string $token): ?string
