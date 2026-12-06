@@ -795,7 +795,7 @@ LUA;
 
             return new AdmissionReservationResultDTO(false, self::PERMIT_EXISTS);
         }
-        if ($index < 1 || $index > count($request->scopes) || $retry < 1) {
+        if ($index < 1 || $index > count($request->scopes) || $retry < 1 || $retry > self::EXACT_MAX - $now) {
             throw new RateLimiterException('Malformed admission reservation response.');
         }
 

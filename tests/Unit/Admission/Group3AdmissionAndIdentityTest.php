@@ -122,6 +122,51 @@ final class Group3AdmissionAndIdentityTest extends TestCase
     }
 
     #[Group('php32')]
+    public function testD46ReserveAdmissionEnforcesGateRefusalRetryUpperBoundAcross32And64BitBoundaries(): void
+    {
+        $now = 1_700_000_000;
+        $scope = new AdmissionScopeDTO('s1', AdmissionScopeKindEnum::COUNTER, 'key-1', 5, 60, member: 'm1');
+        $request = new AdmissionReservationRequestDTO('login', [$scope]);
+        $maxValid = PHP_INT_SIZE < 8 ? PHP_INT_MAX : (9_007_199_254_740_991 - $now);
+
+        // Valid positive waits: small, just inside, and at exact legal upper bound (both int and canonical decimal string).
+        foreach ([1, '1', 5, '5', $maxValid - 1, (string) ($maxValid - 1), $maxValid, (string) $maxValid] as $retry) {
+            $store = new RedisFullCapabilityStore(
+                new CallableRedisCommandExecutor(static fn(array $command): mixed => [0, 1, $retry]),
+                'd46-retry-ok',
+            );
+            $result = $store->reserveAdmission($request, $now);
+            self::assertFalse($result->admitted);
+            self::assertSame('s1', $result->refusedScope);
+            self::assertSame((int) $retry, $result->retryAfterSeconds);
+        }
+
+        // Invalid waits above EXACT - now (or above native 32-bit int ceiling) must be rejected as malformed.
+        $invalidRetries = ['9007197554740992', '9007199254740992'];
+        if (PHP_INT_SIZE < 8) {
+            $invalidRetries[] = '2147483648';
+        } else {
+            $invalidRetries[] = 9_007_197_554_740_992;
+            $invalidRetries[] = 9_007_199_254_740_992;
+        }
+        foreach ($invalidRetries as $badRetry) {
+            $store = new RedisFullCapabilityStore(
+                new CallableRedisCommandExecutor(static fn(array $command): mixed => [0, 1, $badRetry]),
+                'd46-retry-bad',
+            );
+            try {
+                $store->reserveAdmission($request, $now);
+                self::fail('Expected RateLimiterException for gate-refusal retry exceeding representable bound.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+                self::assertNotInstanceOf(AdmissionConfigurationException::class, $e);
+                self::assertNotInstanceOf(BackendFailureException::class, $e);
+                self::assertStringContainsString('Malformed admission reservation', $e->getMessage());
+            }
+        }
+    }
+
+    #[Group('php32')]
     public function testD46MonotonicCounterRejectsReplyAboveLuaExactCeiling(): void
     {
         if (PHP_INT_SIZE < 8) {

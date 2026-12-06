@@ -32,13 +32,17 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     /**
      * Reserve every scope of `$request` as one operation, judged at `$now` (Unix seconds, non-negative).
      *
-     * Admitted: every scope is reserved, when the request carries a permit its permit record is created, and the
-     * ordinary admitted result carries `retryAfterSeconds === 0`.
-     * Refused: nothing is written; on a gate refusal, the result names the first refusing scope in request order and
-     * reports the positive maximum wait (`retryAfterSeconds`) across all refusing gates, without guaranteeing that
-     * future traffic will be admitted after that wait. A permit id that already exists refuses with the scope name
-     * `permit_exists` and `retryAfterSeconds === 0`. A request that carries shared configuration
-     * (`AdmissionSharedConfigDTO`) registers it durably when its group has none and is compared with it otherwise.
+     * Admitted: every scope is reserved, when the request carries a permit its permit record is created, when the
+     * request carries shared configuration (`AdmissionSharedConfigDTO`) for a group that has none yet it is registered
+     * durably on this first accepted reservation (DEC-049), and the ordinary admitted result carries
+     * `retryAfterSeconds === 0`.
+     * Refused: nothing is written (including no shared-configuration registration); on a gate refusal, the result names
+     * the first refusing scope in request order and reports the positive maximum wait (`retryAfterSeconds`) across all
+     * refusing gates, without guaranteeing that future traffic will be admitted after that wait. A permit id that
+     * already exists refuses with the scope name `permit_exists` and `retryAfterSeconds === 0`. When a request carries
+     * shared configuration (`AdmissionSharedConfigDTO`), it is compared against any already-registered configuration
+     * before gate evaluation (raising `AdmissionConfigurationException` on mismatch with nothing written); explicit
+     * operator rebinding is governed separately by `SharedAdmissionConfigStoreInterface::rebindAdmissionConfig()`.
      * Conflicting scope roles in the same reservation (writing a current key that another scope of the same kind reads
      * as its previous generation) are rejected before any write.
      *
@@ -47,8 +51,9 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
      * @throws \Maatify\RateLimiter\Exception\RateLimiterException when the request or `$now` is not valid or
      *         representable, or (when raised by an executor such as `RespRedisCommandExecutor`) stored state is
      *         malformed or a direct Redis ACL preflight refuses a planned write command (`NOPERM admission reservation: …`)
-     *         before any write; a Host executor whose native client throws on an error reply (e.g. `RedisException`)
-     *         propagates that native exception unchanged
+     *         before any write; or when the adapter receives a malformed reservation reply from the executor (which does
+     *         not itself prove whether the backend executed a write). A Host executor whose native client throws on an
+     *         error reply (e.g. `RedisException`) propagates that native exception unchanged
      */
     public function reserveAdmission(AdmissionReservationRequestDTO $request, int $now): AdmissionReservationResultDTO;
 
