@@ -101,9 +101,10 @@ class DecayCalculator implements OwnedResources
             return 0;
         }
 
-        // #185 F-185-14: a representable score can need more seconds than a PHP int holds (`remainingPoints * interval`
-        // above `PHP_INT_MAX`). The duration is computed with explicit bounds and saturates at `PHP_INT_MAX`; any
-        // representable result is unchanged.
+        // #185 F-185-14 / D47: the mathematical wait is `remainingPoints * interval - elapsed % interval` plus the remaining
+        // active pause. That product alone can exceed `PHP_INT_MAX` while the final wait still fits, so it is never formed:
+        // the first partial interval plus `(remainingPoints - 1)` whole intervals are checked, then the pause is added.
+        // Only an unrepresentable final duration saturates at `PHP_INT_MAX`; any representable result is exact.
         try {
             $firstPartialInterval = $interval - ($elapsed % $interval);
             $remainingFull = ScoreArithmetic::product($remainingPoints - 1, $interval, 'decay retry-after');

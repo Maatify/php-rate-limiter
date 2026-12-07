@@ -11,9 +11,11 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * F-185-14 (#185, LT-185-11a option (a)): `secondsUntilBelowThreshold()` computes `remainingPoints * interval`,
- * `- elapsed % interval` and `+ max(0, activePauseUntil - now)` with explicit bounds and saturates at `PHP_INT_MAX`. On
- * `4e90064` a score above `PHP_INT_MAX / interval` overflowed to a float and the `int` return type raised `TypeError`.
+ * F-185-14 / D47 (#185, LT-185-11a option (a)): the mathematical wait is `remainingPoints * interval - elapsed % interval`
+ * plus the remaining active pause, but `secondsUntilBelowThreshold()` does not form that intermediate product. It checks
+ * the first partial interval plus `(remainingPoints - 1)` whole intervals, then adds the pause, so any representable
+ * final duration is exact and only an unrepresentable final duration saturates at `PHP_INT_MAX`. On `4e90064` a score
+ * above `PHP_INT_MAX / interval` overflowed to a float and the `int` return type raised `TypeError`.
  */
 #[Group('f-185-14')]
 final class DecayRetryAfterSaturationTest extends TestCase
