@@ -56,8 +56,7 @@ class DecayCalculator implements OwnedResources
             return 0;
         }
 
-        $now = $this->clock->now()->getTimestamp();
-        self::assertNonNegativeTimestamp($now, 'Decay clock timestamp');
+        $now = $this->consumeNow();
         $elapsed = max(0, ($now - $lastUpdateTimestamp) - $elapsedPausedSeconds);
 
         if ($elapsed <= 0) {
@@ -117,8 +116,7 @@ class DecayCalculator implements OwnedResources
         }
 
         $interval = $this->effectiveInterval($scope, $currentBlockLevel);
-        $now = $this->clock->now()->getTimestamp();
-        self::assertNonNegativeTimestamp($now, 'Decay clock timestamp');
+        $now = $this->consumeNow();
         $elapsed = max(0, ($now - $lastUpdateTimestamp) - $elapsedPausedSeconds);
         $completedIntervals = intdiv($elapsed, $interval);
         $pointsToLose = $currentScore - $threshold + 1;
@@ -141,6 +139,29 @@ class DecayCalculator implements OwnedResources
         } catch (RateLimiterException) {
             return PHP_INT_MAX;
         }
+    }
+
+    /**
+     * Reads the supplied clock once and returns its non-negative semantic Unix seconds.
+     *
+     * A date before the epoch is rejected by comparing instants, before any native integer conversion: on a 32-bit
+     * build converting a date below the native minimum would otherwise raise `DateRangeError` instead of the documented
+     * `RateLimiterException`. Positive dates are converted as before.
+     *
+     * @throws RateLimiterException When the clock instant is before the Unix epoch.
+     */
+    private function consumeNow(): int
+    {
+        $instant = $this->clock->now();
+
+        if ($instant < new \DateTimeImmutable('@0')) {
+            throw new RateLimiterException('Decay clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $instant->getTimestamp();
+        self::assertNonNegativeTimestamp($now, 'Decay clock timestamp');
+
+        return $now;
     }
 
     private static function assertNonNegativeTimestamp(int $timestamp, string $what): void

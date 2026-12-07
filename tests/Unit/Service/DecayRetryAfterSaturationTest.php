@@ -395,6 +395,29 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($before, $clock->reads);
     }
 
+    /**
+     * D107 extension: a negative clock date below the native integer minimum (here 1900-01-01, below the 32-bit minimum)
+     * is rejected with `RateLimiterException`; the date string avoids any out-of-width integer literal. On a 32-bit
+     * build converting that date to a native timestamp would otherwise raise `DateRangeError`.
+     */
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsANegativeClockDateBelowTheNativeMinimum(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('1900-01-01T00:00:00+00:00'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(1, 0, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeClockDateBelowTheNativeMinimum(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('1900-01-01T00:00:00+00:00'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1);
+    }
+
     private function interval(string $scope, int $level): int
     {
         $base = match ($scope) {
