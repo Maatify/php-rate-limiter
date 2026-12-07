@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\Tests\Unit\Service;
 
+use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Service\DecayCalculator;
 use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -163,6 +164,94 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(0, $calculator->calculateDecay(5, $now, 1, 'ip'));
         self::assertSame(0, $calculator->calculateDecay(5, $now - 179, 1, 'ip'));
         self::assertSame(1, $calculator->calculateDecay(5, $now - 180, 1, 'ip'));
+    }
+
+    /**
+     * D107 / DEC-017: caller-supplied timestamps are non-negative semantic Unix seconds. A negative last-update or
+     * active-pause value is rejected with `RateLimiterException`, never silently decayed, treated as "no pause", or
+     * allowed to reach native arithmetic (a float elapsed makes `intdiv()` raise `TypeError`).
+     */
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsANegativeLastUpdateTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(5, -1, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsANegativeLastUpdateBeforeTheScoreEarlyReturn(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(0, -1, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsANegativeLastUpdateAtTheNativeBoundary(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(5, -1, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeLastUpdateTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(3, -1, 1, 'ip', 1);
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeLastUpdateBeforeTheBelowThresholdReturn(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(0, -1, 1, 'ip', 1);
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeActivePauseUntil(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(3, 180, 1, 'ip', 1, 0, -1);
+    }
+
+    #[Group('php32')]
+    public function testD107ValidZeroEpochAndZeroNoPauseSentinelRemainAccepted(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        self::assertSame(1, $calculator->calculateDecay(5, 0, 1, 'ip'));
+        self::assertSame(0, $calculator->calculateDecay(0, 0, 1, 'ip'));
+        self::assertSame(180, $calculator->secondsUntilBelowThreshold(1, 180, 1, 'ip', 1, 0, 0));
+        self::assertSame(0, $calculator->secondsUntilBelowThreshold(0, 0, 1, 'ip', 1, 0, 0));
+        // Epoch zero as last update: 180 elapsed = one completed interval, score 3 needs two more points.
+        self::assertSame(360, $calculator->secondsUntilBelowThreshold(3, 0, 1, 'ip', 1));
+    }
+
+    public function testD107TheNonNegativeNativeBoundaryIsStillAccepted(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
+
+        self::assertSame(intdiv(PHP_INT_MAX, 180), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'ip'));
+    }
+
+    public function testD107ThresholdStillRejectedFirstAndInvalidThresholdMessageUnchanged(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $this->expectExceptionMessage('Decay threshold must be greater than zero.');
+        $calculator->secondsUntilBelowThreshold(3, -1, 1, 'ip', 0);
     }
 
     private function interval(string $scope, int $level): int

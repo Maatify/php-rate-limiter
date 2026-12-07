@@ -33,6 +33,12 @@ class DecayCalculator implements OwnedResources
      * Account, device, and IP scopes use different base rates. L2 and higher
      * blocks halve the effective decay rate; unsupported scope names use the
      * account rate for backward-compatible behavior.
+     *
+     * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
+     * @param int $elapsedPausedSeconds Elapsed decay-pause seconds subtracted from the elapsed time.
+     *
+     * @throws RateLimiterException When `$lastUpdateTimestamp` is negative; this is checked before the non-positive
+     *                              score early return and before the clock is read.
      */
     public function calculateDecay(
         int $currentScore,
@@ -41,6 +47,8 @@ class DecayCalculator implements OwnedResources
         string $scope, // 'account', 'device', 'ip'
         int $elapsedPausedSeconds = 0,
     ): int {
+        self::assertNonNegativeTimestamp($lastUpdateTimestamp, 'Decay last update timestamp');
+
         if ($currentScore <= 0) {
             return 0;
         }
@@ -71,7 +79,12 @@ class DecayCalculator implements OwnedResources
      * threshold is invalid because score values are clamped at zero and cannot
      * produce a meaningful "below threshold" wait.
      *
-     * @throws RateLimiterException When the threshold is not positive.
+     * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
+     * @param int $activePauseUntil Non-negative semantic Unix seconds; zero is the "no active pause" sentinel.
+     *
+     * @throws RateLimiterException When the threshold is not positive, or `$lastUpdateTimestamp` or
+     *                              `$activePauseUntil` is negative. Input rejection is never treated as wait
+     *                              saturation, and is checked before the below-threshold early return.
      */
     public function secondsUntilBelowThreshold(
         int $currentScore,
@@ -85,6 +98,9 @@ class DecayCalculator implements OwnedResources
         if ($threshold <= 0) {
             throw new RateLimiterException('Decay threshold must be greater than zero.');
         }
+
+        self::assertNonNegativeTimestamp($lastUpdateTimestamp, 'Decay last update timestamp');
+        self::assertNonNegativeTimestamp($activePauseUntil, 'Decay active pause until timestamp');
 
         if ($currentScore < $threshold) {
             return 0;
@@ -113,6 +129,13 @@ class DecayCalculator implements OwnedResources
             return ScoreArithmetic::sum($remaining, max(0, $activePauseUntil - $now), 'decay retry-after');
         } catch (RateLimiterException) {
             return PHP_INT_MAX;
+        }
+    }
+
+    private static function assertNonNegativeTimestamp(int $timestamp, string $what): void
+    {
+        if ($timestamp < 0) {
+            throw new RateLimiterException($what . ' must be a non-negative Unix timestamp.');
         }
     }
 
