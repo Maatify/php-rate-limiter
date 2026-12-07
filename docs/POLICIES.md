@@ -455,10 +455,25 @@ multiple-block-cycle pause is additive to this modifier and never changes
 block TTL, penalty duration, budget, correlation, fallback, or circuit-breaker
 timers.
 
-Each refused request is still counted on K2, so a score-derived Retry-After
-extends by one decay interval (180 seconds) per refused request with no cap
-while requests continue (#98, #183; USAGE_GUIDE.md Retry-After Semantics). The
+For a normal API Heavy request that reaches the K2 scoring update (for example
+`recordSuccess`), a score-derived refusal does not suppress that eligible
+score-recording update, and scoring continues without a fixed small policy
+ceiling (#98, #183; USAGE_GUIDE.md Retry-After Semantics). `checkOnly` is
+different: it evaluates the existing scores and can persist restrictions, but it
+does not record K2 scoring, so a refused `checkOnly` does not itself increment
+K2. The measured sequence used `recordSuccess` (K2 threshold 3): 180 seconds at
+the first refusal, +180 per refused request in that sequence, and 1,980 seconds
+at the eleventh; refused `checkOnly` was not measured. That is a measurement,
+not a per-request growth guarantee: elapsed decay, request cost and
+timing, saturation, and decision-class changes all affect the wait, and the
 same scoring path for other score keys and policies was not measured in #181.
+Within the valid native integer domain the wait is computed exactly; it
+saturates at `PHP_INT_MAX` only when the exact wait exceeds it, and that
+saturation of the returned wait does not itself cap or change the stored score.
+That exactness is of the whole-second duration from the clamped effective elapsed
+`max(0, (now - updatedAt) - elapsedPause)` (DEC-003 item 5); it is not an
+unconditional real-time deadline, because clock skew or a backward step can move
+the actual crossing time (FAILURE_SEMANTICS.md §2.5).
 
 ---
 

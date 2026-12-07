@@ -808,6 +808,14 @@ ends the current decision class:
 * The calculation uses the raw stored score, `updatedAt`, the current block
   level used by decay, the scope-specific package interval, and elapsed partial
   or complete intervals. `DecayCalculator` is the single source of truth.
+* The duration is exact whenever it fits a PHP integer and saturates at
+  `PHP_INT_MAX` only when the exact wait exceeds it (saturation of the wait does not cap the stored score);
+  the remaining active decay pause is added only while a wait remains.
+  Exactness is that of the whole-second duration from the clamped effective
+  elapsed `max(0, (now - updatedAt) - elapsedPause)` (DEC-003 item 5); a last
+  update ahead of now or an excess pause gives no decay credit, and clock skew
+  or a backward step can move the actual crossing time (FAILURE_SEMANTICS.md
+  §2.5), so it is not an unconditional real-time deadline.
 * A LOW-confidence K3 decision downgraded to effective L1 uses L1.
 * If multiple score scopes participate in the winning class, the longest
   applicable decay wait is selected within that class.
