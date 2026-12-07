@@ -39,6 +39,7 @@ use Maatify\RateLimiter\Tests\Support\Admission\EngineLab;
 use Maatify\RateLimiter\Tests\Support\Admission\OptedLoginPolicy;
 use Maatify\RateLimiter\Tests\Support\CircuitBreaker\InMemoryCircuitBreakerStore;
 use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
+use Maatify\RateLimiter\Tests\Support\RateLimiter\InMemoryRateLimitStore;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -710,22 +711,46 @@ final class AdmissionG3HardeningTest extends TestCase
     }
 
     /**
-     * Positive control of the state witness used by the D50 tests: a legitimate failure outcome with a real permit
-     * claims it and scores, and `stateOf()` detects exactly that change (so an unchanged state above is meaningful).
+     * Positive control of the state witness used by the D50 tests, with the score projection asserted on its own: a legitimate
+     * failure outcome with a real permit changes the actual score state (values, blocks, budgets, generations of the score
+     * store) independently of the admission claim, and an admission-only change (an epoch bump, which is what a claim marker
+     * or outcome record is on the admission side) moves the aggregate snapshot without moving the score projection.
      */
-    public function testStateWitnessDetectsLegitimateFailureScoringAndSettlement(): void
+    public function testStateWitnessDetectsLegitimateFailureScoringIndependentlyOfTheAdmissionClaim(): void
     {
         $lab = new EngineLab();
         $ctx = new RateLimitContextDTO('198.51.100.54', 'Mozilla/5.0 Chrome/126', 'acct-d50-w');
         $permit = EngineLab::permit($lab->check($ctx));
         self::assertNotNull($permit);
 
-        $before = self::stateOf($lab->store);
+        // Independence control: an admission-side change alone moves the aggregate snapshot but not the score projection.
+        $scoreBefore = self::scoreProjection($lab->store);
+        $aggregateBefore = self::stateOf($lab->store);
+        $lab->store->bumpBindingEpoch('score-witness-independence-control');
+        self::assertNotSame($aggregateBefore, self::stateOf($lab->store), 'an admission-side change moves the aggregate snapshot');
+        self::assertSame($scoreBefore, self::scoreProjection($lab->store), 'an admission-side change must not move the score projection');
+
+        // Legitimate failure: the score projection itself changes, and the atomic claim is asserted separately.
         $callsBefore = count($lab->admissionStore->calls);
         self::assertNull($lab->outcome($ctx, false, $permit)->metadata?->cause);
 
-        self::assertNotSame($before, self::stateOf($lab->store), 'a legitimate failure outcome must change the witnessed state');
-        self::assertNotSame([], array_slice($lab->admissionStore->calls, $callsBefore), 'a legitimate outcome performs the atomic claim');
+        self::assertNotSame($scoreBefore, self::scoreProjection($lab->store), 'a legitimate failure outcome must change the actual score state');
+        self::assertContains('claimWithOutcome', array_slice($lab->admissionStore->calls, $callsBefore), 'a legitimate outcome performs the atomic claim');
+    }
+
+    /**
+     * The score-store fields of the shared fixture only (values, blocks, hard-block cycles, budgets, write counter,
+     * generations, claim markers), without the admission or correlation fields.
+     *
+     * @return array<string, mixed>
+     */
+    private static function scoreProjection(object $store): array
+    {
+        return array_filter(
+            self::stateOf($store),
+            static fn(string $key): bool => str_starts_with($key, InMemoryRateLimitStore::class . '::'),
+            ARRAY_FILTER_USE_KEY,
+        );
     }
 
     /**
