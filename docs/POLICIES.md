@@ -470,6 +470,10 @@ same scoring path for other score keys and policies was not measured in #181.
 Within the valid native integer domain the wait is computed exactly; it
 saturates at `PHP_INT_MAX` only when the exact wait exceeds it, and that
 saturation of the returned wait does not itself cap or change the stored score.
+That exactness is of the whole-second duration from the clamped effective elapsed
+`max(0, (now - updatedAt) - elapsedPause)` (DEC-003 item 5); it is not an
+unconditional real-time deadline, because clock skew or a backward step can move
+the actual crossing time (FAILURE_SEMANTICS.md §2.5).
 
 ---
 

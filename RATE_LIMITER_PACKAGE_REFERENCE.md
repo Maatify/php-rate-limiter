@@ -603,7 +603,11 @@ the stored score, its update timestamp, the effective decay interval, and the
 elapsed part of the current interval through `DecayCalculator`. The wait is
 exact whenever it fits a PHP integer and saturates at `PHP_INT_MAX` only when
 the exact duration exceeds it; the remaining active decay pause is added only
-while a wait remains.
+while a wait remains. Exactness concerns the whole-second duration computed from
+the clamped effective elapsed `max(0, (now - updatedAt) - elapsedPause)` (DEC-003
+item 5): a last update ahead of now or an excess pause gives no decay credit, and
+clock skew or a backward step can move the actual crossing time
+(FAILURE_SEMANTICS.md §2.5), so it is not an unconditional real-time deadline.
 
 An active persisted block remains authoritative and returns its remaining block
 TTL. Persistence still uses `PenaltyLadder` durations, so a score-derived

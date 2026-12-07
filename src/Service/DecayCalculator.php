@@ -34,7 +34,9 @@ class DecayCalculator implements OwnedResources
      * blocks halve the effective decay rate; unsupported scope names use the
      * account rate for backward-compatible behavior.
      *
-     * The return value is the raw non-negative count of whole elapsed intervals. It is not capped by
+     * Effective elapsed is `max(0, (now - lastUpdateTimestamp) - elapsedPausedSeconds)`; a non-negative last update
+     * ahead of now, or an excess non-negative pause, is accepted and clamps elapsed to zero (no decay credit, no
+     * negative-elapsed deficit). The return value is the raw non-negative count of whole elapsed intervals. It is not capped by
      * `$currentScore`: a non-positive score returns zero without reading the clock, and a caller that needs the
      * remaining score clamps it itself (`max(0, score - decay)`), as the pipeline and the operational reader do.
      *
@@ -90,6 +92,13 @@ class DecayCalculator implements OwnedResources
      * it (#185, F-185-14); saturating the wait does not cap the stored score. A non-positive
      * threshold is invalid because score values are clamped at zero and cannot
      * produce a meaningful "below threshold" wait.
+     *
+     * The wait is computed from the clamped effective elapsed
+     * `max(0, (now - lastUpdateTimestamp) - elapsedPausedSeconds)`. A non-negative `$lastUpdateTimestamp` ahead of
+     * now, or an excess non-negative pause, is accepted and clamps elapsed to zero: it gives no decay credit and no
+     * negative-elapsed deficit is added to the wait. Exactness and saturation concern that defined whole-second
+     * duration; clock skew or a backward step can change when a later evaluation actually crosses the threshold
+     * (FAILURE_SEMANTICS.md §2.5), so the result is not an unconditional real-time deadline.
      *
      * The consumed clock time must be a non-negative date whose Unix seconds fit a native PHP integer. A date before
      * the epoch is a `RateLimiterException`; a non-negative date whose whole Unix seconds exceed the native
