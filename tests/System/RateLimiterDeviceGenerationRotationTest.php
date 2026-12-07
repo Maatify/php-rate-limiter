@@ -116,6 +116,40 @@ final class RateLimiterDeviceGenerationRotationTest extends TestCase
         $this->assertSame(2, $result->blockLevel);
     }
 
+    public function testLeadingNulFingerprintKeyReadsIndependentlyDerivedPreviousGenerationK3Block(): void
+    {
+        $clock = new FixedClock();
+        $store = new InMemoryRateLimitStore($clock);
+        $nulContext = $this->context('d75-nul-account', ["\0device" => 'stable']);
+        $plainContext = $this->context('d75-nul-account', ['device' => 'stable']);
+        // Default resolver; the previous fingerprint is NOT derived from it for seeding.
+        $resolver = $this->resolver('new-fingerprint', 'old-fingerprint');
+        $engine = $this->createEngine(
+            $store,
+            $resolver,
+            'stable-outer',
+            null,
+            new ApiHeavyProtectionPolicy(),
+        );
+
+        // Independently specified literal v2 preimage (leading-NUL key encoded as \u0000device).
+        $expectedPreviousFingerprint = hash_hmac(
+            'sha256',
+            'v2|chrome/123|{"\u0000device":"stable"}|',
+            'old-fingerprint',
+        );
+        $oldKey = $this->deviceKey('api_heavy_protection', 'k3', $nulContext, $expectedPreviousFingerprint, 'stable-outer');
+        \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $oldKey)->block($oldKey, 2, 600);
+
+        $blocked = $engine->limit($nulContext, RateLimitCommand::checkOnly('api_heavy_protection'));
+        $this->assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked->decision);
+        $this->assertSame(2, $blocked->blockLevel);
+
+        // Control: the same payload without the NUL key derives a different fingerprint and key.
+        $control = $engine->limit($plainContext, RateLimitCommand::checkOnly('api_heavy_protection'));
+        $this->assertNotSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $control->decision);
+    }
+
     public function testBothRotatedReadsPreviousGenerationK5ActiveBlockWithoutCrossPairing(): void
     {
         $clock = new FixedClock();

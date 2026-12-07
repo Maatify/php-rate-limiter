@@ -378,6 +378,164 @@ final class DeviceIdentityResolverContractTest extends TestCase
         ));
     }
 
+    /**
+     * D75: expected canonical JSON is specified literally here (never produced by the
+     * serializer under test) and the digests are derived independently with hash_hmac().
+     *
+     * @param array<string, mixed> $payload
+     */
+    #[DataProvider('canonicalSerializationProvider')]
+    public function testResolveEmitsLiteralCanonicalPreimageForCurrentAndPreviousGenerations(
+        array $payload,
+        string $expectedCanonicalJson,
+    ): void {
+        $resolver = new DeviceIdentityResolver(
+            new FingerprintHasher('d75-current-secret'),
+            new FingerprintHasher('d75-previous-secret'),
+        );
+
+        $device = $resolver->resolve(new RateLimitContextDTO(
+            '198.51.100.60',
+            'Mozilla/5.0 Chrome/122.0.0.0',
+            'd75-canonical',
+            $payload,
+        ));
+
+        $expectedPreimage = 'v2|chrome/122|' . $expectedCanonicalJson . '|';
+
+        $this->assertSame('MEDIUM', $device->confidence);
+        $this->assertSame(hash_hmac('sha256', $expectedPreimage, 'd75-current-secret'), $device->fingerprintHash);
+        $this->assertSame(hash_hmac('sha256', $expectedPreimage, 'd75-previous-secret'), $device->previousFingerprintHash);
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>, 1: string}>
+     */
+    public static function canonicalSerializationProvider(): iterable
+    {
+        yield 'top-level leading NUL key sorts first' => [
+            ['b' => 1, "\0a" => 'x'],
+            '{"\u0000a":"x","b":1}',
+        ];
+        yield 'nested map leading NUL key' => [
+            ['outer' => ['a' => 2, "\0k" => 1]],
+            '{"outer":{"\u0000k":1,"a":2}}',
+        ];
+        yield 'leading NUL key inside list element' => [
+            ['list' => [['m' => null, "\0z" => true], 'tail']],
+            '{"list":[{"\u0000z":true,"m":null},"tail"]}',
+        ];
+        yield 'interior NUL key' => [
+            ["a\0b" => 'v', 'a' => 'w'],
+            '{"a":"w","a\u0000b":"v"}',
+        ];
+        yield 'key escaping and byte ordering' => [
+            ["\u{00e9}" => 1, 'a/b' => 2, '"q"' => 3],
+            '{"\"q\"":3,"a\/b":2,"\\u00e9":1}',
+        ];
+        yield 'zero fraction and int stay distinct' => [
+            ['float' => 1.0, 'int' => 1, 'flag' => false, 'text' => 'x'],
+            '{"flag":false,"float":1.0,"int":1,"text":"x"}',
+        ];
+        yield 'descending zero-based numeric map stays an object' => [
+            ['signals' => [1 => 'b', 0 => 'a']],
+            '{"signals":{"0":"a","1":"b"}}',
+        ];
+        yield 'list preserves order as array' => [
+            ['signals' => ['b', 'a']],
+            '{"signals":["b","a"]}',
+        ];
+    }
+
+    public function testLeadingNulKeyIsPreservedAndChangesDigestComparedToKeyWithoutNul(): void
+    {
+        $withNul = $this->resolver->resolve(new RateLimitContextDTO(
+            '198.51.100.61',
+            'Mozilla/5.0 Chrome/122.0.0.0',
+            'd75-nul',
+            ["\0k" => 'v'],
+        ))->fingerprintHash;
+        $withoutNul = $this->resolver->resolve(new RateLimitContextDTO(
+            '198.51.100.61',
+            'Mozilla/5.0 Chrome/122.0.0.0',
+            'd75-nul',
+            ['k' => 'v'],
+        ))->fingerprintHash;
+
+        $this->assertSame(hash_hmac('sha256', 'v2|chrome/122|{"\u0000k":"v"}|', 'test_secret'), $withNul);
+        $this->assertSame(hash_hmac('sha256', 'v2|chrome/122|{"k":"v"}|', 'test_secret'), $withoutNul);
+        $this->assertNotSame($withNul, $withoutNul);
+    }
+
+    public function testLeadingNulKeyOrderInvarianceAcrossMapReordering(): void
+    {
+        $first = ['m' => ['x' => 1, "\0n" => 2], 'a' => 'z'];
+        $second = ['a' => 'z', 'm' => ["\0n" => 2, 'x' => 1]];
+
+        $this->assertSame(
+            $this->resolver->resolve(new RateLimitContextDTO('198.51.100.62', 'Mozilla/5.0 Chrome/122.0.0.0', 'd75-order', $first))->fingerprintHash,
+            $this->resolver->resolve(new RateLimitContextDTO('198.51.100.62', 'Mozilla/5.0 Chrome/122.0.0.0', 'd75-order', $second))->fingerprintHash,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    #[DataProvider('unserializablePayloadProvider')]
+    public function testUnsupportedPayloadsFailWithPackageExceptionWithoutRawMaterial(array $payload): void
+    {
+        try {
+            $this->resolver->resolve(new RateLimitContextDTO(
+                '198.51.100.63',
+                'Mozilla/5.0 Chrome/122.0.0.0',
+                'd75-invalid',
+                $payload,
+            ));
+            $this->fail('Expected RateLimiterException.');
+        } catch (RateLimiterException $exception) {
+            $this->assertSame('Client fingerprint payload could not be serialized.', $exception->getMessage());
+            $this->assertStringNotContainsString('SECRET-MARKER', $exception->getMessage());
+        }
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function unserializablePayloadProvider(): iterable
+    {
+        yield 'invalid utf-8 key' => [["SECRET-MARKER\xB1" => 'v']];
+        yield 'invalid utf-8 value' => [['k' => "SECRET-MARKER\xB1"]];
+        yield 'closure value' => [['k' => static fn(): string => 'SECRET-MARKER']];
+        yield 'object value' => [['k' => new \stdClass()]];
+        yield 'non-finite float' => [['k' => NAN]];
+    }
+
+    public function testDepthExceedingPayloadFailsWithPackageExceptionWithoutRawMaterial(): void
+    {
+        $this->expectException(RateLimiterException::class);
+        $this->expectExceptionMessage('Client fingerprint payload could not be serialized.');
+
+        $this->resolver->resolve(new RateLimitContextDTO(
+            '198.51.100.64',
+            'Mozilla/5.0 Chrome/122.0.0.0',
+            'd75-depth',
+            self::deepPayload(600),
+        ));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function deepPayload(int $depth): array
+    {
+        $payload = ['leaf' => 'SECRET-MARKER'];
+        for ($i = 0; $i < $depth; $i++) {
+            $payload = ['n' => $payload];
+        }
+
+        return $payload;
+    }
+
     public function testHeadersDoNotChangeDefaultResolverFingerprint(): void
     {
         $first = new RateLimitContextDTO(
