@@ -711,46 +711,70 @@ final class AdmissionG3HardeningTest extends TestCase
     }
 
     /**
-     * Positive control of the state witness used by the D50 tests, with the score projection asserted on its own: a legitimate
-     * failure outcome with a real permit changes the actual score state (values, blocks, budgets, generations of the score
-     * store) independently of the admission claim, and an admission-only change (an epoch bump, which is what a claim marker
-     * or outcome record is on the admission side) moves the aggregate snapshot without moving the score projection.
+     * Positive control of the state witness used by the D50 tests, on actual stored score values only. A legitimate failure
+     * outcome with a real permit changes the stored score values (root and account/E1 score view); an admission-side change
+     * (epoch bump) and a repeated identical score write (which only increments the fixture's write counter) do not, while both
+     * still move the aggregate `stateOf()` snapshot. The atomic claim is asserted separately.
      */
-    public function testStateWitnessDetectsLegitimateFailureScoringIndependentlyOfTheAdmissionClaim(): void
+    public function testStateWitnessDetectsLegitimateFailureScoringIndependentlyOfCountersAndTheAdmissionClaim(): void
     {
         $lab = new EngineLab();
         $ctx = new RateLimitContextDTO('198.51.100.54', 'Mozilla/5.0 Chrome/126', 'acct-d50-w');
         $permit = EngineLab::permit($lab->check($ctx));
         self::assertNotNull($permit);
 
-        // Independence control: an admission-side change alone moves the aggregate snapshot but not the score projection.
-        $scoreBefore = self::scoreProjection($lab->store);
+        $scoresBefore = self::scoreValues($lab->store);
         $aggregateBefore = self::stateOf($lab->store);
-        $lab->store->bumpBindingEpoch('score-witness-independence-control');
-        self::assertNotSame($aggregateBefore, self::stateOf($lab->store), 'an admission-side change moves the aggregate snapshot');
-        self::assertSame($scoreBefore, self::scoreProjection($lab->store), 'an admission-side change must not move the score projection');
 
-        // Legitimate failure: the score projection itself changes, and the atomic claim is asserted separately.
+        // Admission-side change only: the aggregate moves, the score values do not.
+        $lab->store->bumpBindingEpoch('score-witness-independence-control');
+        self::assertNotSame($aggregateBefore, self::stateOf($lab->store));
+        self::assertSame($scoresBefore, self::scoreValues($lab->store), 'an admission-side change must not move the score values');
+
+        // Counter-only change: a repeated identical write (fixed clock) moves the write counter, not the stored score values.
+        $lab->store->set('score-witness-counter-control', 3, 60);
+        $afterFirstWrite = self::scoreValues($lab->store);
+        $aggregateAfterFirst = self::stateOf($lab->store);
+        $lab->store->set('score-witness-counter-control', 3, 60);
+        self::assertNotSame($aggregateAfterFirst, self::stateOf($lab->store), 'the repeated write moves the aggregate (write counter)');
+        self::assertSame($afterFirstWrite, self::scoreValues($lab->store), 'a counter-only change must not move the score values');
+        self::assertNotSame($scoresBefore, $afterFirstWrite, 'a new score value is detected by the projection');
+
+        // Legitimate failure: the actual score values change; the atomic claim is asserted separately.
+        $scoresBeforeFailure = self::scoreValues($lab->store);
         $callsBefore = count($lab->admissionStore->calls);
         self::assertNull($lab->outcome($ctx, false, $permit)->metadata?->cause);
 
-        self::assertNotSame($scoreBefore, self::scoreProjection($lab->store), 'a legitimate failure outcome must change the actual score state');
+        self::assertNotSame($scoresBeforeFailure, self::scoreValues($lab->store), 'a legitimate failure outcome must change the stored score values');
         self::assertContains('claimWithOutcome', array_slice($lab->admissionStore->calls, $callsBefore), 'a legitimate outcome performs the atomic claim');
     }
 
     /**
-     * The score-store fields of the shared fixture only (values, blocks, hard-block cycles, budgets, write counter,
-     * generations, claim markers), without the admission or correlation fields.
+     * Stored numeric score values only, keyed by storage key, for the root store and its account/E1 score view: no counters,
+     * timestamps, generations, claim markers, blocks, budgets, admission or correlation fields.
      *
-     * @return array<string, mixed>
+     * @return array<string, array<string, int>>
      */
-    private static function scoreProjection(object $store): array
+    private static function scoreValues(object $store): array
     {
-        return array_filter(
-            self::stateOf($store),
-            static fn(string $key): bool => str_starts_with($key, InMemoryRateLimitStore::class . '::'),
-            ARRAY_FILTER_USE_KEY,
-        );
+        $data = new \ReflectionProperty(InMemoryRateLimitStore::class, 'data');
+        $view = new \ReflectionProperty(InMemoryRateLimitStore::class, 'accountView');
+        /** @var \Closure(object): array<string, int> $project */
+        $project = static function (object $holder) use ($data): array {
+            $values = [];
+            $records = $data->getValue($holder);
+            foreach (is_array($records) ? $records : [] as $key => $record) {
+                if (is_array($record) && isset($record['value']) && is_int($record['value'])) {
+                    $values[(string) $key] = $record['value'];
+                }
+            }
+            ksort($values);
+
+            return $values;
+        };
+        $accountView = $view->getValue($store);
+
+        return ['root' => $project($store), 'account' => is_object($accountView) ? $project($accountView) : []];
     }
 
     /**
