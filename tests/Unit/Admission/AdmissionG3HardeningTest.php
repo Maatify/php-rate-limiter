@@ -39,6 +39,7 @@ use Maatify\RateLimiter\Tests\Support\Admission\EngineLab;
 use Maatify\RateLimiter\Tests\Support\Admission\OptedLoginPolicy;
 use Maatify\RateLimiter\Tests\Support\CircuitBreaker\InMemoryCircuitBreakerStore;
 use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
+use Maatify\RateLimiter\Tests\Support\RateLimiter\InMemoryRateLimitStore;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -615,6 +616,207 @@ final class AdmissionG3HardeningTest extends TestCase
         yield 'different credential' => ['different credential', static fn(EngineLab $l, RateLimitContextDTO $c): RateLimitContextDTO => new RateLimitContextDTO($c->ip, $c->ua, $c->accountId, null, null, false, [], false, $c->correlationId, clientInstanceId: $c->clientInstanceId, admissionCredential: $l->mint('acct-ctx', 'inst-ctx', subject: 'corr-ctx', jti: 'jti-different'))];
     }
 
+    /**
+     * D50 (DEC-048 D2/D5/D6): a permit v2 whose MAC is valid but whose raw id / lane-specific proof reference breaks the
+     * producer grammar (id: 32 lowercase hex; j: null for U, 32 lowercase hex for P) is `permit_unknown`, decided before the
+     * context comparison, any claim, refund or scoring. A well-formed permit of another context stays `permit_rejected`.
+     * The synthetic MAC-signed payloads model a token the runtime itself would never produce; no exploit is claimed.
+     *
+     * @param array<string, mixed> $override
+     */
+    #[DataProvider('malformedPermitPayloads')]
+    public function testMalformedSignedPermitShapeIsUnknownBeforeContextClaimOrScoring(string $label, array $override, bool $matchingCommitment): void
+    {
+        $lab = new EngineLab();
+        $credential = $lab->mint('acct-d50', 'inst-d50', subject: 'corr-d50');
+        $ctxP = new RateLimitContextDTO('198.51.100.51', 'Mozilla/5.0 Chrome/126', 'acct-d50', null, null, false, [], false, 'corr-d50', clientInstanceId: 'inst-d50', admissionCredential: $credential);
+        $ctxU = new RateLimitContextDTO('198.51.100.52', 'Mozilla/5.0 Chrome/126', 'acct-d50-u');
+        $realU = EngineLab::permit($lab->check($ctxU));
+        $realP = EngineLab::permit($lab->check($ctxP));
+        self::assertNotNull($realU);
+        self::assertNotNull($realP);
+
+        $deriver = new AdmissionKeyDeriver(EngineLab::ENV, EngineLab::TRUST_DOMAIN, EngineLab::STATE_SECRET);
+        $only = $override['__lane'] ?? null;
+        unset($override['__lane']);
+        foreach ([[$ctxU, 'U', null], [$ctxP, 'P', str_repeat('a', 32)]] as [$ctx, $lane, $proof]) {
+            if ($only !== null && $only !== $lane) {
+                continue;
+            }
+            $commitment = $matchingCommitment
+                ? $deriver->permitContextCommitment(EngineLab::GROUP, EngineLab::POLICY, $ctx)
+                : str_repeat('b', 64);
+            $payload = array_merge(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => $lane, 't0' => EngineLab::T0, 'j' => $proof, 'ctx' => $commitment], $override);
+            $forged = $lab->codec->signPermitToken(json_encode($payload, JSON_THROW_ON_ERROR));
+
+            $callsBefore = count($lab->admissionStore->calls);
+            $stateBefore = self::stateOf($lab->store);
+            $result = $lab->outcome($ctx, false, $forged);
+
+            self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $result->decision, "{$label}/{$lane}");
+            self::assertSame('permit_unknown', $result->metadata?->cause, "{$label}/{$lane}");
+            // The healthy explicit-permit route needs no admission store call before the schema boundary: none may run.
+            self::assertSame([], array_slice($lab->admissionStore->calls, $callsBefore), "{$label}/{$lane}: no admission store call (no claim, outcome, fence read or bump)");
+            // Real score, correlation, admission and fence state is byte-for-byte unchanged (not just ALLOW / outcome counts).
+            self::assertSame($stateBefore, self::stateOf($lab->store), "{$label}/{$lane}: no scoring or state mutation");
+        }
+
+        // the real outstanding permits are untouched: each still claims exactly once, then is a duplicate
+        foreach ([[$ctxU, $realU], [$ctxP, $realP]] as [$ctx, $permit]) {
+            self::assertNull($lab->outcome($ctx, true, $permit)->metadata?->cause, "{$label}: real permit claims once");
+            self::assertSame('permit_duplicate', $lab->outcome($ctx, true, $permit)->metadata?->cause, "{$label}: duplicate retained");
+        }
+    }
+
+    /** @return iterable<string, array{string, array<string, mixed>, bool}> */
+    public static function malformedPermitPayloads(): iterable
+    {
+        foreach ([true, false] as $match) {
+            $suffix = $match ? ' (matching ctx)' : ' (mismatched ctx)';
+            yield 'id too short' . $suffix => ['id too short', ['id' => str_repeat('c', 31)], $match];
+            yield 'id too long' . $suffix => ['id too long', ['id' => str_repeat('c', 33)], $match];
+            yield 'id uppercase' . $suffix => ['id uppercase', ['id' => str_repeat('C', 32)], $match];
+            yield 'id non-hex' . $suffix => ['id non-hex', ['id' => str_repeat('g', 32)], $match];
+            yield 'id blank' . $suffix => ['id blank', ['id' => ' '], $match];
+            yield 'id empty' . $suffix => ['id empty', ['id' => ''], $match];
+            yield 'id trailing newline' . $suffix => ['id newline', ['id' => str_repeat('c', 32) . "\n"], $match];
+            yield 'id integer' . $suffix => ['id integer', ['id' => 7], $match];
+            yield 'U carries proof ref' . $suffix => ['U with j', ['j' => str_repeat('a', 32), '__lane' => 'U'], $match];
+            yield 'P without proof ref' . $suffix => ['P without j', ['j' => null, '__lane' => 'P'], $match];
+            yield 'P proof ref short' . $suffix => ['P j short', ['j' => str_repeat('a', 31), '__lane' => 'P'], $match];
+            yield 'P proof ref uppercase' . $suffix => ['P j uppercase', ['j' => str_repeat('A', 32), '__lane' => 'P'], $match];
+            yield 'P proof ref non-hex lowercase' . $suffix => ['P j non-hex', ['j' => str_repeat('g', 32), '__lane' => 'P'], $match];
+            yield 'P proof ref blank' . $suffix => ['P j blank', ['j' => ' ', '__lane' => 'P'], $match];
+            yield 'P proof ref empty' . $suffix => ['P j empty', ['j' => '', '__lane' => 'P'], $match];
+            yield 'P proof ref overlength' . $suffix => ['P j overlength', ['j' => str_repeat('a', 33), '__lane' => 'P'], $match];
+            yield 'P proof ref non-string' . $suffix => ['P j int', ['j' => 5, '__lane' => 'P'], $match];
+        }
+    }
+
+    /** D50 controls: well-formed U/P shapes of the wrong context stay `permit_rejected` and never reach the claim. */
+    public function testWellFormedPermitShapeOfAnotherContextStaysRejectedWithoutClaim(): void
+    {
+        $lab = new EngineLab();
+        $ctx = new RateLimitContextDTO('198.51.100.53', 'Mozilla/5.0 Chrome/126', 'acct-d50-c');
+        $forged = $lab->codec->signPermitToken(json_encode(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => 'U', 't0' => EngineLab::T0, 'j' => null, 'ctx' => str_repeat('b', 64)], JSON_THROW_ON_ERROR));
+        $forgedP = $lab->codec->signPermitToken(json_encode(['v' => 2, 'id' => str_repeat('c', 32), 'lane' => 'P', 't0' => EngineLab::T0, 'j' => str_repeat('a', 32), 'ctx' => str_repeat('b', 64)], JSON_THROW_ON_ERROR));
+
+        foreach ([$forged, $forgedP] as $token) {
+            $before = count($lab->admissionStore->calls);
+            $stateBefore = self::stateOf($lab->store);
+            self::assertSame('permit_rejected', $lab->outcome($ctx, false, $token)->metadata?->cause);
+            self::assertSame([], array_slice($lab->admissionStore->calls, $before), 'wrong-context permit: no admission store call');
+            self::assertSame($stateBefore, self::stateOf($lab->store), 'wrong-context permit: no scoring or state mutation');
+        }
+    }
+
+    /**
+     * Positive control of the state witness used by the D50 tests, on actual stored score values only. A legitimate failure
+     * outcome with a real permit changes the stored score values (root and account/E1 score view); an admission-side change
+     * (epoch bump) and a repeated identical score write (which only increments the fixture's write counter) do not, while both
+     * still move the aggregate `stateOf()` snapshot. The atomic claim is asserted separately.
+     */
+    public function testStateWitnessDetectsLegitimateFailureScoringIndependentlyOfCountersAndTheAdmissionClaim(): void
+    {
+        $lab = new EngineLab();
+        $ctx = new RateLimitContextDTO('198.51.100.54', 'Mozilla/5.0 Chrome/126', 'acct-d50-w');
+        $permit = EngineLab::permit($lab->check($ctx));
+        self::assertNotNull($permit);
+
+        $scoresBefore = self::scoreValues($lab->store);
+        $aggregateBefore = self::stateOf($lab->store);
+
+        // Admission-side change only: the aggregate moves, the score values do not.
+        $lab->store->bumpBindingEpoch('score-witness-independence-control');
+        self::assertNotSame($aggregateBefore, self::stateOf($lab->store));
+        self::assertSame($scoresBefore, self::scoreValues($lab->store), 'an admission-side change must not move the score values');
+
+        // Counter-only change: a repeated identical write (fixed clock) moves the write counter, not the stored score values.
+        $lab->store->set('score-witness-counter-control', 3, 60);
+        $afterFirstWrite = self::scoreValues($lab->store);
+        $aggregateAfterFirst = self::stateOf($lab->store);
+        $lab->store->set('score-witness-counter-control', 3, 60);
+        self::assertNotSame($aggregateAfterFirst, self::stateOf($lab->store), 'the repeated write moves the aggregate (write counter)');
+        self::assertSame($afterFirstWrite, self::scoreValues($lab->store), 'a counter-only change must not move the score values');
+        self::assertNotSame($scoresBefore, $afterFirstWrite, 'a new score value is detected by the projection');
+
+        // Legitimate failure: the actual score values change; the atomic claim is asserted separately.
+        $scoresBeforeFailure = self::scoreValues($lab->store);
+        $callsBefore = count($lab->admissionStore->calls);
+        self::assertNull($lab->outcome($ctx, false, $permit)->metadata?->cause);
+
+        self::assertNotSame($scoresBeforeFailure, self::scoreValues($lab->store), 'a legitimate failure outcome must change the stored score values');
+        self::assertContains('claimWithOutcome', array_slice($lab->admissionStore->calls, $callsBefore), 'a legitimate outcome performs the atomic claim');
+    }
+
+    /**
+     * Stored numeric score values only, keyed by storage key, for the root store and its account/E1 score view: no counters,
+     * timestamps, generations, claim markers, blocks, budgets, admission or correlation fields.
+     *
+     * @return array<string, array<string, int>>
+     */
+    private static function scoreValues(object $store): array
+    {
+        $data = new \ReflectionProperty(InMemoryRateLimitStore::class, 'data');
+        $view = new \ReflectionProperty(InMemoryRateLimitStore::class, 'accountView');
+        /** @var \Closure(object): array<string, int> $project */
+        $project = static function (object $holder) use ($data): array {
+            $values = [];
+            $records = $data->getValue($holder);
+            foreach (is_array($records) ? $records : [] as $key => $record) {
+                if (is_array($record) && isset($record['value']) && is_int($record['value'])) {
+                    $values[(string) $key] = $record['value'];
+                }
+            }
+            ksort($values);
+
+            return $values;
+        };
+        $accountView = $view->getValue($store);
+
+        return ['root' => $project($store), 'account' => is_object($accountView) ? $project($accountView) : []];
+    }
+
+    /**
+     * Deep snapshot of the real fixture state reachable from the shared store: score values, blocks, generations, budgets,
+     * write counter, correlation state, admission counters/sets/permits/fences/epochs. The clock is excluded.
+     *
+     * @return array<string, mixed>
+     */
+    private static function stateOf(object $object, int $depth = 0): array
+    {
+        $state = [];
+        for ($class = new \ReflectionClass($object); $class !== false; $class = $class->getParentClass()) {
+            foreach ($class->getProperties() as $property) {
+                if ($property->isStatic() || $property->getDeclaringClass()->getName() !== $class->getName() || $property->getName() === 'clock') {
+                    continue;
+                }
+                $state[$class->getName() . '::' . $property->getName()] = self::normalize($property->getValue($object), $depth);
+            }
+        }
+
+        return $state;
+    }
+
+    private static function normalize(mixed $value, int $depth): mixed
+    {
+        if (is_array($value)) {
+            return array_map(static fn(mixed $v): mixed => self::normalize($v, $depth), $value);
+        }
+        if ($value instanceof \Closure) {
+            return 'closure';
+        }
+        if (is_object($value)) {
+            if ($value instanceof \UnitEnum) {
+                return $value::class . '::' . $value->name;
+            }
+
+            return $depth > 3 || $value instanceof \Maatify\SharedCommon\Contracts\ClockInterface ? $value::class : self::stateOf($value, $depth + 1);
+        }
+
+        return $value;
+    }
+
     #[Group('php32')]
     public function testPermitSizeCap512AbsentVsDashDistinctnessAndCrossPolicyOperationRejection(): void
     {
@@ -757,6 +959,21 @@ final class AdmissionG3HardeningTest extends TestCase
         }
         $foreign = $engineClosed->limit($invalidCtx, new RateLimitCommand('login_protection', 1, false, true, false, $permitU));
         self::assertSame('permit_rejected', $foreign->metadata?->cause, 'Foreign-context permit under closed fence must return permit_rejected, never score in S0');
+
+        // 2b. One representative MAC-signed malformed permit (id grammar) under the closed fence: permit_unknown, state untouched.
+        $deriver = new AdmissionKeyDeriver(self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
+        $malformed = $codec->signPermitToken(json_encode([
+            'v' => 2,
+            'id' => 'NOT-A-32-LOWERCASE-HEX-PERMIT-ID',
+            'lane' => 'U',
+            't0' => self::T0,
+            'j' => null,
+            'ctx' => $deriver->permitContextCommitment('login', 'login_protection', $ctxU),
+        ], JSON_THROW_ON_ERROR));
+        $stateBeforeMalformed = self::stateOf($store);
+        $malformedResult = $engineClosed->limit($ctxU, new RateLimitCommand('login_protection', 1, false, true, false, $malformed));
+        self::assertSame('permit_unknown', $malformedResult->metadata?->cause, 'Malformed signed permit under closed fence is permit_unknown');
+        self::assertSame($stateBeforeMalformed, self::stateOf($store), 'Malformed signed permit under closed fence mutates no score or admission state');
 
         // 3. Closed fence + valid outstanding U permit => settles ONCE via permit claim, replay is permit_duplicate!
         $settleU = $engineClosed->limit($ctxU, new RateLimitCommand('login_protection', 1, false, true, false, $permitU));
