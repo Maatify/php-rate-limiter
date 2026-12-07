@@ -230,6 +230,42 @@ final class DeviceIdentityResolverContractTest extends TestCase
         $this->assertSame('LOW', $device->confidence);
     }
 
+    /**
+     * @param array<string, mixed>|null $clientFingerprint
+     */
+    #[DataProvider('omittedClientFingerprintProvider')]
+    public function testOmittedClientFingerprintKeepsEmptyComponentV2Preimage(?array $clientFingerprint): void
+    {
+        $resolver = new DeviceIdentityResolver(
+            new FingerprintHasher('d75-current-secret'),
+            new FingerprintHasher('d75-previous-secret'),
+        );
+
+        $device = $resolver->resolve(new RateLimitContextDTO(
+            '198.51.100.65',
+            'Mozilla/5.0 Chrome/121.0.0.0',
+            'd75-omitted',
+            $clientFingerprint,
+        ));
+
+        // Independently specified literal v2 preimage with an empty client component.
+        $expectedPreimage = 'v2|chrome/121||';
+
+        $this->assertSame('LOW', $device->confidence);
+        $this->assertFalse($device->isTrustedSession);
+        $this->assertSame(hash_hmac('sha256', $expectedPreimage, 'd75-current-secret'), $device->fingerprintHash);
+        $this->assertSame(hash_hmac('sha256', $expectedPreimage, 'd75-previous-secret'), $device->previousFingerprintHash);
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>|null}>
+     */
+    public static function omittedClientFingerprintProvider(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty array' => [[]];
+    }
+
     public function testNestedAssociativeMapKeyOrderDoesNotChangeFingerprint(): void
     {
         $firstClientFingerprint = [

@@ -12,9 +12,11 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * Normalizes request identity inputs and derives current/previous fingerprints.
  *
  * The client fingerprint is Host-bucketed, low-entropy input: a recursive array
- * (map or list) whose leaves are scalars or null. It is serialized to one canonical
- * JSON preimage (v2) that both key generations hash identically. No raw payload
- * material is emitted in outputs or exception messages.
+ * (map or list) whose leaves are scalars or null. It is serialized to a canonical JSON
+ * component, which is embedded in the full (non-JSON) v2 preimage string. The current
+ * and previous hashers receive identical preimage bytes and each applies its own
+ * configured secret, so the two digests are not guaranteed to be equal or different.
+ * No raw payload material is emitted in outputs or exception messages.
  */
 class DeviceIdentityResolver implements DeviceIdentityResolverInterface
 {
@@ -31,11 +33,14 @@ class DeviceIdentityResolver implements DeviceIdentityResolverInterface
      * Resolve normalized identity, confidence, and generation provenance.
      *
      * A null or empty client fingerprint is omitted from the preimage (LOW confidence
-     * unless a trusted session applies). Any other payload is canonicalized; the same
-     * preimage feeds the current and previous HMAC.
+     * unless a trusted session applies). Any other payload is canonicalized into the
+     * JSON component of the v2 preimage; the same full preimage bytes are passed to the
+     * current and previous hashers.
      *
-     * @throws RateLimiterException When the client fingerprint cannot be serialized
-     *     (invalid UTF-8, cycle, depth, non-finite number, or a non-scalar leaf).
+     * @throws RateLimiterException When a client fingerprint within the supported
+     *     recursive payload domain cannot be serialized (invalid UTF-8, cycle, depth,
+     *     non-finite number, or a leaf that is neither scalar nor null). Exceptions
+     *     raised by arbitrary Host callbacks outside that domain are not covered.
      */
     public function resolve(RateLimitContextDTO $context): DeviceIdentityDTO
     {

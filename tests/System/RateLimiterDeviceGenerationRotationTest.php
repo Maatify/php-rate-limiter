@@ -144,10 +144,13 @@ final class RateLimiterDeviceGenerationRotationTest extends TestCase
         $blocked = $engine->limit($nulContext, RateLimitCommand::checkOnly('api_heavy_protection'));
         $this->assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked->decision);
         $this->assertSame(2, $blocked->blockLevel);
+        $this->assertSame('NORMAL', $blocked->failureMode);
 
         // Control: the same payload without the NUL key derives a different fingerprint and key.
         $control = $engine->limit($plainContext, RateLimitCommand::checkOnly('api_heavy_protection'));
-        $this->assertNotSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $control->decision);
+        $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $control->decision);
+        $this->assertSame(0, $control->blockLevel);
+        $this->assertSame('NORMAL', $control->failureMode);
     }
 
     public function testBothRotatedReadsPreviousGenerationK5ActiveBlockWithoutCrossPairing(): void
