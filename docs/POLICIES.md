@@ -455,11 +455,16 @@ multiple-block-cycle pause is additive to this modifier and never changes
 block TTL, penalty duration, budget, correlation, fallback, or circuit-breaker
 timers.
 
-Each refused request is still counted on K2 and scoring continues without a
-fixed small policy ceiling (#98, #183; USAGE_GUIDE.md Retry-After Semantics). The
-measured sequence (K2 threshold 3) is 180 seconds at the first refusal, +180 per
-refused request in that sequence, and 1,980 seconds at the eleventh. That is a
-measurement, not a per-request growth guarantee: elapsed decay, request cost and
+For a normal API Heavy request that reaches the K2 scoring update (for example
+`recordSuccess`), a score-derived refusal does not suppress that eligible
+score-recording update, and scoring continues without a fixed small policy
+ceiling (#98, #183; USAGE_GUIDE.md Retry-After Semantics). `checkOnly` is
+different: it evaluates the existing scores and can persist restrictions, but it
+does not record K2 scoring, so a refused `checkOnly` does not itself increment
+K2. The measured sequence used `recordSuccess` (K2 threshold 3): 180 seconds at
+the first refusal, +180 per refused request in that sequence, and 1,980 seconds
+at the eleventh; refused `checkOnly` was not measured. That is a measurement,
+not a per-request growth guarantee: elapsed decay, request cost and
 timing, saturation, and decision-class changes all affect the wait, and the
 same scoring path for other score keys and policies was not measured in #181.
 Within the valid native integer domain the wait is computed exactly; it
