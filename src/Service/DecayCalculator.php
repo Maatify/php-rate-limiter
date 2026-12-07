@@ -39,8 +39,8 @@ class DecayCalculator implements OwnedResources
      * remaining score clamps it itself (`max(0, score - decay)`), as the pipeline and the operational reader do.
      *
      * The consumed clock time must be a non-negative date whose Unix seconds fit a native PHP integer. A date before
-     * the epoch is a `RateLimiterException`; a non-negative date beyond the native integer range (for example after
-     * 2038-01-19T03:14:07Z on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
+     * the epoch is a `RateLimiterException`; a non-negative date whose whole Unix seconds exceed the native
+     * integer range (for example 2038-01-19T03:14:08Z, 2147483648, on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
      * is neither saturated nor mapped. The clock is read once.
      *
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
@@ -92,8 +92,8 @@ class DecayCalculator implements OwnedResources
      * produce a meaningful "below threshold" wait.
      *
      * The consumed clock time must be a non-negative date whose Unix seconds fit a native PHP integer. A date before
-     * the epoch is a `RateLimiterException`; a non-negative date beyond the native integer range (for example after
-     * 2038-01-19T03:14:07Z on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
+     * the epoch is a `RateLimiterException`; a non-negative date whose whole Unix seconds exceed the native
+     * integer range (for example 2038-01-19T03:14:08Z, 2147483648, on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
      * is outside the wait saturation and is not mapped. The clock is read once, and only when a wait must be computed.
      *
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
