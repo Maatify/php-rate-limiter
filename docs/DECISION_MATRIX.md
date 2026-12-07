@@ -809,7 +809,7 @@ ends the current decision class:
   level used by decay, the scope-specific package interval, and elapsed partial
   or complete intervals. `DecayCalculator` is the single source of truth.
 * The duration is exact whenever it fits a PHP integer and saturates at
-  `PHP_INT_MAX` only when the exact wait exceeds it (the score is never capped);
+  `PHP_INT_MAX` only when the exact wait exceeds it (saturation of the wait does not cap the stored score);
   the remaining active decay pause is added only while a wait remains.
 * A LOW-confidence K3 decision downgraded to effective L1 uses L1.
 * If multiple score scopes participate in the winning class, the longest

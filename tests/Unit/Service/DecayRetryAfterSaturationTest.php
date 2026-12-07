@@ -66,6 +66,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
     }
 
     #[DataProvider('partialIntervalBoundaries')]
+    #[Group('php32')]
     public function testD47PartialIntervalIsSplitFromTheCheckedProduct(string $scope, int $level, int $partial, int $scoreStep, int $expected): void
     {
         $interval = $this->interval($scope, $level);
@@ -76,6 +77,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed, $level, $scope, 1));
     }
 
+    #[Group('php32')]
     public function testD47TheDocumentedWitnessReturnsTheExactDuration(): void
     {
         $score = intdiv(PHP_INT_MAX, 600) + 1;
@@ -85,6 +87,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, 1_799_999_401, 1, 'account', 1, 0, 0));
     }
 
+    #[Group('php32')]
     public function testD47ElapsedPauseAndActivePauseStayExactAroundThePartialInterval(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . self::NOW));
@@ -111,6 +114,13 @@ final class DecayRetryAfterSaturationTest extends TestCase
      */
     public static function native64Decay(): iterable
     {
+        if (PHP_INT_SIZE !== 8) {
+            // Width guard before any wide value is built: one representable placeholder, skipped by the test body.
+            yield 'native64 only (skipped on this width)' => ['account', 1, 0, 0];
+
+            return;
+        }
+
         $now = PHP_INT_MAX - 8;
         yield 'account' => ['account', 1, $now, (int) '15372286728091292'];
         yield 'device' => ['device', 1, $now, (int) '30744573456182585'];
@@ -135,7 +145,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->calculateDecay(PHP_INT_MAX, 0, $level, $scope));
     }
 
-    /** Valid-range controls on every native width; they are not a float-precision defect witness on 32-bit. */
+    /** Valid-range controls on every native width; they are not a float-precision defect witness on 32-bit. The D47 methods above carry the same group so the actual PHP32 lane executes their width-safe fixtures. */
     #[Group('php32')]
     public function testD77ValidRangeControlsAreExactOnEveryNativeWidth(): void
     {

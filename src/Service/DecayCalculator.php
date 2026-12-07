@@ -67,7 +67,7 @@ class DecayCalculator implements OwnedResources
      * exact. Elapsed time is net of the elapsed paused seconds; the remaining
      * active pause (`$activePauseUntil > now`) is added only while a wait remains.
      * The result saturates at `PHP_INT_MAX` only when the exact duration exceeds
-     * it (#185, F-185-14); the score itself is never capped. A non-positive
+     * it (#185, F-185-14); saturating the wait does not cap the stored score. A non-positive
      * threshold is invalid because score values are clamped at zero and cannot
      * produce a meaningful "below threshold" wait.
      *

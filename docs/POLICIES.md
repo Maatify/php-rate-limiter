@@ -455,14 +455,16 @@ multiple-block-cycle pause is additive to this modifier and never changes
 block TTL, penalty duration, budget, correlation, fallback, or circuit-breaker
 timers.
 
-Each refused request is still counted on K2, so a score-derived Retry-After
-extends by one decay interval (180 seconds) per refused request, with no small
-policy-specific ceiling, while requests continue (#98, #183; USAGE_GUIDE.md
-Retry-After Semantics). The only numeric bound is native representability: the
-duration is exact whenever it fits a PHP integer and saturates at `PHP_INT_MAX`
-only when the exact wait exceeds it; the score is never capped. Uniform growth
-is not claimed for arbitrary cost, time, or other policies, and the same
-scoring path for other score keys and policies was not measured in #181.
+Each refused request is still counted on K2 and scoring continues without a
+fixed small policy ceiling (#98, #183; USAGE_GUIDE.md Retry-After Semantics). The
+measured sequence (K2 threshold 3) is 180 seconds at the first refusal, +180 per
+refused request in that sequence, and 1,980 seconds at the eleventh. That is a
+measurement, not a per-request growth guarantee: elapsed decay, request cost and
+timing, saturation, and decision-class changes all affect the wait, and the
+same scoring path for other score keys and policies was not measured in #181.
+Within the valid native integer domain the wait is computed exactly; it
+saturates at `PHP_INT_MAX` only when the exact wait exceeds it, and that
+saturation of the returned wait does not itself cap or change the stored score.
 
 ---
 

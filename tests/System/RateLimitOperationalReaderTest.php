@@ -178,6 +178,11 @@ final class RateLimitOperationalReaderTest extends TestCase
         self::assertSame(1, $k1State->effectiveScore);
         self::assertSame($writesBefore, $store->writeCount());
         self::assertSame($expiresBefore, $store->expiresAt($k1));
+        // Independent persisted-state observation: the stored score and update time are unchanged after the read.
+        $persisted = $layout->get($k1);
+        self::assertNotNull($persisted);
+        self::assertSame($quotient + 1, $persisted->value);
+        self::assertSame(0, $persisted->updatedAt);
     }
 
     public function testReaderUsesNullableCanonicalScopesWithoutCreatingState(): void
