@@ -34,6 +34,15 @@ class DecayCalculator implements OwnedResources
      * blocks halve the effective decay rate; unsupported scope names use the
      * account rate for backward-compatible behavior.
      *
+     * The return value is the raw non-negative count of whole elapsed intervals. It is not capped by
+     * `$currentScore`: a non-positive score returns zero without reading the clock, and a caller that needs the
+     * remaining score clamps it itself (`max(0, score - decay)`), as the pipeline and the operational reader do.
+     *
+     * The consumed clock time must be a non-negative date whose Unix seconds fit a native PHP integer. A date before
+     * the epoch is a `RateLimiterException`; a non-negative date beyond the native integer range (for example after
+     * 2038-01-19T03:14:07Z on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
+     * is neither saturated nor mapped. The clock is read once.
+     *
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
      * @param int $elapsedPausedSeconds Non-negative union duration of retained pause intervals (DEC-003), subtracted
      *                                  from the elapsed time; an excess nonnegative pause clamps elapsed to zero.
@@ -82,9 +91,13 @@ class DecayCalculator implements OwnedResources
      * threshold is invalid because score values are clamped at zero and cannot
      * produce a meaningful "below threshold" wait.
      *
+     * The consumed clock time must be a non-negative date whose Unix seconds fit a native PHP integer. A date before
+     * the epoch is a `RateLimiterException`; a non-negative date beyond the native integer range (for example after
+     * 2038-01-19T03:14:07Z on a 32-bit build) keeps the native `DateRangeError` from the timestamp conversion, which
+     * is outside the wait saturation and is not mapped. The clock is read once, and only when a wait must be computed.
+     *
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
      * @param int $activePauseUntil Non-negative semantic Unix seconds; zero is the "no active pause" sentinel.
-     *
      * @param int $elapsedPausedSeconds Non-negative union duration of retained pause intervals (DEC-003), subtracted
      *                                  from the elapsed time; an excess nonnegative pause clamps elapsed to zero.
      *
@@ -146,7 +159,8 @@ class DecayCalculator implements OwnedResources
      *
      * A date before the epoch is rejected by comparing instants, before any native integer conversion: on a 32-bit
      * build converting a date below the native minimum would otherwise raise `DateRangeError` instead of the documented
-     * `RateLimiterException`. Positive dates are converted as before.
+     * `RateLimiterException`. Non-negative dates are converted as before; one beyond the native integer range keeps the
+     * native `DateRangeError` (not saturated, not mapped, no second clock read).
      *
      * @throws RateLimiterException When the clock instant is before the Unix epoch.
      */
