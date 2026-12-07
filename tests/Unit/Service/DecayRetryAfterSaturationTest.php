@@ -238,6 +238,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(360, $calculator->secondsUntilBelowThreshold(3, 0, 1, 'ip', 1));
     }
 
+    #[Group('php32')]
     public function testD107TheNonNegativeNativeBoundaryIsStillAccepted(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
@@ -245,6 +246,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(intdiv(PHP_INT_MAX, 180), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'ip'));
     }
 
+    #[Group('php32')]
     public function testD107ThresholdStillRejectedFirstAndInvalidThresholdMessageUnchanged(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -252,6 +254,145 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $this->expectException(RateLimiterException::class);
         $this->expectExceptionMessage('Decay threshold must be greater than zero.');
         $calculator->secondsUntilBelowThreshold(3, -1, 1, 'ip', 0);
+    }
+
+    /**
+     * D108 / DEC-003 / DecayPauseStateDTO: `elapsedPausedSeconds` is the union duration of retained pause intervals, never
+     * a signed adjustment. A negative duration is rejected, not silently turned into extra decay or a native `TypeError`.
+     */
+    #[Group('php32')]
+    public function testD108CalculateDecayRejectsANegativeElapsedPause(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        self::assertSame(0, $calculator->calculateDecay(5, 180, 1, 'ip', 0));
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(5, 180, 1, 'ip', -180);
+    }
+
+    #[Group('php32')]
+    public function testD108CalculateDecayRejectsANegativeElapsedPauseBeforeTheScoreEarlyReturn(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(0, 0, 1, 'ip', -1);
+    }
+
+    #[Group('php32')]
+    public function testD108CalculateDecayRejectsANegativeElapsedPauseAtTheNativeBoundary(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(5, 0, 1, 'ip', -1);
+    }
+
+    #[Group('php32')]
+    public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPause(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        self::assertSame(540, $calculator->secondsUntilBelowThreshold(3, 180, 1, 'ip', 1, 0, 0));
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(3, 180, 1, 'ip', 1, -180, 0);
+    }
+
+    #[Group('php32')]
+    public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPauseBeforeTheBelowThresholdReturn(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(0, 0, 1, 'ip', 1, -1, 0);
+    }
+
+    #[Group('php32')]
+    public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPauseAtTheNativeBoundary(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(5, 0, 1, 'ip', 1, -1, 0);
+    }
+
+    #[Group('php32')]
+    public function testD108NonNegativeExcessPauseStillClampsElapsedToZero(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        self::assertSame(0, $calculator->calculateDecay(5, 180, 1, 'ip', 1_000));
+        self::assertSame(0, $calculator->calculateDecay(5, 0, 1, 'ip', 180));
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeActivePauseOnTheBelowThresholdPath(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@180'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(0, 0, 1, 'ip', 1, 0, -1);
+    }
+
+    /** D107 extension: the semantic `now` actually read from the supplied clock must be non-negative. */
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsANegativeClockTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@-1'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(1, 0, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107CalculateDecayRejectsTheNativeMinimumClockTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MIN));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->calculateDecay(1, 0, 1, 'ip');
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsANegativeClockTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@-1'));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1);
+    }
+
+    #[Group('php32')]
+    public function testD107SecondsUntilBelowThresholdRejectsTheNativeMinimumClockTimestamp(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MIN));
+
+        $this->expectException(RateLimiterException::class);
+        $calculator->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1);
+    }
+
+    #[Group('php32')]
+    public function testD107ZeroClockIsValidAndEarlyReturnsDoNotReadTheClock(): void
+    {
+        $zero = new DecayCalculator(new FixedClock('@0'));
+        self::assertSame(0, $zero->calculateDecay(1, 0, 1, 'ip'));
+        self::assertSame(180, $zero->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1));
+
+        $clock = new class ('@-1') extends FixedClock {
+            public int $reads = 0;
+
+            public function now(): \DateTimeImmutable
+            {
+                $this->reads++;
+
+                return parent::now();
+            }
+        };
+        $calculator = new DecayCalculator($clock);
+        $before = $clock->reads;
+        self::assertSame(0, $calculator->calculateDecay(0, 0, 1, 'ip'));
+        self::assertSame(0, $calculator->secondsUntilBelowThreshold(0, 0, 1, 'ip', 1));
+        self::assertSame($before, $clock->reads);
     }
 
     private function interval(string $scope, int $level): int

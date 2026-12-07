@@ -35,10 +35,12 @@ class DecayCalculator implements OwnedResources
      * account rate for backward-compatible behavior.
      *
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
-     * @param int $elapsedPausedSeconds Elapsed decay-pause seconds subtracted from the elapsed time.
+     * @param int $elapsedPausedSeconds Non-negative union duration of retained pause intervals (DEC-003), subtracted
+     *                                  from the elapsed time; an excess nonnegative pause clamps elapsed to zero.
      *
-     * @throws RateLimiterException When `$lastUpdateTimestamp` is negative; this is checked before the non-positive
-     *                              score early return and before the clock is read.
+     * @throws RateLimiterException When `$lastUpdateTimestamp` or `$elapsedPausedSeconds` is negative (checked before
+     *                              the non-positive score early return and before the clock is read), or when the
+     *                              semantic `now` read from the supplied clock is negative (checked when it is read).
      */
     public function calculateDecay(
         int $currentScore,
@@ -48,12 +50,14 @@ class DecayCalculator implements OwnedResources
         int $elapsedPausedSeconds = 0,
     ): int {
         self::assertNonNegativeTimestamp($lastUpdateTimestamp, 'Decay last update timestamp');
+        self::assertNonNegativeDuration($elapsedPausedSeconds, 'Decay elapsed paused seconds');
 
         if ($currentScore <= 0) {
             return 0;
         }
 
         $now = $this->clock->now()->getTimestamp();
+        self::assertNonNegativeTimestamp($now, 'Decay clock timestamp');
         $elapsed = max(0, ($now - $lastUpdateTimestamp) - $elapsedPausedSeconds);
 
         if ($elapsed <= 0) {
@@ -82,9 +86,14 @@ class DecayCalculator implements OwnedResources
      * @param int $lastUpdateTimestamp Non-negative semantic Unix seconds (epoch zero is valid), DEC-017.
      * @param int $activePauseUntil Non-negative semantic Unix seconds; zero is the "no active pause" sentinel.
      *
-     * @throws RateLimiterException When the threshold is not positive, or `$lastUpdateTimestamp` or
-     *                              `$activePauseUntil` is negative. Input rejection is never treated as wait
-     *                              saturation, and is checked before the below-threshold early return.
+     * @param int $elapsedPausedSeconds Non-negative union duration of retained pause intervals (DEC-003), subtracted
+     *                                  from the elapsed time; an excess nonnegative pause clamps elapsed to zero.
+     *
+     * @throws RateLimiterException When the threshold is not positive, or `$lastUpdateTimestamp`,
+     *                              `$elapsedPausedSeconds` or `$activePauseUntil` is negative (checked before the
+     *                              below-threshold early return), or when the semantic `now` read from the supplied
+     *                              clock is negative (checked when it is read). Input rejection is never treated as
+     *                              wait saturation.
      */
     public function secondsUntilBelowThreshold(
         int $currentScore,
@@ -101,6 +110,7 @@ class DecayCalculator implements OwnedResources
 
         self::assertNonNegativeTimestamp($lastUpdateTimestamp, 'Decay last update timestamp');
         self::assertNonNegativeTimestamp($activePauseUntil, 'Decay active pause until timestamp');
+        self::assertNonNegativeDuration($elapsedPausedSeconds, 'Decay elapsed paused seconds');
 
         if ($currentScore < $threshold) {
             return 0;
@@ -108,6 +118,7 @@ class DecayCalculator implements OwnedResources
 
         $interval = $this->effectiveInterval($scope, $currentBlockLevel);
         $now = $this->clock->now()->getTimestamp();
+        self::assertNonNegativeTimestamp($now, 'Decay clock timestamp');
         $elapsed = max(0, ($now - $lastUpdateTimestamp) - $elapsedPausedSeconds);
         $completedIntervals = intdiv($elapsed, $interval);
         $pointsToLose = $currentScore - $threshold + 1;
@@ -136,6 +147,13 @@ class DecayCalculator implements OwnedResources
     {
         if ($timestamp < 0) {
             throw new RateLimiterException($what . ' must be a non-negative Unix timestamp.');
+        }
+    }
+
+    private static function assertNonNegativeDuration(int $seconds, string $what): void
+    {
+        if ($seconds < 0) {
+            throw new RateLimiterException($what . ' must be a non-negative duration.');
         }
     }
 
