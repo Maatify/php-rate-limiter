@@ -600,7 +600,10 @@ decays below the threshold that ends the current decision class. `SOFT_BLOCK`
 uses L1, while every score-derived `HARD_BLOCK` level uses L2; an L3 score does
 not end its hard-block class merely by decaying below L3. The calculation uses
 the stored score, its update timestamp, the effective decay interval, and the
-elapsed part of the current interval through `DecayCalculator`.
+elapsed part of the current interval through `DecayCalculator`. The wait is
+exact whenever it fits a PHP integer and saturates at `PHP_INT_MAX` only when
+the exact duration exceeds it; the remaining active decay pause is added only
+while a wait remains.
 
 An active persisted block remains authoritative and returns its remaining block
 TTL. Persistence still uses `PenaltyLadder` durations, so a score-derived

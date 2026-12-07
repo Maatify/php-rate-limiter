@@ -456,9 +456,13 @@ block TTL, penalty duration, budget, correlation, fallback, or circuit-breaker
 timers.
 
 Each refused request is still counted on K2, so a score-derived Retry-After
-extends by one decay interval (180 seconds) per refused request with no cap
-while requests continue (#98, #183; USAGE_GUIDE.md Retry-After Semantics). The
-same scoring path for other score keys and policies was not measured in #181.
+extends by one decay interval (180 seconds) per refused request, with no small
+policy-specific ceiling, while requests continue (#98, #183; USAGE_GUIDE.md
+Retry-After Semantics). The only numeric bound is native representability: the
+duration is exact whenever it fits a PHP integer and saturates at `PHP_INT_MAX`
+only when the exact wait exceeds it; the score is never capped. Uniform growth
+is not claimed for arbitrary cost, time, or other policies, and the same
+scoring path for other score keys and policies was not measured in #181.
 
 ---
 

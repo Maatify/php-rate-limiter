@@ -28,6 +28,8 @@ class DecayCalculator implements OwnedResources
     /**
      * Calculate whole score points to remove since the last update.
      *
+     * Whole points use exact integer division of the effective elapsed seconds,
+     * so a large valid native timestamp loses no whole point to float rounding.
      * Account, device, and IP scopes use different base rates. L2 and higher
      * blocks halve the effective decay rate; unsupported scope names use the
      * account rate for backward-compatible behavior.
@@ -50,7 +52,7 @@ class DecayCalculator implements OwnedResources
             return 0;
         }
 
-        $decayAmount = (int) floor($elapsed / $this->effectiveInterval($scope, $currentBlockLevel));
+        $decayAmount = intdiv($elapsed, $this->effectiveInterval($scope, $currentBlockLevel));
 
         return $decayAmount;
     }
@@ -59,9 +61,15 @@ class DecayCalculator implements OwnedResources
      * Calculate the time from now until the score is strictly below a threshold.
      *
      * The stored score and timestamp are used together so completed decay
-     * intervals and the partial current interval are both reflected. A
-     * non-positive threshold is invalid because score values are clamped at
-     * zero and cannot produce a meaningful "below threshold" wait.
+     * intervals and the partial current interval are both reflected. The
+     * duration is the first partial interval plus a checked product of the
+     * remaining whole intervals, so any final duration that fits a PHP int is
+     * exact. Elapsed time is net of the elapsed paused seconds; the remaining
+     * active pause (`$activePauseUntil > now`) is added only while a wait remains.
+     * The result saturates at `PHP_INT_MAX` only when the exact duration exceeds
+     * it (#185, F-185-14); the score itself is never capped. A non-positive
+     * threshold is invalid because score values are clamped at zero and cannot
+     * produce a meaningful "below threshold" wait.
      *
      * @throws RateLimiterException When the threshold is not positive.
      */
@@ -97,11 +105,9 @@ class DecayCalculator implements OwnedResources
         // above `PHP_INT_MAX`). The duration is computed with explicit bounds and saturates at `PHP_INT_MAX`; any
         // representable result is unchanged.
         try {
-            $remaining = ScoreArithmetic::difference(
-                ScoreArithmetic::product($remainingPoints, $interval, 'decay retry-after'),
-                $elapsed % $interval,
-                'decay retry-after',
-            );
+            $firstPartialInterval = $interval - ($elapsed % $interval);
+            $remainingFull = ScoreArithmetic::product($remainingPoints - 1, $interval, 'decay retry-after');
+            $remaining = ScoreArithmetic::sum($remainingFull, $firstPartialInterval, 'decay retry-after');
 
             return ScoreArithmetic::sum($remaining, max(0, $activePauseUntil - $now), 'decay retry-after');
         } catch (RateLimiterException) {

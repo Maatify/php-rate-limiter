@@ -142,6 +142,44 @@ final class RateLimitOperationalReaderTest extends TestCase
         self::assertSame($circuitLoadsBefore + 1, $circuitBreakerStore->loadCalls);
     }
 
+    /**
+     * D77: the actual reader applies exact integer decay at a large valid native64 timestamp. The score is seeded at
+     * epoch 0 with a maximal TTL (a supported synthetic store; real Redis does not support this clock domain) and the
+     * clock then advances to `PHP_INT_MAX - 8`. Independent expected quotient: `intdiv(PHP_INT_MAX - 8, 180)`.
+     */
+    public function testReaderAppliesExactIntegerDecayAtALargeNative64Timestamp(): void
+    {
+        if (PHP_INT_SIZE !== 8) {
+            self::markTestSkipped('The witness needs a 64-bit native integer.');
+        }
+
+        $clock = new FixedClock('@0');
+        $store = new InMemoryRateLimitStore($clock);
+        $context = new RateLimitContextDTO('203.0.113.10', 'Mozilla/5.0');
+        $resolver = new DeviceIdentityResolver(new FingerprintHasher('test-secret'));
+        $k1 = $this->key('api_heavy_protection', 'k1', 'prod', '203.0.113.10', 'test-secret');
+        $quotient = (int) '51240955760304309';
+        $layout = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $k1);
+        $layout->set($k1, $quotient + 1, PHP_INT_MAX);
+        $observedAt = PHP_INT_MAX - 8;
+        $clock->setNow(new \DateTimeImmutable('@' . $observedAt));
+        $writesBefore = $store->writeCount();
+        $expiresBefore = $store->expiresAt($k1);
+
+        $snapshot = $this->reader($clock, $store, $resolver, new TrackingCircuitBreakerStore(), 'test-secret', null)
+            ->read($context, new ApiHeavyProtectionPolicy());
+
+        $k1State = $snapshot->scopes->k1;
+        self::assertSame($observedAt, $snapshot->observedAt);
+        self::assertTrue($snapshot->backendHealthy);
+        self::assertNotNull($k1State->score);
+        self::assertSame($quotient + 1, $k1State->score->value);
+        self::assertSame(0, $k1State->score->updatedAt);
+        self::assertSame(1, $k1State->effectiveScore);
+        self::assertSame($writesBefore, $store->writeCount());
+        self::assertSame($expiresBefore, $store->expiresAt($k1));
+    }
+
     public function testReaderUsesNullableCanonicalScopesWithoutCreatingState(): void
     {
         $clock = new FixedClock();

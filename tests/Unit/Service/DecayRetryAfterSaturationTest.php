@@ -43,4 +43,125 @@ final class DecayRetryAfterSaturationTest extends TestCase
 
         self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, self::NOW, $level, 'ip', 1, 0, $activePauseUntil));
     }
+
+    /**
+     * D47: the first partial interval and the checked product of `remainingPoints - 1` are summed, so a final duration
+     * that fits is returned exactly even though `remainingPoints * interval` alone would overflow. Expected values are
+     * built from quotient/remainder of `PHP_INT_MAX` without overflowing the expectation.
+     *
+     * @return iterable<string, array{string, int, int, int, int}> scope, block level, partial interval seconds, extra score steps, expected
+     */
+    public static function partialIntervalBoundaries(): iterable
+    {
+        foreach ([['account', 1, 600], ['account', 2, 1200], ['device', 1, 300], ['ip', 1, 180], ['ip', 2, 360]] as [$scope, $level, $interval]) {
+            $quotient = intdiv(PHP_INT_MAX, $interval);
+            $remainder = PHP_INT_MAX % $interval;
+            $label = $scope . ' level ' . $level . ' (interval ' . $interval . ')';
+            // score = quotient + 1 gives remainingPoints = quotient + 1, so the duration is quotient * interval + partial.
+            yield $label . ': partial = PHP_INT_MAX % interval is exactly PHP_INT_MAX' => [$scope, $level, $remainder, 1, PHP_INT_MAX];
+            yield $label . ': partial one second more saturates' => [$scope, $level, $remainder + 1, 1, PHP_INT_MAX];
+            yield $label . ': partial one second less is exact' => [$scope, $level, $remainder - 1, 1, $quotient * $interval + $remainder - 1];
+            yield $label . ': one score less than the boundary is exact' => [$scope, $level, $remainder, 0, ($quotient - 1) * $interval + $remainder];
+            yield $label . ': one score more than the boundary saturates' => [$scope, $level, $remainder, 2, PHP_INT_MAX];
+        }
+    }
+
+    #[DataProvider('partialIntervalBoundaries')]
+    public function testD47PartialIntervalIsSplitFromTheCheckedProduct(string $scope, int $level, int $partial, int $scoreStep, int $expected): void
+    {
+        $interval = $this->interval($scope, $level);
+        $score = intdiv(PHP_INT_MAX, $interval) + $scoreStep;
+        $elapsed = $interval - $partial; // elapsed % interval, no completed interval
+        $calculator = new DecayCalculator(new FixedClock('@' . self::NOW));
+
+        self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed, $level, $scope, 1));
+    }
+
+    public function testD47TheDocumentedWitnessReturnsTheExactDuration(): void
+    {
+        $score = intdiv(PHP_INT_MAX, 600) + 1;
+        $expected = PHP_INT_SIZE === 8 ? (int) '9223372036854775801' : 2147483401;
+        $calculator = new DecayCalculator(new FixedClock('@' . self::NOW));
+
+        self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, 1_799_999_401, 1, 'account', 1, 0, 0));
+    }
+
+    public function testD47ElapsedPauseAndActivePauseStayExactAroundThePartialInterval(): void
+    {
+        $calculator = new DecayCalculator(new FixedClock('@' . self::NOW));
+        $score = intdiv(PHP_INT_MAX, 600) + 1;
+        $remainder = PHP_INT_MAX % 600;
+        $elapsed = 600 - $remainder;
+
+        // The elapsed pause is subtracted from elapsed before the partial interval is derived.
+        self::assertSame(PHP_INT_MAX, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed - 401, 1, 'account', 1, 401));
+        // An active pause adds only the remaining wait; zero extra seconds keep the exact bound, one more saturates.
+        self::assertSame(PHP_INT_MAX, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed, 1, 'account', 1, 0, self::NOW));
+        self::assertSame(PHP_INT_MAX, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed, 1, 'account', 1, 0, self::NOW + 1));
+        // Ordinary controls: below threshold is zero; a completed interval plus a partial one is exact.
+        self::assertSame(0, $calculator->secondsUntilBelowThreshold(0, self::NOW, 1, 'account', 1));
+        self::assertSame(1100, $calculator->secondsUntilBelowThreshold(3, self::NOW - 700, 1, 'account', 1));
+        self::assertSame(1100 + 25, $calculator->secondsUntilBelowThreshold(3, self::NOW - 700, 1, 'account', 1, 0, self::NOW + 25));
+    }
+
+    /**
+     * D77: whole decay points are computed with `intdiv`, not float division, so a large valid native timestamp does not
+     * lose precision on a 64-bit build.
+     *
+     * @return iterable<string, array{string, int, int, int}> scope, block level, now, expected decay
+     */
+    public static function native64Decay(): iterable
+    {
+        $now = PHP_INT_MAX - 8;
+        yield 'account' => ['account', 1, $now, (int) '15372286728091292'];
+        yield 'device' => ['device', 1, $now, (int) '30744573456182585'];
+        yield 'ip' => ['ip', 1, $now, (int) '51240955760304309'];
+        $quotient = (int) '51240955760304309';
+        yield 'ip just before the interval boundary' => ['ip', 1, $quotient * 180 - 1, $quotient - 1];
+        yield 'ip at the interval boundary' => ['ip', 1, $quotient * 180, $quotient];
+        yield 'ip just after the interval boundary' => ['ip', 1, $quotient * 180 + 1, $quotient];
+        $level2Quotient = intdiv($quotient, 2); // 360 * level2Quotient <= 180 * quotient, so it stays representable.
+        yield 'ip at level 2 (interval 360) boundary' => ['ip', 2, $level2Quotient * 360, $level2Quotient];
+        yield 'ip at level 2 just before the boundary' => ['ip', 2, $level2Quotient * 360 - 1, $level2Quotient - 1];
+    }
+
+    #[DataProvider('native64Decay')]
+    public function testD77DecayUsesExactIntegerDivisionOnNative64(string $scope, int $level, int $now, int $expected): void
+    {
+        if (PHP_INT_SIZE !== 8) {
+            self::markTestSkipped('The precision witness needs a 64-bit native integer.');
+        }
+        $calculator = new DecayCalculator(new FixedClock('@' . $now));
+
+        self::assertSame($expected, $calculator->calculateDecay(PHP_INT_MAX, 0, $level, $scope));
+    }
+
+    /** Valid-range controls on every native width; they are not a float-precision defect witness on 32-bit. */
+    #[Group('php32')]
+    public function testD77ValidRangeControlsAreExactOnEveryNativeWidth(): void
+    {
+        $now = 2_000_000_000;
+        $calculator = new DecayCalculator(new FixedClock('@' . $now));
+
+        self::assertSame(intdiv($now, 600), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'account'));
+        self::assertSame(intdiv($now, 300), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'device'));
+        self::assertSame(intdiv($now, 180), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'ip'));
+        self::assertSame(intdiv($now, 360), $calculator->calculateDecay(PHP_INT_MAX, 0, 2, 'ip'));
+        self::assertSame(intdiv($now - 100, 180), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'ip', 100));
+        self::assertSame(0, $calculator->calculateDecay(0, 0, 1, 'ip'));
+        self::assertSame(0, $calculator->calculateDecay(5, $now, 1, 'ip'));
+        self::assertSame(0, $calculator->calculateDecay(5, $now - 179, 1, 'ip'));
+        self::assertSame(1, $calculator->calculateDecay(5, $now - 180, 1, 'ip'));
+    }
+
+    private function interval(string $scope, int $level): int
+    {
+        $base = match ($scope) {
+            'account' => 600,
+            'device' => 300,
+            default => 180,
+        };
+
+        return $level >= 2 ? $base * 2 : $base;
+    }
 }
