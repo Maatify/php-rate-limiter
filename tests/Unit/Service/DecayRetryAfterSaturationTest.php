@@ -54,14 +54,13 @@ final class DecayRetryAfterSaturationTest extends TestCase
     public static function partialIntervalBoundaries(): iterable
     {
         foreach ([['account', 1, 600], ['account', 2, 1200], ['device', 1, 300], ['ip', 1, 180], ['ip', 2, 360]] as [$scope, $level, $interval]) {
-            $quotient = intdiv(PHP_INT_MAX, $interval);
             $remainder = PHP_INT_MAX % $interval;
             $label = $scope . ' level ' . $level . ' (interval ' . $interval . ')';
-            // score = quotient + 1 gives remainingPoints = quotient + 1, so the duration is quotient * interval + partial.
+            // score = quotient + 1 gives remainingPoints = quotient + 1, so the duration is (PHP_INT_MAX - PHP_INT_MAX % interval) + partial.
             yield $label . ': partial = PHP_INT_MAX % interval is exactly PHP_INT_MAX' => [$scope, $level, $remainder, 1, PHP_INT_MAX];
             yield $label . ': partial one second more saturates' => [$scope, $level, $remainder + 1, 1, PHP_INT_MAX];
-            yield $label . ': partial one second less is exact' => [$scope, $level, $remainder - 1, 1, $quotient * $interval + $remainder - 1];
-            yield $label . ': one score less than the boundary is exact' => [$scope, $level, $remainder, 0, ($quotient - 1) * $interval + $remainder];
+            yield $label . ': partial one second less is exact' => [$scope, $level, $remainder - 1, 1, PHP_INT_MAX - 1];
+            yield $label . ': one score less than the boundary is exact' => [$scope, $level, $remainder, 0, PHP_INT_MAX - $interval];
             yield $label . ': one score more than the boundary saturates' => [$scope, $level, $remainder, 2, PHP_INT_MAX];
         }
     }
