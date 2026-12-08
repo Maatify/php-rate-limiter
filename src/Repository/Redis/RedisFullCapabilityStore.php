@@ -3102,20 +3102,24 @@ LUA;
     /**
      * Read one coherent current-first K4 lifecycle snapshot.
      *
-     * Source selection is physical Current first, then logical expiry: Previous
-     * is consulted as a read-only fallback only when Current is physically
-     * absent, and the result is null only when the selected source has no live
-     * state. A missing `generation` field remains legacy-compatible by deriving
-     * expiry from its Redis TTL (DEC-040), whereas a present-empty or
+     * Source selection is PTTL-positive physical Current first (a persistent
+     * key with `PTTL == -1` is malformed persisted state; non-positive finite
+     * or absent Current falls back to read-only Previous), followed by logical
+     * expiry judgement on that selected source. If Current is physically
+     * present and structurally valid but logically expired, the read returns
+     * `null` without reselecting Previous; a difference between logical expiry
+     * and physical TTL is not itself corruption. Legacy state with both
+     * `generation` and `expiresAt` absent derives its compatibility-read expiry
+     * from Redis `PTTL` (DEC-040); generation-less state carrying a valid
+     * stored `expiresAt` uses that stored expiry, whereas a present-empty or
      * non-positive `generation` field is malformed persisted state. A malformed
-     * core score field, a malformed or physically inconsistent generated
-     * expiry, partial lifecycle evidence, complete lifecycle evidence attached
-     * to a generation-less score, or a malformed raw Redis reply all raise an
-     * explicit non-backend `RateLimiterException` (not `BackendFailureException`
-     * and not silent absence). A malformed raw reply does not prove whether
-     * storage was mutated on mutating paths. Stale, expired, active-block, or
-     * generation-mismatched structurally valid evidence is omitted from the
-     * returned snapshot without mutation and without raising.
+     * core score field, a malformed generated expiry, partial lifecycle
+     * evidence, complete lifecycle evidence attached to a generation-less
+     * score, or a malformed raw Redis reply all raise an explicit non-backend
+     * `RateLimiterException` (not `BackendFailureException` and not silent
+     * absence). Stale, expired, active-block, or generation-mismatched
+     * structurally valid evidence is omitted from the returned snapshot without
+     * mutation and without raising.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO
     {
@@ -3246,6 +3250,9 @@ LUA;
         $expectedGeneration = ($expectedState === null || $expectedState->generation === null)
             ? 1
             : $this->tryIntegerAddition($expectedState->generation, 1);
+        $expectedExpiry = $expectedState !== null
+            ? $expectedState->expiresAt
+            : $this->expectedCreateScoreExpiry($nowMilliseconds, $ttlSeconds);
         if (
             $value !== $newValue
             || $updatedAt < 0
@@ -3253,7 +3260,8 @@ LUA;
             || $expiresAt <= 0
             || $expiresAt < $updatedAt
             || $this->compareDecimalStrings($expiresAt . '000', $nowMilliseconds) <= 0
-            || ($expectedState !== null && $expiresAt !== $expectedState->expiresAt)
+            || $expectedExpiry === null
+            || $expiresAt !== $expectedExpiry
             || $expectedGeneration === null
             || $generation !== $expectedGeneration
         ) {
@@ -3354,11 +3362,13 @@ LUA;
             ! is_string($actualId)
             || preg_match('/\A[a-f0-9]{32}\z/D', $actualId) !== 1
             || $blockExpiry <= $now
+            || $this->compareDecimalStrings((string) $blockExpiry, '9223372036854775') > 0
             || $scoreExpiry <= $now
             || $publishedGeneration !== $expectedGeneration
             || $blockLevel < $level
             || $blockLevel > 6
-            || ($blockLevel === $level && $requestedBlockExpiry !== null && $blockExpiry < $requestedBlockExpiry)
+            || ($blockLevel === $level && ($requestedBlockExpiry === null || $blockExpiry < $requestedBlockExpiry))
+            || ($newCycle && ($blockLevel !== $level || $requestedBlockExpiry === null || $blockExpiry !== $requestedBlockExpiry))
         ) {
             throw new RateLimiterException('Malformed punishment lifecycle transition state.');
         }
@@ -4052,6 +4062,27 @@ LUA;
         return strcmp($left, $right);
     }
 
+    private function expectedCreateScoreExpiry(string $nowMilliseconds, int $ttlSeconds): ?int
+    {
+        $nowSeconds = filter_var(CallerTimeMilliseconds::seconds($nowMilliseconds), FILTER_VALIDATE_INT);
+        if (! is_int($nowSeconds)) {
+            return null;
+        }
+        $baseExpiry = $this->tryIntegerAddition($nowSeconds, $ttlSeconds);
+        if ($baseExpiry === null) {
+            return null;
+        }
+        $subsecond = (int) substr($nowMilliseconds, -min(3, strlen($nowMilliseconds)));
+        $sumMs = $baseExpiry === 0
+            ? (string) $subsecond
+            : $baseExpiry . str_pad((string) $subsecond, 3, '0', STR_PAD_LEFT);
+        if ($this->compareDecimalStrings($sumMs, CallerTimeMilliseconds::MAXIMUM) > 0) {
+            return null;
+        }
+
+        return $subsecond > 0 ? $this->tryIntegerAddition($baseExpiry, 1) : $baseExpiry;
+    }
+
     private function assertValidCyclePauseReply(
         bool $newCycle,
         int $cycleCount,
@@ -4068,9 +4099,12 @@ LUA;
         if ($pauseUntil < 0 || ($pauseUntil > 0 && $pauseUntil <= $now)) {
             throw new RateLimiterException('Malformed ' . $label . '.');
         }
+        if ($newCycle && $cycleCount >= $cycleThreshold && ! $pauseActivated && $pauseUntil === 0) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
         if ($pauseActivated) {
             $expectedPauseUntil = $this->tryIntegerAddition($now, $pauseSeconds);
-            if (! $newCycle || $cycleCount < $cycleThreshold || $pauseUntil <= $now || ($expectedPauseUntil !== null && $pauseUntil !== $expectedPauseUntil)) {
+            if (! $newCycle || $cycleCount < $cycleThreshold || $pauseUntil <= $now || $expectedPauseUntil === null || $pauseUntil !== $expectedPauseUntil) {
                 throw new RateLimiterException('Malformed ' . $label . '.');
             }
         }

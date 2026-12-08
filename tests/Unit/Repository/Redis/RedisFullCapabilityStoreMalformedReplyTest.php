@@ -11,6 +11,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\Redis\CallableRedisCommandExecutor;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
@@ -124,6 +125,7 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         yield 'newCycle with zero cycleCount' => [[1, 0, 0, 0]];
         yield 'expired positive pauseUntil at now' => [[0, 1, 0, self::NOW]];
         yield 'expired positive pauseUntil before now' => [[0, 1, 0, self::NOW - 1]];
+        yield 'newCycle reaching threshold without active pause or activation' => [[1, 2, 0, 0]];
         yield 'non-canonical leading-zero cycleCount' => [[1, '01', 0, 0]];
         yield 'non-canonical leading-zero pauseUntil' => [[0, 1, 0, '0' . (self::NOW + 600)]];
     }
@@ -255,6 +257,8 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         yield 'generation 3 when expectedState is gen 1' => [[1, 5, self::NOW, $liveExpiry, 3], $expectedGen1];
         yield 'mismatched value' => [[1, 99, self::NOW, $liveExpiry, 1], null];
         yield 'mismatched updatedAt' => [[1, 5, self::NOW - 1, $liveExpiry, 1], null];
+        yield 'create-from-empty wrong expiry off by +1s' => [[1, 5, self::NOW, $liveExpiry + 1, 1], null];
+        yield 'create-from-empty wrong expiry off by -1s' => [[1, 5, self::NOW, $liveExpiry - 1, 1], null];
         yield 'expired expiresAt at caller clock' => [[1, 5, self::NOW, self::NOW, 1], null];
         yield 'mismatched expiresAt on fenced mutation' => [[1, 5, self::NOW, $liveExpiry + 1, 2], $expectedGen1];
         yield 'expiry before updatedAt' => [[1, 5, self::NOW, self::NOW - 10, 1], null];
@@ -290,6 +294,12 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         self::assertSame($liveExpiry, $created->state->expiresAt);
         self::assertSame(1, $created->state->generation);
 
+        // Subsecond caller clock rounds create-from-empty expiry up by 1s.
+        $createdSubsecond = $this->storeReturning([1, 5, self::NOW, $liveExpiry + 1, 1])
+            ->mutateGenerationBoundScoreAtMilliseconds('k', null, null, 600, 5, '1700000000001');
+        self::assertTrue($createdSubsecond->applied);
+        self::assertSame($liveExpiry + 1, $createdSubsecond->state?->expiresAt);
+
         $expectedGen1 = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, 4, self::NOW - 10, $liveExpiry, 1);
         $advanced = $this->storeReturning(['1', '5', (string) self::NOW, (string) $liveExpiry, '2'])
             ->mutateGenerationBoundScoreAtMilliseconds('k', null, $expectedGen1, 600, 5, self::NOW_MS);
@@ -302,6 +312,17 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
             ->mutateGenerationBoundScoreAtMilliseconds('k', null, $expectedLegacy, 600, 5, self::NOW_MS);
         self::assertTrue($upgraded->applied);
         self::assertSame(1, $upgraded->state?->generation);
+    }
+
+    public function testMutateGenerationBoundScoreRejectsUnroundedCreateExpiryOnSubsecondClock(): void
+    {
+        $store = $this->storeReturning([1, 5, self::NOW, self::NOW + 600, 1]);
+        try {
+            $store->mutateGenerationBoundScoreAtMilliseconds('k', null, null, 600, 5, '1700000000001');
+            self::fail('Expected RateLimiterException when create-from-empty expiry omits subsecond ceil.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+        }
     }
 
     /** @return iterable<string, array{mixed, int}> reply, requestedLevel */
@@ -330,6 +351,9 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         yield 'expired score at caller now' => [[1, 1, 0, 0, $blockExp, 1, self::LIFECYCLE_ID, self::NOW, 1, 2], 2];
         yield 'pauseActivated without newCycle and zero pauseUntil' => [[0, 1, 1, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, 2], 2];
         yield 'pauseActivated with newCycle and zero pauseUntil' => [[1, 2, 1, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, 2], 2];
+        yield 'newCycle reaching threshold without active pause or activation' => [[1, 2, 0, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, 2], 2];
+        yield 'newCycle with stronger retained block contradicts active block' => [[1, 1, 0, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, 3], 2];
+        yield 'newCycle with same-level longer expiry contradicts active block' => [[1, 1, 0, 0, $blockExp + 10, 1, self::LIFECYCLE_ID, $scoreExp, 1, 2], 2];
         yield 'expired positive pauseUntil' => [[0, 1, 0, self::NOW, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, 2], 2];
         yield 'non-canonical generation 01' => [[1, 1, 0, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, '01', 2], 2];
         yield 'non-canonical block level 02' => [[1, 1, 0, 0, $blockExp, 1, self::LIFECYCLE_ID, $scoreExp, 1, '02'], 2];
@@ -383,6 +407,72 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         self::assertSame(self::NOW + 30, $fromStrings->block->expiresAt);
         self::assertSame(self::LIFECYCLE_ID, $fromStrings->postPunishmentReentry?->id);
         self::assertSame(self::NOW + 3600, $fromStrings->postPunishmentReentry->validUntil);
+
+        // On 64-bit, retained block expiry beyond backend decimal max (9223372036854775) is rejected while exact max is accepted.
+        if (PHP_INT_SIZE >= 8) {
+            $atBackendMax = $this->storeReturning([0, 1, 0, 0, '9223372036854775', 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 3])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, self::NOW);
+            self::assertTrue($atBackendMax->applied);
+            self::assertSame(9_223_372_036_854_775, $atBackendMax->block?->expiresAt);
+
+            try {
+                $this->storeReturning([0, 1, 0, 0, '9223372036854776', 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 3])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, self::NOW);
+                self::fail('Expected RateLimiterException for block expiry above backend decimal max.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+        }
+    }
+
+    #[Group('php32')]
+    public function testNativeOverflowDoesNotWaiveAppliedResultConditionsOnActual32BitPhp(): void
+    {
+        $nearMax32 = 2_147_483_600;
+        $max32 = 2_147_483_647;
+
+        if (PHP_INT_SIZE < 8) {
+            // Same-level publication where now + duration (2147483660) overflows 32-bit int cannot validly return a 32-bit expiry.
+            try {
+                $this->storeReturning([0, 1, 0, 0, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 2])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, $nearMax32);
+                self::fail('Expected RateLimiterException for same-level publication when requested expiry overflows native int.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+
+            // Stronger retained L3 block whose own expiry fits 32-bit int stays valid even when unused requested L2 expiry overflows.
+            $strongerRetained = $this->storeReturning([0, 1, 0, 0, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 3])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, $nearMax32);
+            self::assertTrue($strongerRetained->applied);
+            self::assertSame(3, $strongerRetained->block?->level);
+            self::assertSame($max32, $strongerRetained->block->expiresAt);
+
+            // Activated pause where now + pauseSeconds overflows 32-bit int cannot validly return a 32-bit pauseUntil.
+            try {
+                $this->storeReturning([1, 2, 1, $max32, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 3])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 10, 3600, 2, 60, 86400, $nearMax32);
+                self::fail('Expected RateLimiterException for activated pause when now + pauseSeconds overflows native int.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+
+            // Create-from-empty mutation where now + ttl overflows 32-bit int cannot validly return a 32-bit expiry.
+            try {
+                $this->storeReturning([1, 5, $nearMax32, $max32, 1])
+                    ->mutateGenerationBoundScoreAtMilliseconds('k', null, null, 600, 5, '2147483600000');
+                self::fail('Expected RateLimiterException for create-from-empty mutation when expected expiry overflows native int.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+        } else {
+            // 64-bit control: stronger retained L3 with shorter expiry still succeeds.
+            $strongerRetained = $this->storeReturning([0, 1, 0, 0, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 3])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, $nearMax32);
+            self::assertTrue($strongerRetained->applied);
+            self::assertSame(3, $strongerRetained->block?->level);
+            self::assertSame($max32, $strongerRetained->block->expiresAt);
+        }
     }
 
     /** @return iterable<string, array{string, callable(RedisFullCapabilityStore): mixed}> */

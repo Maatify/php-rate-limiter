@@ -42,7 +42,9 @@ final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializab
     /**
      * Return the stable atomic transition shape; an unapplied conflict keeps
      * all resulting state members null, while an applied transition includes
-     * cycle, block, and claimable lifecycle state together.
+     * cycle, persisted block, and post-punishment lifecycle evidence together
+     * (claimable only after active hard blocks end and subject to expiry,
+     * generation, and one-shot claim checks).
      */
     public function jsonSerialize(): mixed
     {

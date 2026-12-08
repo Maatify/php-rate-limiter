@@ -32,10 +32,13 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
     /**
      * Reads one coherent current/previous K4 snapshot without mutating state.
      *
-     * Resolution is Current-first: Current is read when it has live state,
-     * and Previous is consulted only as a read-only fallback when Current
-     * does not. The result is `null` only when neither logical source has
-     * live state; it is never used to signal a storage problem.
+     * Source selection is physical Current first, followed by logical expiry
+     * judgement on that selected source: Previous is consulted as a read-only
+     * fallback only when Current is physically absent. If Current is physically
+     * present and structurally valid but logically expired, the read returns
+     * `null` without falling back to Previous. `null` represents absence of
+     * live state on the selected source; it is never used to signal a storage
+     * problem.
      *
      * A malformed core score field (an unparsable or non-integer `value` or
      * `updatedAt`) is an explicit failure. A stored generation that is
@@ -52,8 +55,9 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * tuple, which is simply omitted from the returned snapshot rather than
      * raising a failure.
      *
-     * @return ?GenerationBoundScoreStateDTO Selecting current over previous,
-     * or null when neither logical source has live state.
+     * @return ?GenerationBoundScoreStateDTO Snapshot from physical Current
+     * (or read-only Previous only when Current is physically absent), or null
+     * when the selected source has no live state.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO;
 

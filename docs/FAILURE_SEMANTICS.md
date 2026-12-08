@@ -196,8 +196,10 @@ returned decimals, or fields contradicting the command contract) raises an
 explicit non-backend `RateLimiterException` rather than an ordinary miss or
 conflict; such a reply error does not prove whether storage was mutated, and
 inside `transactRequest()` the final outward failure/verification precedence
-follows DEC-051. Legacy state with an absent `generation` field may use its
-backend TTL during compatibility reads and is upgraded on a real mutation. Each
+follows DEC-051. Legacy state with both `generation` and `expiresAt` absent
+derives its compatibility-read expiry from its backend TTL (DEC-040), while
+generation-less state carrying a valid stored `expiresAt` uses that stored
+expiry; legacy state is upgraded on its first real mutation. Each
 snapshot reads that
 TTL once: the expiry a compatibility read derives from it travels in the snapshot,
 and the first real mutation writes it as the logical `expiresAt`. The mutation
