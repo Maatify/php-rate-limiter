@@ -3122,8 +3122,9 @@ LUA;
      * class), whereas a malformed raw Redis reply decoded in PHP raises an
      * adapter-generated non-backend `RateLimiterException` (not
      * `BackendFailureException` and not silent absence). Stale, expired,
-     * active-block, or generation-mismatched structurally valid evidence is
-     * omitted from the returned snapshot without mutation and without raising.
+     * active-L2+-hard-block (on Current or Previous), or generation-mismatched
+     * structurally valid evidence is omitted from the returned snapshot without
+     * mutation and without raising.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO
     {
@@ -3237,7 +3238,12 @@ LUA;
     {
         $this->positive($ttlSeconds, 'Generation-bound score TTL');
         $nowMilliseconds = $this->callerTimeMilliseconds($nowMilliseconds);
-        $expectedSource = $expectedState === null ? '' : ($expectedState->source === GenerationBoundScoreStateDTO::SOURCE_CURRENT ? $this->key('score', $currentKey) : $this->key('score', $previousKey ?? ''));
+        $expectedSource = match (true) {
+            $expectedState === null => '',
+            $expectedState->source === GenerationBoundScoreStateDTO::SOURCE_CURRENT => $this->key('score', $currentKey),
+            $previousKey === null => "\0missing-previous",
+            default => $this->key('score', $previousKey),
+        };
         $result = $this->eval(
             self::LIFECYCLE_MUTATE,
             [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('reentry-claim', $currentKey)],
@@ -3359,6 +3365,9 @@ LUA;
             $this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey),
         ];
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, $expectedGeneration, $id, (string) PHP_INT_MAX]);
+        if (! $this->publicationInputsWithinLuaExactDomain($now, $durationSeconds, $cycleWindowSeconds, $pauseSeconds, $pauseHistoryRetentionSeconds)) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition response.');
+        }
         if (! is_array($result) || ! array_is_list($result)) {
             throw new RateLimiterException('Malformed punishment lifecycle transition response.');
         }
@@ -3381,8 +3390,7 @@ LUA;
         $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'punishment lifecycle transition');
         $requestedBlockExpiry = $this->tryIntegerAddition($now, $durationSeconds);
         if (
-            ! $this->publicationInputsWithinLuaExactDomain($now, $durationSeconds, $cycleWindowSeconds, $pauseSeconds, $pauseHistoryRetentionSeconds)
-            || ! is_string($actualId)
+            ! is_string($actualId)
             || preg_match('/\A[a-f0-9]{32}\z/D', $actualId) !== 1
             || $blockExpiry <= $now
             || $this->compareDecimalStrings((string) $blockExpiry, '9223372036854775') > 0
@@ -3401,14 +3409,20 @@ LUA;
 
     /**
      * Atomically consume the one-shot claim marker for complete lifecycle
-     * evidence after all active hard blocks have ended.
+     * evidence after all active blocks (L1–L6) have ended.
      *
-     * Current state is authoritative and previous state is read-only fallback.
-     * Absent, stale, expired, generation-mismatched, or replayed evidence
-     * returns false without consuming punishment evidence or changing score,
-     * generation, block, or cycle state. Partial or structurally malformed
-     * evidence, malformed blocks, and generated state without authoritative
-     * expiry raise an explicit package/state exception; only the separate claim marker is
+     * Both supplied block keys (Current and Previous) are validated before
+     * score selection, and any live L1–L6 block suppresses the claim (`false`).
+     * Current score state is selected first (`PTTL > 0`) with Previous as
+     * read-only fallback (`PTTL <= 0`). Absent, stale, logically expired (which
+     * returns `false` before inspecting lifecycle evidence), generation-mismatched,
+     * or replayed evidence returns `false` without consuming punishment
+     * evidence or changing score, generation, block, or cycle state. Structural
+     * corruption on inspected state (malformed blocks, generated state without
+     * authoritative expiry, or partial/malformed inspected evidence) propagates
+     * the Host executor's native server error unchanged under DEC-018, while a
+     * malformed raw Redis reply decoded in PHP raises an adapter-generated
+     * non-backend `RateLimiterException`; only the separate claim marker is
      * consumed when the claim succeeds.
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool

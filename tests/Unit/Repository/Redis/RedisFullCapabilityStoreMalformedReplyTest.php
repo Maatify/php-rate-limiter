@@ -491,21 +491,36 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
                 }
             }
 
-            // R6-c: publication inputs that deterministically fail Lua's 2^53 - 1 preflight (now + duration > 9007199254740991)
-            // cannot produce a valid applied reply, even for a stronger retained L3 block.
-            try {
-                $this->storeReturning([0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 600, 1, 3])
-                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991, 3600, 2, 600, 86400, self::NOW);
-                self::fail('Expected RateLimiterException when publication duration overflows Lua exact domain.');
-            } catch (\Throwable $e) {
-                self::assertSame(RateLimiterException::class, $e::class);
+            // R6-c / R7-b: publication inputs that deterministically fail Lua's 2^53 - 1 preflight (now + duration > 9007199254740991)
+            // cannot produce a valid applied reply OR an ordinary [0]/['0'] miss.
+            foreach ([
+                'applied stronger retained' => [0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 600, 1, 3],
+                'ordinary int miss [0]' => [0],
+                'ordinary string miss ["0"]' => ['0'],
+            ] as $caseLabel => $impossibleReply) {
+                try {
+                    $this->storeReturning($impossibleReply)
+                        ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991, 3600, 2, 600, 86400, self::NOW);
+                    self::fail('Expected RateLimiterException when publication duration overflows Lua exact domain (' . $caseLabel . ').');
+                } catch (\Throwable $e) {
+                    self::assertSame(RateLimiterException::class, $e::class, $caseLabel);
+                }
             }
 
-            // R6-c control: exact boundary now + duration === 9007199254740991 with stronger retained L3 remains valid.
+            // R6-c / R7-b controls: exact boundary now + duration === 9007199254740991 remains valid for both applied stronger-retained L3 and ordinary [0]/['0'] miss.
             $atLuaExactBoundary = $this->storeReturning([0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 600, 1, 3])
                 ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991 - self::NOW, 3600, 2, 600, 86400, self::NOW);
             self::assertTrue($atLuaExactBoundary->applied);
             self::assertSame(3, $atLuaExactBoundary->block?->level);
+
+            self::assertFalse(
+                $this->storeReturning([0])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991 - self::NOW, 3600, 2, 600, 86400, self::NOW)->applied,
+            );
+            self::assertFalse(
+                $this->storeReturning(['0'])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991 - self::NOW, 3600, 2, 600, 86400, self::NOW)->applied,
+            );
         }
     }
 

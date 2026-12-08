@@ -21,9 +21,9 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * `generation` field is malformed persisted state, not legacy state. Generated
  * state must carry authoritative expiry. Mutation methods use optimistic state
  * identity: a stale snapshot returns an unapplied result, whereas structurally
- * malformed persisted state raises an explicit non-backend failure (which in
- * adapters backed by a raw command executor may propagate the executor's
- * native server error unchanged under DEC-018) and a malformed backend reply
+ * malformed persisted state raises an explicit non-backend failure (in the
+ * official Redis adapter, Lua server errors propagate the Host executor's
+ * native exception unchanged under DEC-018) and a malformed backend reply
  * decoded by an adapter raises an explicit non-backend `RateLimiterException`
  * — both distinct from known operational `BackendFailureException` outages (a
  * malformed reply does not guarantee whether storage was mutated, and inside
@@ -184,12 +184,13 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
-     * Structural corruption raises an explicit non-backend failure (propagating
-     * native executor server errors unchanged under DEC-018 in raw-executor
-     * adapters), and a malformed backend reply decoded by an adapter raises an
-     * explicit non-backend `RateLimiterException` (neither is
-     * `BackendFailureException` or an ordinary `false` miss; a malformed reply
-     * does not prove whether storage was mutated).
+     * Structural corruption on inspected state raises an explicit non-backend
+     * failure (in the official Redis adapter, Lua server errors propagate the
+     * Host executor's native exception unchanged under DEC-018), and a
+     * malformed backend reply decoded by an adapter raises an explicit
+     * non-backend `RateLimiterException` (neither is `BackendFailureException`
+     * or an ordinary `false` miss; a malformed reply does not prove whether
+     * storage was mutated).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

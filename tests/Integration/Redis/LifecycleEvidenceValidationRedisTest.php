@@ -309,4 +309,76 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
 
         self::assertSame($before, StateSnapshot::all($this->executor), 'Malformed evidence mutation must leave score, evidence, physical deadlines, and Previous byte-identical.');
     }
+
+    /**
+     * R7-a (D41 / R6-b): in the default key layout, an empty logical currentKey ('') with previousKey=null
+     * must not collide with the missing-Previous fence sentinel. A Previous snapshot must return an ordinary
+     * unapplied conflict (leaving Redis bytes and PEXPIRETIME unchanged), structural corruption on Current
+     * must still fail before conflict, and legitimate matching Current/Previous mutations must still apply.
+     */
+    public function testEmptyCurrentKeyWithMissingPreviousDoesNotCollideWithPreviousFence(): void
+    {
+        $emptyScoreKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10') . ':score:' . hash('sha256', '');
+        $nowMs = self::NOW . '000';
+        $updatedAt = self::NOW - 10;
+        $expiresAt = self::NOW + 600;
+
+        foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+            $this->executor->execute(['FLUSHDB']);
+            $this->executor->execute([
+                'HSET',
+                $emptyScoreKey,
+                'value', '4',
+                'updatedAt', (string) $updatedAt,
+                'generation', '1',
+                'expiresAt', (string) $expiresAt,
+            ]);
+            $this->executor->execute(['EXPIRE', $emptyScoreKey, '600']);
+
+            $previousSnapshot = $this->store->readGenerationBoundScoreStateAtMilliseconds('not-present', '', $nowMs);
+            self::assertNotNull($previousSnapshot, $pathLabel);
+            self::assertSame(GenerationBoundScoreStateDTO::SOURCE_PREVIOUS, $previousSnapshot->source, $pathLabel);
+
+            $before = StateSnapshot::all($this->executor);
+            $mutateMissingPrevious = fn(): mixed => $this->store->mutateGenerationBoundScoreAtMilliseconds('', null, $previousSnapshot, 600, 5, $nowMs);
+            $result = $overlay ? $this->store->transactRequest($mutateMissingPrevious) : $mutateMissingPrevious();
+
+            self::assertFalse($result->applied, $pathLabel . ': missing Previous with empty currentKey must be an ordinary unapplied conflict.');
+            self::assertNull($result->state, $pathLabel);
+            self::assertSame($before, StateSnapshot::all($this->executor), $pathLabel . ': no bytes or PEXPIRETIME may change on missing-Previous conflict.');
+
+            // Control 1: legitimate matching Current snapshot on '' still applies.
+            $currentSnapshot = $this->store->readGenerationBoundScoreStateAtMilliseconds('', null, $nowMs);
+            self::assertNotNull($currentSnapshot, $pathLabel);
+            self::assertSame(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $currentSnapshot->source, $pathLabel);
+            $mutateCurrent = fn(): mixed => $this->store->mutateGenerationBoundScoreAtMilliseconds('', null, $currentSnapshot, 600, 5, $nowMs);
+            $appliedCurrent = $overlay ? $this->store->transactRequest($mutateCurrent) : $mutateCurrent();
+            self::assertTrue($appliedCurrent->applied, $pathLabel . ': matching Current on empty key must apply.');
+            self::assertSame(2, $appliedCurrent->state?->generation, $pathLabel);
+            self::assertSame(5, $appliedCurrent->state->value, $pathLabel);
+
+            // Control 2: legitimate Previous mutation when previousKey='' is actually supplied still applies.
+            $prevLive = $this->store->readGenerationBoundScoreStateAtMilliseconds('new-current', '', $nowMs);
+            self::assertNotNull($prevLive, $pathLabel);
+            self::assertSame(GenerationBoundScoreStateDTO::SOURCE_PREVIOUS, $prevLive->source, $pathLabel);
+            $mutateSuppliedPrev = fn(): mixed => $this->store->mutateGenerationBoundScoreAtMilliseconds('new-current', '', $prevLive, 600, 6, $nowMs);
+            $appliedPrev = $overlay ? $this->store->transactRequest($mutateSuppliedPrev) : $mutateSuppliedPrev();
+            self::assertTrue($appliedPrev->applied, $pathLabel . ': supplied Previous key must apply.');
+            self::assertSame(3, $appliedPrev->state?->generation, $pathLabel);
+            self::assertSame(6, $appliedPrev->state->value, $pathLabel);
+
+            // Control 3: structural corruption on Current '' still fails before missing-Previous conflict.
+            $this->executor->execute(['HSET', $emptyScoreKey, 'generation', '0']);
+            $corruptBefore = StateSnapshot::all($this->executor);
+            try {
+                $overlay ? $this->store->transactRequest($mutateMissingPrevious) : $mutateMissingPrevious();
+                self::fail($pathLabel . ': malformed Current must fail before missing-Previous conflict.');
+            } catch (BackendFailureException $exception) {
+                self::fail($pathLabel . ': malformed Current raised BackendFailureException: ' . $exception->getMessage());
+            } catch (RateLimiterException $exception) {
+                self::assertStringContainsString('malformed', $exception->getMessage(), $pathLabel);
+            }
+            self::assertSame($corruptBefore, StateSnapshot::all($this->executor), $pathLabel);
+        }
+    }
 }
