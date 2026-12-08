@@ -344,11 +344,13 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock crossings (DEC-041).
+     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock resources (DEC-041).
      *
-     * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its `HostClock` crossing is bound in
-     * the same resource union as the root store, E1 account view, and circuit-breaker store, then passes that exact
-     * pre-bound instance into `composeOperationalReader()`. Completion is marked only after
+     * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its reported package-owned clock
+     * resource(s) (such as the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource)
+     * are bound in the same resource union as the root store, E1 account view, and circuit-breaker store — while a
+     * raw Host observation clock passed in the clock role stays excluded from resource ownership — and passes that
+     * same `DecayCalculator` instance into `composeOperationalReader()`. Completion is marked only after
      * `CompositeRateLimitOperationalReader` is constructed. On any incomplete unwind — including a thrown `Throwable`
      * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by readers
      * constructed by this call and then rolls back only this call's binding ledger. Pre-existing bindings and other
@@ -397,10 +399,10 @@ final class RateLimiterBuilder
     /**
      * Assemble the score and simple operational readers over the pre-bound graph resources.
      *
-     * Reuses the `$decayCalculator` instance already bound by `composeReader()` so `RateLimitOperationalReader`
-     * adopts and acquires the exact same `HostClock` crossing included in the graph binding union.
+     * Reuses the `$decayCalculator` instance created by `composeReader()` so `RateLimitOperationalReader` adopts and
+     * acquires the exact same package-owned clock resource(s) reported by that calculator and bound in the graph union.
      *
-     * @param DecayCalculator $decayCalculator Pre-bound calculator instance created before `bindGraph()`.
+     * @param DecayCalculator $decayCalculator Calculator instance whose reported clock resource(s) were included in `bindGraph()`.
      * @param list<object> $built Readers constructed by this build, appended as each entry is instantiated so an
      *     incomplete unwind releases only this call's adoptions.
      */

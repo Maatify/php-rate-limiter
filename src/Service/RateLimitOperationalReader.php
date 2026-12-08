@@ -53,9 +53,11 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * @param DeviceIdentityResolverInterface $deviceResolver Device identity resolver.
      * @param RateLimitStoreInterface $store Score, block, budget, and health store.
      * @param CircuitBreakerStoreInterface $circuitBreakerStore Circuit state store.
-     * @param DecayCalculator $decayCalculator Score decay service; its owned `HostClock` crossing is included in
-     *     this reader's adopted and acquired resource set alongside the stores and `$clock` (DEC-041), for both
-     *     Builder-composed and directly constructed readers.
+     * @param DecayCalculator $decayCalculator Score decay service; its reported package-owned clock resource(s) (such as
+     *     the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource) join this reader's
+     *     adopted and acquired resource set alongside the stores (DEC-041), for both Builder-composed and directly
+     *     constructed readers. A raw Host observation clock passed as `$clock` is excluded from resource ownership and
+     *     its direct reads are marked against the owned store (while an already package-owned `$clock` is included).
      * @param ClockInterface $clock Source of observation timestamps.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is
