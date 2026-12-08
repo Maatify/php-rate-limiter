@@ -128,12 +128,15 @@ final class RateLimiterBuilder
     /**
      * Use a Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler whose contexts
      * are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store of that scheduler:
-     * a store, package-owned clock or breaker is bound to one context domain. During composition, capability checks and E1 account-view
-     * capture (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root interfaces, with no backend I/O
-     * by a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in `build()` and on the rate-limit
-     * root in `buildOperationalReader()`. Binding validation itself is failure-atomic, so building a graph over a resource already
-     * bound to another provider (or to the default domain) fails with a `RateLimiterException` without binding any resource or running
-     * any protected operation.
+     * a store, package-owned clock or breaker is bound to one context domain. During composition, pre-bind capability preflight (in
+     * `build()`) and E1 account-view capture (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root
+     * interfaces, with no backend I/O by a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in
+     * `build()` and on the rate-limit root in `buildOperationalReader()` — while `build()`'s conditional
+     * `SharedAdmissionConfigStoreInterface` check (when a proven pending permit limit is set on an active admission policy, DEC-049)
+     * runs in `admissionRuntime()` after `bindGraph()` and before returning the composite, rolling back this build's adoptions and
+     * binding ledger on failure. Binding validation itself is failure-atomic, so building a graph over a resource already bound to
+     * another provider (or to the default domain) fails with a `RateLimiterException` without binding any resource or running any
+     * protected operation.
      */
     public function withExecutionContextProvider(ExecutionContextProviderInterface $provider): self
     {
@@ -175,6 +178,12 @@ final class RateLimiterBuilder
      * package supplies no default value; the choice is the Host's and trades legitimate concurrency behind one source
      * (an office or carrier-grade NAT) against the number of simultaneous attempts one source may hold open.
      * Applies only when a registered policy declares the admission capability.
+     * When enabled alongside an active admission policy, `build()` additionally requires the rate-limit store to
+     * implement `SharedAdmissionConfigStoreInterface` (DEC-049); that conditional check runs inside
+     * `admissionRuntime()` after `bindGraph()` and before returning the composite, rejecting the build with
+     * `AdmissionConfigurationException` (a `RateLimiterException`) and rolling back this build's adoptions and
+     * binding ledger. When this limit is not configured (or no admission policy is registered),
+     * `SharedAdmissionConfigStoreInterface` is not required.
      *
      * The supported range is 1 to 9007199254740991 (`AdmissionBudgetsDTO::PROVEN_PENDING_PERMIT_LIMIT_MAX_DECIMAL`, the largest
      * integer Lua and Redis represent exactly). On 32-bit PHP the largest value an `int` can carry is `PHP_INT_MAX`, so the range
@@ -218,21 +227,30 @@ final class RateLimiterBuilder
     /**
      * Build one coherent runtime graph and return its composite public API.
      *
-     * The registered policy graph and configured generations are validated
-     * against the storage/runtime capabilities they semantically require
-     * before any runtime object is constructed (DEC-010 fail-fast). Score
-     * composition also captures E1 account views (`E1KeyspaceStoreInterface`,
-     * requiring a distinct, stable, idempotent view preserving root interfaces
-     * with no backend I/O by a conforming view) on both the rate-limit and
-     * correlation roots before `bindGraph()` (DEC-046). Domain binding
-     * (DEC-041) is failure-atomic: any incomplete unwind (including
-     * destruction of a suspended Fiber) releases only this build's constructed
-     * entry adoptions and rolls back only its own binding ledger.
+     * Pre-bind capability preflight (`assertCapabilitiesSatisfied()`, DEC-010)
+     * runs before `EvaluationPipeline`/`CircuitBreaker` creation and
+     * `bindGraph()`. Score composition then captures E1 account views
+     * (`E1KeyspaceStoreInterface`, requiring a distinct, stable, idempotent
+     * view preserving root interfaces with no backend I/O by a conforming
+     * view) on both the rate-limit and correlation roots before `bindGraph()`
+     * (DEC-046). After `bindGraph()` and before returning the composite,
+     * `admissionRuntime()` enforces the conditional
+     * `SharedAdmissionConfigStoreInterface` requirement when both an admission
+     * policy is active and a proven pending permit limit is configured
+     * (DEC-049; not required when off), rejecting the build with
+     * `AdmissionConfigurationException` and rolling back this build's
+     * adoptions and binding ledger. Domain binding (DEC-041) is
+     * failure-atomic: any incomplete unwind (including destruction of a
+     * suspended Fiber) releases only this build's constructed entry adoptions
+     * and rolls back only its own binding ledger.
      *
-     * @throws RateLimiterException when the configured stores lack a
-     *     capability the registered policy graph requires, when E1 account-view
-     *     capture fails, or when any graph resource is already bound to an
-     *     incompatible context domain or an active vacated binding (DEC-041).
+     * @throws RateLimiterException when pre-bind capability preflight fails,
+     *     when E1 account-view capture fails, when any graph resource is
+     *     already bound to an incompatible context domain or an active vacated
+     *     binding (DEC-041), or when an active admission policy with a
+     *     configured proven pending permit limit lacks
+     *     `SharedAdmissionConfigStoreInterface` (`AdmissionConfigurationException`,
+     *     DEC-049).
      */
     public function build(): CompositeRateLimiterRuntimeInterface
     {
@@ -475,12 +493,15 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Reject an incompatible production graph before any runtime object is
-     * constructed (DEC-010). Each check is a semantic requirement derived
-     * from the registered policies and configured generations, never from a
-     * preset name or backend identity.
+     * Run pre-bind capability preflight before `EvaluationPipeline`/`CircuitBreaker`
+     * construction and `bindGraph()` (DEC-010). Each check is a semantic
+     * requirement derived from the registered policies and configured
+     * generations, never from a preset name or backend identity. The
+     * conditional `SharedAdmissionConfigStoreInterface` check for an active
+     * proven pending permit limit (DEC-049) runs later in `admissionRuntime()`
+     * before returning the composite, with rollback on failure.
      *
-     * @throws RateLimiterException when a required typed capability is absent.
+     * @throws RateLimiterException when a required pre-bind typed capability is absent.
      */
     private function assertCapabilitiesSatisfied(): void
     {
@@ -557,10 +578,18 @@ final class RateLimiterBuilder
     }
 
     /**
-     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-048, DEC-049): constructed only when a registered
-     * policy declares `PolicyCapabilityEnum::ADMISSION_RESERVATION`, with the package constants, the configured outer key
-     * secret, binding key secret, and explicit trust domain + state secret. Any other composition has no admission runtime
-     * and behaves exactly as before. The capability assertion has already required the permit store and admission config.
+     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-048, DEC-049): constructed inside
+     * `composeRuntime()`'s rollback-guarded `try`/`finally` (after `bindGraph()` and before returning the composite)
+     * only when a registered policy declares `PolicyCapabilityEnum::ADMISSION_RESERVATION`, with the package constants,
+     * the configured outer key secret, binding key secret, and explicit trust domain + state secret. Any other
+     * composition has no admission runtime and behaves exactly as before. Pre-bind capability preflight has already
+     * required the permit store and admission config; when `$this->provenPendingPermitLimit !== null`, this method
+     * enforces `SharedAdmissionConfigStoreInterface` (not required when the limit is off) and throws
+     * `AdmissionConfigurationException` on failure so `composeRuntime()` rolls back this build's adoptions and
+     * binding ledger before returning.
+     *
+     * @throws AdmissionConfigurationException when an active admission policy has a configured proven pending permit
+     *     limit and the rate-limit store does not implement `SharedAdmissionConfigStoreInterface` (DEC-049).
      */
     private function admissionRuntime(ClockInterface $clock): ?AdmissionRuntime
     {
