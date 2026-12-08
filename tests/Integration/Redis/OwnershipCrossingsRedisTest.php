@@ -1230,6 +1230,108 @@ final class OwnershipCrossingsRedisTest extends TestCase
         return $state;
     }
 
+    public function testAdvancedReadersSharingCalculatorRefuseOverlapWhileSeparateCalculatorsOverSharedRawClockDoNot(): void
+    {
+        $context = new RateLimitContextDTO(ip: '198.51.100.79', ua: 'crossing-d78-shared', accountId: 'acct-d78-shared');
+        $policy = new LoginProtectionPolicy();
+
+        // 1. Two Advanced readers with independent stores sharing the same DecayCalculator (same reported HostClock resource):
+        // overlap is refused before the second provider lookup and before any Redis command on the second store.
+        $providerLookups = 0;
+        $provider = new StubContextProvider(static function () use (&$providerLookups): int {
+            $providerLookups++;
+            $current = Fiber::getCurrent();
+
+            return $current === null ? 0 : spl_object_id($current);
+        });
+        $storeA = $this->store();
+        $storeB = $this->store();
+        OwnershipRegistry::bindAll([$storeA], $provider);
+        OwnershipRegistry::bindAll([$storeB], $provider);
+
+        $rawClock = new FixedClock('@1000000');
+        $sharedCalculator = new DecayCalculator($rawClock);
+        $suspendOnceA = true;
+        $resolverA = new class (new DeviceIdentityResolver(new FingerprintHasher('test_fp')), $suspendOnceA) implements DeviceIdentityResolverInterface {
+            public function __construct(private readonly DeviceIdentityResolver $inner, private bool &$suspendOnce) {}
+
+            public function resolve(RateLimitContextDTO $context): DeviceIdentityDTO
+            {
+                if ($this->suspendOnce) {
+                    $this->suspendOnce = false;
+                    Fiber::suspend('reader-a-in-flight');
+                }
+
+                return $this->inner->resolve($context);
+            }
+        };
+        $resolverB = new DeviceIdentityResolver(new FingerprintHasher('test_fp'));
+
+        $readerA = new RateLimitOperationalReader($resolverA, $storeA, $storeA, $sharedCalculator, $rawClock, 'test_secret', 'prod');
+        $readerB = new RateLimitOperationalReader($resolverB, $storeB, $storeB, $sharedCalculator, $rawClock, 'test_secret', 'prod');
+
+        $fiberA = new Fiber(static fn(): RateLimitOperationalSnapshotDTO => $readerA->read($context, $policy));
+        self::assertSame('reader-a-in-flight', $fiberA->start());
+        self::assertTrue($fiberA->isSuspended());
+
+        $lookupsBeforeB = $providerLookups;
+        $commandsBeforeB = count($this->commands);
+        $caught = null;
+        try {
+            $readerB->read($context, $policy);
+        } catch (\Throwable $e) {
+            $caught = $e;
+        }
+        self::assertInstanceOf(\Maatify\RateLimiter\Exception\OverlappingRequestException::class, $caught);
+        self::assertSame('read', $caught->entry);
+        self::assertStringStartsWith("Overlapping call refused at 'read':", $caught->getMessage());
+        self::assertStringContainsString('shared owned resource', $caught->getMessage());
+        self::assertSame($lookupsBeforeB, $providerLookups, 'second reader refused before invoking context provider');
+        self::assertSame($commandsBeforeB, count($this->commands), 'second reader sent zero Redis commands before refusal');
+
+        $fiberA->resume();
+        self::assertTrue($fiberA->isTerminated());
+        self::assertFalse(OwnershipRegistry::isOccupied($storeA));
+        self::assertFalse(OwnershipRegistry::isOccupied($storeB));
+        self::assertTrue($readerB->read($context, $policy)->backendHealthy, 'second reader serves normally after first unwinds');
+
+        // 2. Two Advanced readers with independent stores and separate DecayCalculators over the SAME raw Host clock:
+        // sharing only the raw Host clock does not create a shared owned resource, so concurrent reads are not refused.
+        $storeC = $this->store();
+        $storeD = $this->store();
+        $sharedRawClock = new FixedClock('@1000000');
+        $suspendOnceC = true;
+        $resolverC = new class (new DeviceIdentityResolver(new FingerprintHasher('test_fp')), $suspendOnceC) implements DeviceIdentityResolverInterface {
+            public function __construct(private readonly DeviceIdentityResolver $inner, private bool &$suspendOnce) {}
+
+            public function resolve(RateLimitContextDTO $context): DeviceIdentityDTO
+            {
+                if ($this->suspendOnce) {
+                    $this->suspendOnce = false;
+                    Fiber::suspend('reader-c-in-flight');
+                }
+
+                return $this->inner->resolve($context);
+            }
+        };
+        $resolverD = new DeviceIdentityResolver(new FingerprintHasher('test_fp'));
+
+        $readerC = new RateLimitOperationalReader($resolverC, $storeC, $storeC, new DecayCalculator($sharedRawClock), $sharedRawClock, 'test_secret', 'prod');
+        $readerD = new RateLimitOperationalReader($resolverD, $storeD, $storeD, new DecayCalculator($sharedRawClock), $sharedRawClock, 'test_secret', 'prod');
+
+        $fiberC = new Fiber(static fn(): RateLimitOperationalSnapshotDTO => $readerC->read($context, $policy));
+        self::assertSame('reader-c-in-flight', $fiberC->start());
+        self::assertTrue($fiberC->isSuspended());
+
+        $snapshotD = $readerD->read($context, $policy);
+        self::assertTrue($snapshotD->backendHealthy, 'independent reader over same raw Host clock is not refused');
+
+        $fiberC->resume();
+        self::assertTrue($fiberC->isTerminated());
+        self::assertFalse(OwnershipRegistry::isOccupied($storeC));
+        self::assertFalse(OwnershipRegistry::isOccupied($storeD));
+    }
+
     private function handAssembledEngine(RedisFullCapabilityStore $store, ClockInterface $clock): RateLimiterEngine
     {
         $budgetTracker = new BudgetTracker($store, $clock);
