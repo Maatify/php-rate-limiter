@@ -128,8 +128,10 @@ final class RateLimiterBuilder
     /**
      * Use a Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler whose contexts
      * are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store of that scheduler:
-     * a store, clock or breaker is bound to one context domain, and building a graph over a resource already bound to another
-     * provider (or to the default domain) fails with a configuration error before anything is owned or called.
+     * a store, package-owned clock or breaker is bound to one context domain. During composition, capability preflight (in `build()`)
+     * and E1 account-view capture (in `buildOperationalReader()`, which issues no backend command for a pure view) run before
+     * `bindGraph()`; domain validation is failure-atomic, so building a graph over a resource already bound to another provider
+     * (or to the default domain) fails with a `RateLimiterException` without binding any resource or running any protected operation.
      */
     public function withExecutionContextProvider(ExecutionContextProviderInterface $provider): self
     {
@@ -216,10 +218,15 @@ final class RateLimiterBuilder
      *
      * The registered policy graph and configured generations are validated
      * against the storage/runtime capabilities they semantically require
-     * before any runtime object is constructed (DEC-010 fail-fast).
+     * before any runtime object is constructed (DEC-010 fail-fast). Domain
+     * binding (DEC-041) is failure-atomic: any incomplete unwind (including
+     * destruction of a suspended Fiber) releases only this build's constructed
+     * entry adoptions and rolls back only its own binding ledger.
      *
      * @throws RateLimiterException when the configured stores lack a
-     *     capability the registered policy graph requires.
+     *     capability the registered policy graph requires, or when any graph
+     *     resource is already bound to an incompatible context domain or an
+     *     active vacated binding (DEC-041).
      */
     public function build(): CompositeRateLimiterRuntimeInterface
     {
@@ -329,14 +336,21 @@ final class RateLimiterBuilder
      * never uses. It also does not weaken or change build() or any of its
      * fail-fast behavior.
      *
-     * It does require the one capability Operational Read uses: the read-only
-     * block and budget reads of OperationalReadOnlyStoreInterface, which leave an
-     * expired key where it is (#185, F-185-26, DEC-032). A store without it fails
-     * here, with a message that names the interface; there is no fallback to
+     * It requires the read-only block and budget reads of
+     * OperationalReadOnlyStoreInterface on both the root store and its captured
+     * E1 account view, which leave an expired key where it is (#185, F-185-26,
+     * DEC-032). A store or captured account view without it fails here, with a
+     * message that names the interface; there is no fallback to
      * checkBlock()/getBudget(), which delete an expired key as they read it.
+     * Domain binding (DEC-041) is failure-atomic: any incomplete unwind
+     * (including destruction of a suspended Fiber) releases only this build's
+     * constructed reader adoptions and rolls back only its own binding ledger.
      *
-     * @throws RateLimiterException When the rate-limit store does not implement
-     *     OperationalReadOnlyStoreInterface.
+     * @throws RateLimiterException When the rate-limit store or its captured
+     *     E1 account view does not implement OperationalReadOnlyStoreInterface,
+     *     or when any reader graph resource (including the decay calculator's
+     *     reported package-owned clock resource) is already bound to an
+     *     incompatible context domain or an active vacated binding (DEC-041).
      */
     public function buildOperationalReader(): CompositeRateLimitOperationalReaderInterface
     {

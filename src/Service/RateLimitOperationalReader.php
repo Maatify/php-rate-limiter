@@ -70,8 +70,14 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *     empty or whitespace-only, and is likewise never trimmed or normalized.
      * @param ?E1StoreBinding $binding Internal Builder handoff of a closed, already validated root/view pair; never a Host option.
      * @throws RateLimiterException When $keySecret or $envScope is empty or
-     *     whitespace-only, or when a non-null $previousKeySecret is empty or
-     *     whitespace-only.
+     *     whitespace-only, when a non-null $previousKeySecret is empty or
+     *     whitespace-only, when the captured E1 account view does not preserve
+     *     RateLimitStoreInterface, or when DEC-041 domain adoption rejects an
+     *     incompatible/mixed context domain or an active vacated binding across
+     *     the reader's resource set (including `$decayCalculator`'s reported
+     *     package-owned clock resource(s), so a calculator clock already bound
+     *     to another live domain prevents construction even when all other
+     *     inputs are valid).
      */
     public function __construct(
         private readonly DeviceIdentityResolverInterface $deviceResolver,
@@ -118,6 +124,15 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * public `RateLimitOperationalReaderInterface` is unchanged, and this
      * concrete method does not itself enforce the pipeline's admission
      * capability guard.
+     *
+     * Exclusive ownership (DEC-041): acquires this reader's adopted resource
+     * set (stores and `$decayCalculator`'s reported package-owned clock
+     * resources) before any Host callback or storage work and releases it on
+     * unwind.
+     *
+     * @throws \Maatify\RateLimiter\Exception\OverlappingRequestException When
+     *     another call is already in flight on any resource shared with this
+     *     reader, before reading a clock or sending a backend command (DEC-041).
      */
     public function read(
         RateLimitContextDTO $context,
