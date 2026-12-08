@@ -283,6 +283,20 @@ class EvaluationPipeline
      * Any other store keeps the sequential writes. A lane given for a policy without the admission capability is
      * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
      * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
+     *
+     * @throws RateLimiterException When inputs/capabilities are invalid, when
+     *     account-budget epoch evaluation (`BudgetTracker::isExceeded()`, which
+     *     runs before suppression, command-eligibility, and normal-candidate
+     *     guards whenever a budget config/state/key is present and `count >= threshold`)
+     *     consumes a negative `epochStart` or clock timestamp (DEC-017), or when
+     *     an eligible cooldown-acquisition path encounters a present marker whose
+     *     `updatedAt`/clock is negative (DEC-017) or whose exact remaining duration
+     *     exceeds the native integer range. That arithmetic error is a non-backend
+     *     refusal — never itself saturated, mapped to fallback, or converted into
+     *     a normal decision, and issuing no new cooldown in that attempt; inside
+     *     `transactRequest()`, final outward outcome still follows DEC-051
+     *     verified-conflict / verification precedence and bounded retry, while
+     *     sequential non-atomic custom stores keep their per-step write semantics.
      */
     public function process(
         BlockPolicyInterface $policy,
@@ -2800,6 +2814,12 @@ class EvaluationPipeline
     }
 
     /**
+     * Check Current then Previous cooldown markers before attempting the atomic
+     * issuance gate. A present marker computes an exact native `int` remaining
+     * duration and raises a non-backend `RateLimiterException` (without issuing
+     * a new cooldown) when `updatedAt`/clock is negative (DEC-017) or when the
+     * exact remaining duration exceeds the native integer range.
+     *
      * @return array{issued: bool, retryAfter: int}
      */
     private function acquireBudgetCooldown(
@@ -2818,7 +2838,7 @@ class EvaluationPipeline
         if ($currentMarker !== null) {
             return [
                 'issued' => false,
-                'retryAfter' => max(0, $currentMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                'retryAfter' => $this->remainingCooldownSeconds($currentMarker->updatedAt, $cooldownSeconds),
             ];
         }
 
@@ -2834,7 +2854,7 @@ class EvaluationPipeline
                 if ($previousMarker !== null) {
                     return [
                         'issued' => false,
-                        'retryAfter' => max(0, $previousMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                        'retryAfter' => $this->remainingCooldownSeconds($previousMarker->updatedAt, $cooldownSeconds),
                     ];
                 }
             }
@@ -2848,6 +2868,38 @@ class EvaluationPipeline
         }
 
         return ['issued' => true, 'retryAfter' => max(0, $cooldownSeconds)];
+    }
+
+    /**
+     * Compute exact `max(0, $updatedAt + $cooldownSeconds - $now)` as a native int
+     * without forming an overflowing `$updatedAt + $cooldownSeconds` intermediate.
+     *
+     * @throws RateLimiterException When `$updatedAt` or the clock timestamp is
+     *     negative (DEC-017), or when the final remaining duration exceeds native int.
+     */
+    private function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds): int
+    {
+        if ($updatedAt < 0) {
+            throw new RateLimiterException('Cooldown updatedAt timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $instant = $this->clock->now();
+        if ($instant < new \DateTimeImmutable('@0')) {
+            throw new RateLimiterException('Cooldown clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $instant->getTimestamp();
+        if ($now < 0) {
+            throw new RateLimiterException('Cooldown clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return max(0, ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining'));
     }
 
     private function budgetCooldownKey(string $policyName, string $accountId, string $secret, ?AdmissionLaneEnum $lane): string

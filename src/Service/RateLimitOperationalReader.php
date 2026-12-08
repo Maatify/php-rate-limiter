@@ -144,7 +144,14 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *     reader, refused before provider lookup or backend work (DEC-041).
      * @throws RateLimiterException When the configured execution-context
      *     provider throws during lookup (reservations are released and the
-     *     provider's `Throwable` is retained as previous).
+     *     provider's `Throwable` is retained as previous), when a timestamp
+     *     actually consumed by account-budget epoch membership (present budget
+     *     with `count >= threshold`) or cooldown remaining arithmetic (present
+     *     cooldown marker) is negative (DEC-017), or when a present future
+     *     cooldown marker's exact remaining duration exceeds the native integer
+     *     range. Absent/below-threshold budget states, count-only micro-caps,
+     *     and absent cooldown markers skip those arithmetic paths; stores retain
+     *     their own independent validation obligations.
      */
     public function read(
         RateLimitContextDTO $context,
@@ -355,7 +362,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
         );
         $cooldownRemainingSeconds = $cooldown === null
             ? 0
-            : max(0, $cooldown->updatedAt + $config->cooldown_seconds - $this->hostNow()->getTimestamp());
+            : $this->remainingCooldownSeconds($cooldown->updatedAt, $config->cooldown_seconds);
 
         return new RateLimitOperationalBudgetDTO(
             $accountBudget,
@@ -421,9 +428,64 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
         return [null, false];
     }
 
+    /**
+     * Exact 24-hour epoch membership without forming `$epochStart + 86400`:
+     * future non-negative epochs remain within the epoch, and exact elapsed
+     * equality at 86400 seconds is outside.
+     *
+     * @throws RateLimiterException When `$state->epochStart` or the observation
+     *     clock timestamp is negative (DEC-017).
+     */
     private function isWithinBudgetEpoch(BudgetStateDTO $state): bool
     {
-        return $state->epochStart + self::BUDGET_EPOCH_SECONDS > $this->hostNow()->getTimestamp();
+        if ($state->epochStart < 0) {
+            throw new RateLimiterException('Budget epochStart timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $this->nonNegativeHostNow('Budget clock timestamp');
+
+        return $now < $state->epochStart || ($now - $state->epochStart) < self::BUDGET_EPOCH_SECONDS;
+    }
+
+    /**
+     * Compute exact `max(0, $updatedAt + $cooldownSeconds - $now)` as a native int
+     * without forming an overflowing `$updatedAt + $cooldownSeconds` intermediate.
+     *
+     * @throws RateLimiterException When `$updatedAt` or the clock timestamp is
+     *     negative (DEC-017), or when the final remaining duration exceeds native int.
+     */
+    private function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds): int
+    {
+        if ($updatedAt < 0) {
+            throw new RateLimiterException('Cooldown updatedAt timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $this->nonNegativeHostNow('Cooldown clock timestamp');
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return max(0, ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining'));
+    }
+
+    /**
+     * @throws RateLimiterException When the observation clock instant is before the Unix epoch (DEC-017).
+     */
+    private function nonNegativeHostNow(string $what): int
+    {
+        $instant = $this->hostNow();
+        if ($instant < new \DateTimeImmutable('@0')) {
+            throw new RateLimiterException($what . ' must be a non-negative Unix timestamp.');
+        }
+
+        $now = $instant->getTimestamp();
+        if ($now < 0) {
+            throw new RateLimiterException($what . ' must be a non-negative Unix timestamp.');
+        }
+
+        return $now;
     }
 
     private function microCapKey(string $policyName, string $accountId, ?string $k5Material, string $secret, ?AdmissionLaneEnum $lane): ?string
