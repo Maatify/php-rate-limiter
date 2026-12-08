@@ -2818,7 +2818,7 @@ class EvaluationPipeline
         if ($currentMarker !== null) {
             return [
                 'issued' => false,
-                'retryAfter' => max(0, $currentMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                'retryAfter' => $this->remainingCooldownSeconds($currentMarker->updatedAt, $cooldownSeconds),
             ];
         }
 
@@ -2834,7 +2834,7 @@ class EvaluationPipeline
                 if ($previousMarker !== null) {
                     return [
                         'issued' => false,
-                        'retryAfter' => max(0, $previousMarker->updatedAt + $cooldownSeconds - $this->clock->now()->getTimestamp()),
+                        'retryAfter' => $this->remainingCooldownSeconds($previousMarker->updatedAt, $cooldownSeconds),
                     ];
                 }
             }
@@ -2848,6 +2848,38 @@ class EvaluationPipeline
         }
 
         return ['issued' => true, 'retryAfter' => max(0, $cooldownSeconds)];
+    }
+
+    /**
+     * Compute exact `max(0, $updatedAt + $cooldownSeconds - $now)` as a native int
+     * without forming an overflowing `$updatedAt + $cooldownSeconds` intermediate.
+     *
+     * @throws RateLimiterException When `$updatedAt` or the clock timestamp is
+     *     negative (DEC-017), or when the final remaining duration exceeds native int.
+     */
+    private function remainingCooldownSeconds(int $updatedAt, int $cooldownSeconds): int
+    {
+        if ($updatedAt < 0) {
+            throw new RateLimiterException('Cooldown updatedAt timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $instant = $this->clock->now();
+        if ($instant < new \DateTimeImmutable('@0')) {
+            throw new RateLimiterException('Cooldown clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $instant->getTimestamp();
+        if ($now < 0) {
+            throw new RateLimiterException('Cooldown clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        if ($now >= $updatedAt) {
+            $elapsed = $now - $updatedAt;
+
+            return $elapsed >= $cooldownSeconds ? 0 : $cooldownSeconds - $elapsed;
+        }
+
+        return max(0, ScoreArithmetic::sum($cooldownSeconds, $updatedAt - $now, 'cooldown remaining'));
     }
 
     private function budgetCooldownKey(string $policyName, string $accountId, string $secret, ?AdmissionLaneEnum $lane): string

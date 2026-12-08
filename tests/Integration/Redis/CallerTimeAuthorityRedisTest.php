@@ -15,6 +15,7 @@ use Maatify\RateLimiter\DTO\RateLimitResultDTO;
 use Maatify\RateLimiter\Enum\PolicyCapabilityEnum;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\RateLimiter\Service\CompositeRateLimiterRuntimeInterface;
+use Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver;
 use Maatify\RateLimiter\Service\FixedWindowSimpleRateLimiter;
 use Maatify\RateLimiter\Tests\Support\Clock\CountingClock;
 use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
@@ -565,6 +566,146 @@ final class CallerTimeAuthorityRedisTest extends TestCase
         ksort($dump);
 
         return $dump;
+    }
+
+    /**
+     * D42: Operational Reader cooldown remaining duration must stay an exact native int on PHP32 + real Redis
+     * when updatedAt + cooldown_seconds exceeds 2147483647 while every input and the result fit native int.
+     */
+    public function testOperationalReaderCooldownRemainingDurationStaysExactIntNearPhp32BoundaryOnRedis(): void
+    {
+        $policy = new LoginProtectionPolicy();
+        $policyName = $policy->getName();
+        $envScope = 'prod';
+        $currentSecret = 'caller-time-key';
+        $previousSecret = 'caller-time-previous-key';
+        $deriver = new E1AccountScopeKeyDeriver($envScope);
+        $accountView = $this->store->e1Keyspace();
+
+        $config = new RateLimiterConfig(
+            $currentSecret,
+            'caller-time-fingerprint',
+            $envScope,
+            $previousSecret,
+        );
+        $clock = new FixedClock('@2147483600');
+        $reader = RateLimiterBuilder::fromFullCapabilityStore($config, $this->store, new RecordingFailureSignalEmitter())
+            ->withClock($clock)
+            ->withPolicy($policy)
+            ->buildOperationalReader();
+
+        $physicalCooldownKey = fn(string $logical): string => 'maatify:rate-limiter:e1:'
+            . hash('sha256', 'integration:caller-time')
+            . ':score:'
+            . hash('sha256', $logical);
+
+        // 1. Current marker witness: now = updatedAt = 2147483600, Login cooldown = 3600.
+        // On 32-bit PHP, 2147483600 + 3600 = 2147487200 overflows int to float; remaining must be exact int 3600.
+        $currentAccount = 'd42-current-witness';
+        $currentCooldownKey = $deriver->derive('budget_cooldown', $policyName, $currentAccount, $currentSecret);
+        self::assertSame(1, $accountView->incrementAt($currentCooldownKey, 3600, 1, 2147483600));
+        $currentPhysical = $physicalCooldownKey($currentCooldownKey);
+        $currentExpiryBefore = $this->executor->execute(['PEXPIRETIME', $currentPhysical]);
+        self::assertTrue(is_int($currentExpiryBefore) || is_string($currentExpiryBefore));
+        self::assertMatchesRegularExpression('/^[1-9][0-9]*$/', (string) $currentExpiryBefore);
+        $dumpBefore = $this->dumpKeyspace();
+
+        $snapshot = $reader->readScorePolicy($this->context($currentAccount, 1), $policyName);
+        self::assertNotNull($snapshot->budget);
+        self::assertNotNull($snapshot->budget->cooldown);
+        self::assertSame(2147483600, $snapshot->budget->cooldown->updatedAt);
+        self::assertFalse($snapshot->budget->cooldownFromPreviousGeneration);
+        self::assertSame(3600, $snapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
+        self::assertSame($currentExpiryBefore, $this->executor->execute(['PEXPIRETIME', $currentPhysical]));
+
+        // Partial elapsed at PHP32 max (2147483647): 3600 - 47 = 3553, still exact int, state and expiry unchanged.
+        $clock->setNow(new \DateTimeImmutable('@2147483647'));
+        $partialSnapshot = $reader->readScorePolicy($this->context($currentAccount, 1), $policyName);
+        self::assertNotNull($partialSnapshot->budget);
+        self::assertSame(3553, $partialSnapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
+        self::assertSame($currentExpiryBefore, $this->executor->execute(['PEXPIRETIME', $currentPhysical]));
+
+        // 2. Previous marker witness: Current absent, Previous live at updatedAt = 2147483600.
+        $clock->setNow(new \DateTimeImmutable('@2147483600'));
+        $previousAccount = 'd42-previous-witness';
+        $previousCooldownKey = $deriver->derive('budget_cooldown', $policyName, $previousAccount, $previousSecret);
+        self::assertSame(1, $accountView->incrementAt($previousCooldownKey, 3600, 1, 2147483600));
+        $previousPhysical = $physicalCooldownKey($previousCooldownKey);
+        $previousExpiryBefore = $this->executor->execute(['PEXPIRETIME', $previousPhysical]);
+        self::assertTrue(is_int($previousExpiryBefore) || is_string($previousExpiryBefore));
+        self::assertMatchesRegularExpression('/^[1-9][0-9]*$/', (string) $previousExpiryBefore);
+        $dumpBefore = $this->dumpKeyspace();
+
+        $prevSnapshot = $reader->readScorePolicy($this->context($previousAccount, 2), $policyName);
+        self::assertNotNull($prevSnapshot->budget);
+        self::assertNotNull($prevSnapshot->budget->cooldown);
+        self::assertSame(2147483600, $prevSnapshot->budget->cooldown->updatedAt);
+        self::assertTrue($prevSnapshot->budget->cooldownFromPreviousGeneration);
+        self::assertSame(3600, $prevSnapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
+        self::assertSame($previousExpiryBefore, $this->executor->execute(['PEXPIRETIME', $previousPhysical]));
+
+        // 3. Current wins when both Current and Previous exist.
+        $bothAccount = 'd42-both-current-wins';
+        $bothCurrentKey = $deriver->derive('budget_cooldown', $policyName, $bothAccount, $currentSecret);
+        $bothPreviousKey = $deriver->derive('budget_cooldown', $policyName, $bothAccount, $previousSecret);
+        self::assertSame(1, $accountView->incrementAt($bothPreviousKey, 3600, 1, 2147483500));
+        self::assertSame(1, $accountView->incrementAt($bothCurrentKey, 3600, 1, 2147483600));
+        $bothCurrentPhysical = $physicalCooldownKey($bothCurrentKey);
+        $bothPreviousPhysical = $physicalCooldownKey($bothPreviousKey);
+        $bothCurrentExpiryBefore = $this->executor->execute(['PEXPIRETIME', $bothCurrentPhysical]);
+        $bothPreviousExpiryBefore = $this->executor->execute(['PEXPIRETIME', $bothPreviousPhysical]);
+        $dumpBefore = $this->dumpKeyspace();
+
+        $bothSnapshot = $reader->readScorePolicy($this->context($bothAccount, 3), $policyName);
+        self::assertNotNull($bothSnapshot->budget);
+        self::assertNotNull($bothSnapshot->budget->cooldown);
+        self::assertSame(2147483600, $bothSnapshot->budget->cooldown->updatedAt);
+        self::assertFalse($bothSnapshot->budget->cooldownFromPreviousGeneration);
+        self::assertSame(3600, $bothSnapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
+        self::assertSame($bothCurrentExpiryBefore, $this->executor->execute(['PEXPIRETIME', $bothCurrentPhysical]));
+        self::assertSame($bothPreviousExpiryBefore, $this->executor->execute(['PEXPIRETIME', $bothPreviousPhysical]));
+
+        // 4. Ordinary active, exact expiry equality (elapsed == 3600), elapsed past cooldown, and absent controls.
+        $ordinaryAccount = 'd42-ordinary-and-expiry';
+        $ordinaryKey = $deriver->derive('budget_cooldown', $policyName, $ordinaryAccount, $currentSecret);
+        self::assertSame(1, $accountView->incrementAt($ordinaryKey, 3600, 1, 2147480000));
+        $ordinaryPhysical = $physicalCooldownKey($ordinaryKey);
+        $ordinaryExpiryBefore = $this->executor->execute(['PEXPIRETIME', $ordinaryPhysical]);
+        $dumpBefore = $this->dumpKeyspace();
+
+        // Ordinary active: 60s elapsed -> 3540s remaining.
+        $clock->setNow(new \DateTimeImmutable('@2147480060'));
+        $ordinarySnapshot = $reader->readScorePolicy($this->context($ordinaryAccount, 4), $policyName);
+        self::assertNotNull($ordinarySnapshot->budget);
+        self::assertSame(3540, $ordinarySnapshot->budget->cooldownRemainingSeconds);
+
+        // Exact expiry equality: now = 2147483600, updatedAt = 2147480000 -> elapsed = 3600 -> remaining = 0.
+        $clock->setNow(new \DateTimeImmutable('@2147483600'));
+        $exactExpirySnapshot = $reader->readScorePolicy($this->context($ordinaryAccount, 4), $policyName);
+        self::assertNotNull($exactExpirySnapshot->budget);
+        self::assertNotNull($exactExpirySnapshot->budget->cooldown);
+        self::assertSame(0, $exactExpirySnapshot->budget->cooldownRemainingSeconds);
+
+        // Elapsed past cooldown: now = 2147483647, updatedAt = 2147480000 -> elapsed = 3647 > 3600 -> remaining = 0.
+        $clock->setNow(new \DateTimeImmutable('@2147483647'));
+        $pastSnapshot = $reader->readScorePolicy($this->context($ordinaryAccount, 4), $policyName);
+        self::assertNotNull($pastSnapshot->budget);
+        self::assertNotNull($pastSnapshot->budget->cooldown);
+        self::assertSame(0, $pastSnapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
+        self::assertSame($ordinaryExpiryBefore, $this->executor->execute(['PEXPIRETIME', $ordinaryPhysical]));
+
+        // Absent control: no cooldown marker -> null cooldown, 0 remaining.
+        $absentSnapshot = $reader->readScorePolicy($this->context('d42-absent-account', 5), $policyName);
+        self::assertNotNull($absentSnapshot->budget);
+        self::assertNull($absentSnapshot->budget->cooldown);
+        self::assertFalse($absentSnapshot->budget->cooldownFromPreviousGeneration);
+        self::assertSame(0, $absentSnapshot->budget->cooldownRemainingSeconds);
+        self::assertSame($dumpBefore, $this->dumpKeyspace());
     }
 
     private function key(string $family, string $logical): string

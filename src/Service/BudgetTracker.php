@@ -6,6 +6,7 @@ namespace Maatify\RateLimiter\Service;
 
 use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 use Maatify\RateLimiter\DTO\BudgetStatusDTO;
+use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
 /**
@@ -48,18 +49,47 @@ class BudgetTracker implements OwnedResources
 
     /**
      * Return whether the limit is reached inside the active 24-hour epoch.
+     *
+     * Epoch membership is evaluated without forming `$epochStart + 86400`, so
+     * valid native-boundary timestamps stay exact without integer-to-float
+     * overflow. Future non-negative epochs (`$now < $epochStart`) remain active,
+     * and expiration occurs at exact elapsed equality (`$now - $epochStart >= 86400`).
+     *
+     * @throws RateLimiterException When the active budget's `epochStart` or the
+     *     clock timestamp is negative (DEC-017).
      */
     public function isExceeded(string $key, int $limit): bool
     {
         $status = $this->getStatus($key);
 
         if ($status->count >= $limit) {
-            $now = $this->clock->now()->getTimestamp();
-            if ($status->epochStart + self::EPOCH_DURATION > $now) {
+            if ($status->epochStart < 0) {
+                throw new RateLimiterException('Budget epochStart timestamp must be a non-negative Unix timestamp.');
+            }
+            $now = $this->consumeNow();
+            if ($now < $status->epochStart || ($now - $status->epochStart) < self::EPOCH_DURATION) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * @throws RateLimiterException When the clock instant is before the Unix epoch (DEC-017).
+     */
+    private function consumeNow(): int
+    {
+        $instant = $this->clock->now();
+        if ($instant < new \DateTimeImmutable('@0')) {
+            throw new RateLimiterException('Budget clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        $now = $instant->getTimestamp();
+        if ($now < 0) {
+            throw new RateLimiterException('Budget clock timestamp must be a non-negative Unix timestamp.');
+        }
+
+        return $now;
     }
 
     /** @return list<object> */

@@ -7,11 +7,16 @@ namespace Maatify\RateLimiter\Tests\System;
 use Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy;
 use Maatify\RateLimiter\Config\LoginProtectionPolicy;
 use Maatify\RateLimiter\Command\RateLimitCommand;
+use Maatify\RateLimiter\DTO\BudgetConfigDTO;
+use Maatify\RateLimiter\DTO\BudgetStateDTO;
 use Maatify\RateLimiter\DTO\CircuitBreakerStateDTO;
 use Maatify\RateLimiter\DTO\BoundedDistinctResultDTO;
 use Maatify\RateLimiter\DTO\FailureStateDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\DTO\RateLimitOperationalKeyStateDTO;
+use Maatify\RateLimiter\DTO\RateLimitStateDTO;
+use Maatify\RateLimiter\Exception\BackendFailureException;
+use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
 use Maatify\RateLimiter\Repository\BoundedCorrelationStoreInterface;
 use Maatify\RateLimiter\Service\CircuitBreaker;
@@ -379,6 +384,291 @@ final class RateLimitOperationalReaderTest extends TestCase
             $this->key('login_protection', 'k4', 'prod', 'account-123', 'outer-key-secret'),
             $json,
         );
+    }
+
+    public function testAccountBudgetEpochMembershipStaysExactAtNativeBoundaryAndControls(): void
+    {
+        $policy = new LoginProtectionPolicy(); // threshold = 20
+        $context = new RateLimitContextDTO('203.0.113.10', 'Mozilla/5.0', 'd105-account', ['platform' => 'web']);
+        $resolver = new DeviceIdentityResolver(
+            new FingerprintHasher('current-fingerprint'),
+            new FingerprintHasher('previous-fingerprint'),
+        );
+        $currentK4 = $this->key('login_protection', 'k4', 'prod', 'd105-account', 'current-outer');
+        $previousK4 = $this->key('login_protection', 'k4', 'prod', 'd105-account', 'previous-outer');
+
+        $cases = [
+            // Native max boundary: PHP64 overflow witness (elapsed = 86399 < 86400 -> active)
+            'native_max_one_second_before_expiry' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX - 86399), true],
+            // Exact expiration equality at native max (elapsed = 86400 -> inactive)
+            'native_max_exact_expiry' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX - 86400), false],
+            // Native max same second (elapsed = 0 -> active)
+            'native_max_same_second' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX), true],
+            // Native32 boundary controls (valid on both 32-bit and 64-bit)
+            'native32_one_second_before_expiry' => [2147483647, new BudgetStateDTO(20, 2147483647 - 86399), true],
+            'native32_exact_expiry' => [2147483647, new BudgetStateDTO(20, 2147483647 - 86400), false],
+            // Ordinary active and expired
+            'ordinary_active' => [100_000, new BudgetStateDTO(20, 50_000), true],
+            'ordinary_expired' => [100_000, new BudgetStateDTO(20, 13_600), false],
+            // Future epoch (clock skew: epochStart > now -> active)
+            'future_epoch' => [1_000, new BudgetStateDTO(20, 5_000), true],
+            'future_epoch_at_native_max' => [PHP_INT_MAX - 1, new BudgetStateDTO(20, PHP_INT_MAX), true],
+            // Epoch zero (valid non-negative timestamp per DEC-017)
+            'epoch_zero_same_second' => [0, new BudgetStateDTO(20, 0), true],
+            'epoch_zero_one_second_before_expiry' => [86399, new BudgetStateDTO(20, 0), true],
+            'epoch_zero_exact_expiry' => [86400, new BudgetStateDTO(20, 0), false],
+            // Below threshold inside active epoch -> inactive
+            'below_threshold_at_native_max' => [PHP_INT_MAX, new BudgetStateDTO(19, PHP_INT_MAX - 86399), false],
+            // Absent state -> inactive
+            'absent_state' => [PHP_INT_MAX, null, false],
+        ];
+
+        foreach ($cases as $label => [$now, $budget, $expectedActive]) {
+            $clock = new FixedClock('@' . $now);
+            $budgetLookups = new \ArrayObject();
+            $store = $this->customArithmeticStore(
+                $clock,
+                $budget !== null ? [$currentK4 => $budget] : [],
+                [],
+                $budgetLookups,
+            );
+            $reader = $this->reader($clock, $store, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+            $writesBefore = $store->writeCount();
+
+            $snapshot = $reader->read($context, $policy);
+
+            self::assertNotNull($snapshot->budget, $label);
+            self::assertSame($expectedActive, $snapshot->budget->accountBudgetActive, $label);
+            self::assertFalse($snapshot->budget->accountBudgetFromPreviousGeneration, $label);
+            self::assertSame($writesBefore, $store->writeCount(), $label);
+            self::assertContains($currentK4, $budgetLookups->getArrayCopy(), $label);
+        }
+
+        // Previous-generation parity at native boundary: Previous active & expired, and Current wins when both exist.
+        $clock = new FixedClock('@' . PHP_INT_MAX);
+        $prevActiveLookups = new \ArrayObject();
+        $prevActiveStore = $this->customArithmeticStore($clock, [$previousK4 => new BudgetStateDTO(20, PHP_INT_MAX - 86399)], [], $prevActiveLookups);
+        $prevActive = $this->reader($clock, $prevActiveStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+        self::assertNotNull($prevActive->budget);
+        self::assertTrue($prevActive->budget->accountBudgetFromPreviousGeneration);
+        self::assertTrue($prevActive->budget->accountBudgetActive);
+        self::assertSame(0, $prevActiveStore->writeCount());
+        self::assertContains($previousK4, $prevActiveLookups->getArrayCopy());
+
+        $prevExpiredStore = $this->customArithmeticStore($clock, [$previousK4 => new BudgetStateDTO(20, PHP_INT_MAX - 86400)], []);
+        $prevExpired = $this->reader($clock, $prevExpiredStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+        self::assertNotNull($prevExpired->budget);
+        self::assertTrue($prevExpired->budget->accountBudgetFromPreviousGeneration);
+        self::assertFalse($prevExpired->budget->accountBudgetActive);
+        self::assertSame(0, $prevExpiredStore->writeCount());
+
+        $bothStore = $this->customArithmeticStore($clock, [
+            $currentK4 => new BudgetStateDTO(19, PHP_INT_MAX - 86399),
+            $previousK4 => new BudgetStateDTO(20, PHP_INT_MAX - 86399),
+        ], []);
+        $both = $this->reader($clock, $bothStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+        self::assertNotNull($both->budget);
+        self::assertFalse($both->budget->accountBudgetFromPreviousGeneration);
+        self::assertFalse($both->budget->accountBudgetActive);
+        self::assertSame(0, $bothStore->writeCount());
+
+        // DEC-017: negative epochStart or negative clock now fails explicitly with non-backend RateLimiterException.
+        $negEpochStore = $this->customArithmeticStore($clock, [$currentK4 => new BudgetStateDTO(20, -1)], []);
+        $negEpochReader = $this->reader($clock, $negEpochStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        try {
+            $negEpochReader->read($context, $policy);
+            self::fail('Expected RateLimiterException for negative budget epochStart.');
+        } catch (\Throwable $e) {
+            self::assertNotInstanceOf(BackendFailureException::class, $e);
+            self::assertInstanceOf(RateLimiterException::class, $e);
+        }
+
+        $negClock = new FixedClock('@-1');
+        $negClockStore = $this->customArithmeticStore($negClock, [$currentK4 => new BudgetStateDTO(20, 0)], []);
+        $negClockReader = $this->reader($negClock, $negClockStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        try {
+            $negClockReader->read($context, $policy);
+            self::fail('Expected RateLimiterException for negative clock timestamp.');
+        } catch (\Throwable $e) {
+            self::assertNotInstanceOf(BackendFailureException::class, $e);
+            self::assertInstanceOf(RateLimiterException::class, $e);
+        }
+    }
+
+    public function testCooldownRemainingDurationHandlesNativeBoundaryFutureSkewClampAndRangeRefusal(): void
+    {
+        $policy = new LoginProtectionPolicy(); // cooldown_seconds = 3600
+        $context = new RateLimitContextDTO('203.0.113.10', 'Mozilla/5.0', 'd42-custom-account', ['platform' => 'web']);
+        $resolver = new DeviceIdentityResolver(
+            new FingerprintHasher('current-fingerprint'),
+            new FingerprintHasher('previous-fingerprint'),
+        );
+        $currentCooldownKey = $this->cooldownKey('login_protection', 'd42-custom-account', 'prod', 'current-outer');
+        $previousCooldownKey = $this->cooldownKey('login_protection', 'd42-custom-account', 'prod', 'previous-outer');
+
+        $cases = [
+            // Native max: updatedAt + 3600 overflows intermediate sum on both 32-bit and 64-bit, result is exact int 3600
+            'native_max_zero_elapsed' => [PHP_INT_MAX, PHP_INT_MAX, 3600],
+            'native_max_one_second_before_expiry' => [PHP_INT_MAX, PHP_INT_MAX - 3599, 1],
+            'native_max_exact_expiry' => [PHP_INT_MAX, PHP_INT_MAX - 3600, 0],
+            'native_max_past_expiry' => [PHP_INT_MAX, PHP_INT_MAX - 4000, 0],
+            // Future marker / clock skew: representable
+            'future_marker_ordinary' => [1_000, 1_010, 3610],
+            // Future marker where updatedAt + 3600 overflows intermediate sum, but final result is exact PHP_INT_MAX
+            'future_marker_exact_native_max_result' => [3600, PHP_INT_MAX, PHP_INT_MAX],
+            // Epoch zero
+            'epoch_zero' => [0, 0, 3600],
+        ];
+
+        foreach ($cases as $label => [$now, $updatedAt, $expectedRemaining]) {
+            $clock = new FixedClock('@' . $now);
+            $store = $this->customArithmeticStore($clock, [], [$currentCooldownKey => new RateLimitStateDTO(1, $updatedAt)]);
+            $reader = $this->reader($clock, $store, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+
+            $snapshot = $reader->read($context, $policy);
+
+            self::assertNotNull($snapshot->budget, $label);
+            self::assertSame($expectedRemaining, $snapshot->budget->cooldownRemainingSeconds, $label);
+            self::assertFalse($snapshot->budget->cooldownFromPreviousGeneration, $label);
+            self::assertSame(0, $store->writeCount(), $label);
+        }
+
+        // Previous-generation fallback at native max
+        $clock = new FixedClock('@' . PHP_INT_MAX);
+        $prevStore = $this->customArithmeticStore($clock, [], [$previousCooldownKey => new RateLimitStateDTO(1, PHP_INT_MAX)]);
+        $prevSnap = $this->reader($clock, $prevStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+        self::assertNotNull($prevSnap->budget);
+        self::assertTrue($prevSnap->budget->cooldownFromPreviousGeneration);
+        self::assertSame(3600, $prevSnap->budget->cooldownRemainingSeconds);
+        self::assertSame(0, $prevStore->writeCount());
+
+        // Future marker whose FINAL remaining duration exceeds PHP_INT_MAX -> explicit non-backend RateLimiterException
+        $overflowClock = new FixedClock('@1000');
+        $overflowStore = $this->customArithmeticStore($overflowClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, PHP_INT_MAX)]);
+        $overflowReader = $this->reader($overflowClock, $overflowStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        try {
+            $overflowReader->read($context, $policy);
+            self::fail('Expected RateLimiterException when final cooldown remaining exceeds native int.');
+        } catch (\Throwable $e) {
+            self::assertNotInstanceOf(BackendFailureException::class, $e);
+            self::assertInstanceOf(RateLimiterException::class, $e);
+        }
+
+        // Negative cooldown_seconds with future marker must preserve clamp to 0 (never return negative)
+        $negDurationPolicy = new class extends LoginProtectionPolicy {
+            public function getBudgetConfig(): BudgetConfigDTO
+            {
+                return new BudgetConfigDTO(20, 3, -10);
+            }
+        };
+        $skewClock = new FixedClock('@1000');
+        $clampedStore = $this->customArithmeticStore($skewClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, 1005)]);
+        $clampedSnap = $this->reader($skewClock, $clampedStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $negDurationPolicy);
+        self::assertNotNull($clampedSnap->budget);
+        self::assertSame(0, $clampedSnap->budget->cooldownRemainingSeconds);
+
+        $positiveRemainderStore = $this->customArithmeticStore($skewClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, 1015)]);
+        $positiveRemainderSnap = $this->reader($skewClock, $positiveRemainderStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $negDurationPolicy);
+        self::assertNotNull($positiveRemainderSnap->budget);
+        self::assertSame(5, $positiveRemainderSnap->budget->cooldownRemainingSeconds);
+
+        // DEC-017: negative updatedAt or negative clock now fails explicitly with non-backend RateLimiterException
+        $negUpdatedStore = $this->customArithmeticStore($skewClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, -1)]);
+        try {
+            $this->reader($skewClock, $negUpdatedStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+            self::fail('Expected RateLimiterException for negative cooldown updatedAt.');
+        } catch (\Throwable $e) {
+            self::assertNotInstanceOf(BackendFailureException::class, $e);
+            self::assertInstanceOf(RateLimiterException::class, $e);
+        }
+
+        $negNowClock = new FixedClock('@-1');
+        $negNowStore = $this->customArithmeticStore($negNowClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, 0)]);
+        try {
+            $this->reader($negNowClock, $negNowStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+            self::fail('Expected RateLimiterException for negative cooldown clock timestamp.');
+        } catch (\Throwable $e) {
+            self::assertNotInstanceOf(BackendFailureException::class, $e);
+            self::assertInstanceOf(RateLimiterException::class, $e);
+        }
+    }
+
+    /**
+     * Test-local custom store delivering exact E1-keyed BudgetStateDTO / RateLimitStateDTO
+     * without relying on InMemoryRateLimitStore's internal epoch arithmetic.
+     *
+     * @param array<string, BudgetStateDTO> $e1Budgets
+     * @param array<string, RateLimitStateDTO> $e1Scores
+     * @param ?\ArrayObject<int, string> $e1BudgetLookups
+     */
+    private function customArithmeticStore(
+        FixedClock $clock,
+        array $e1Budgets,
+        array $e1Scores,
+        ?\ArrayObject $e1BudgetLookups = null,
+    ): InMemoryRateLimitStore {
+        return new class ($clock, $e1Budgets, $e1Scores, $e1BudgetLookups) extends InMemoryRateLimitStore {
+            private bool $isFixtureAccountView = false;
+
+            /**
+             * @param array<string, BudgetStateDTO> $e1Budgets
+             * @param array<string, RateLimitStateDTO> $e1Scores
+             * @param ?\ArrayObject<int, string> $e1BudgetLookups
+             */
+            public function __construct(
+                FixedClock $clock,
+                private readonly array $e1Budgets,
+                private readonly array $e1Scores,
+                private readonly ?\ArrayObject $e1BudgetLookups,
+            ) {
+                parent::__construct($clock);
+            }
+
+            protected function initializeAccountView(object $view): void
+            {
+                parent::initializeAccountView($view);
+                if ($view instanceof self) {
+                    $view->isFixtureAccountView = true;
+                }
+            }
+
+            public function get(string $key): ?RateLimitStateDTO
+            {
+                if ($this->isFixtureAccountView && array_key_exists($key, $this->e1Scores)) {
+                    return $this->e1Scores[$key];
+                }
+
+                return parent::get($key);
+            }
+
+            public function getBudget(string $key): ?BudgetStateDTO
+            {
+                if ($this->isFixtureAccountView) {
+                    if ($this->e1BudgetLookups !== null) {
+                        $this->e1BudgetLookups->append($key);
+                    }
+
+                    return $this->e1Budgets[$key] ?? null;
+                }
+
+                return parent::getBudget($key);
+            }
+
+            public function getBudgetAt(string $key, int $now): ?BudgetStateDTO
+            {
+                return $this->getBudget($key);
+            }
+
+            public function peekBudget(string $key): ?BudgetStateDTO
+            {
+                return $this->getBudget($key);
+            }
+
+            public function peekBudgetAt(string $key, int $now): ?BudgetStateDTO
+            {
+                return $this->getBudget($key);
+            }
+        };
     }
 
     private function createEngine(
