@@ -14,6 +14,7 @@ use Maatify\RateLimiter\Tests\Support\BlockRace\BlockRaceSetup;
 use Maatify\RateLimiter\Tests\Support\Clock\MonotonicClock;
 use Maatify\RateLimiter\Tests\Support\Redis\OverlayWire;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
+use Maatify\RateLimiter\Tests\Support\Redis\StateSnapshot;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -228,8 +229,7 @@ final class BlockNoDowngradeRedisTest extends TestCase
             self::assertSame(3, $first->block?->level, $pathLabel);
             self::assertSame(self::NOW + 300, $first->block->expiresAt, $pathLabel);
             self::assertSame($firstId, $first->postPunishmentReentry?->id, $pathLabel);
-            $ttlBefore = $this->executor->execute(['PTTL', $blockKey]);
-            self::assertIsInt($ttlBefore);
+            $blockSnapshotBefore = StateSnapshot::of($this->executor, $blockKey);
 
             $publishWeaker = static fn(): PunishmentLifecycleTransitionDTO => $store->blockWithPunishmentLifecycleTrackingAt('k', null, 1, $secondId, 2, 60, 600, 3, 300, 86400, self::NOW + 5);
             $second = $overlay ? $store->transactRequest($publishWeaker) : $publishWeaker();
@@ -242,10 +242,7 @@ final class BlockNoDowngradeRedisTest extends TestCase
             self::assertSame(self::NOW + 300, $second->block->expiresAt, $pathLabel . ': DTO must report retained expiry');
             self::assertSame($firstId, $second->postPunishmentReentry?->id, $pathLabel . ': stable lifecycle ID');
             self::assertSame(['level', '3', 'expiresAt', (string) (self::NOW + 300)], $this->executor->execute(['HGETALL', $blockKey]), $pathLabel);
-            $ttlAfter = $this->executor->execute(['PTTL', $blockKey]);
-            self::assertIsInt($ttlAfter);
-            self::assertGreaterThan(200_000, $ttlAfter, $pathLabel . ': retained block TTL must not be shortened to 60s');
-            self::assertLessThanOrEqual($ttlBefore, $ttlAfter, $pathLabel . ': retained block TTL must not be rewritten');
+            self::assertSame($blockSnapshotBefore, StateSnapshot::of($this->executor, $blockKey), $pathLabel . ': retained stronger block bytes and exact PEXPIRETIME must be unchanged');
 
             // 2. Same-level shorter block (L3/NOW+300 retained when L3/60s requested at NOW+5)
             $publishShorter = static fn(): PunishmentLifecycleTransitionDTO => $store->blockWithPunishmentLifecycleTrackingAt('k', null, 1, $secondId, 3, 60, 600, 3, 300, 86400, self::NOW + 5);
@@ -256,6 +253,23 @@ final class BlockNoDowngradeRedisTest extends TestCase
             self::assertSame(self::NOW + 300, $third->block->expiresAt, $pathLabel);
             self::assertSame($firstId, $third->postPunishmentReentry?->id, $pathLabel);
             self::assertSame(['level', '3', 'expiresAt', (string) (self::NOW + 300)], $this->executor->execute(['HGETALL', $blockKey]), $pathLabel);
+            self::assertSame($blockSnapshotBefore, StateSnapshot::of($this->executor, $blockKey), $pathLabel . ': retained same-level block bytes and exact PEXPIRETIME must be unchanged');
+
+            // 2b. Retained publication while an active decay pause already exists preserves active pause, stable identity, and exact block bytes/PEXPIRETIME
+            $pauseKey = $this->storeKey('pause', 'k');
+            $activePauseUntil = self::NOW + 900;
+            $this->executor->execute(['ZADD', $pauseKey, (string) self::NOW, self::NOW . ':' . $activePauseUntil]);
+            $this->executor->execute(['EXPIRE', $pauseKey, '5000']);
+            $publishWithActivePause = static fn(): PunishmentLifecycleTransitionDTO => $store->blockWithPunishmentLifecycleTrackingAt('k', null, 1, $secondId, 2, 60, 600, 3, 300, 86400, self::NOW + 5);
+            $withPause = $overlay ? $store->transactRequest($publishWithActivePause) : $publishWithActivePause();
+            self::assertTrue($withPause->applied, $pathLabel . ': retained with active pause');
+            self::assertFalse($withPause->cycle?->newCycle, $pathLabel);
+            self::assertFalse($withPause->cycle->pauseActivated, $pathLabel);
+            self::assertSame($activePauseUntil, $withPause->cycle->pauseUntil, $pathLabel . ': existing active pause must be preserved');
+            self::assertSame(3, $withPause->block?->level, $pathLabel);
+            self::assertSame(self::NOW + 300, $withPause->block->expiresAt, $pathLabel);
+            self::assertSame($firstId, $withPause->postPunishmentReentry?->id, $pathLabel . ': stable lifecycle ID with active pause');
+            self::assertSame($blockSnapshotBefore, StateSnapshot::of($this->executor, $blockKey), $pathLabel . ': retained block bytes and exact PEXPIRETIME must stay unchanged with active pause');
 
             // 3. Same-level extension (L3/NOW+300 extended to NOW+605 when L3/600s requested at NOW+5)
             $publishLonger = static fn(): PunishmentLifecycleTransitionDTO => $store->blockWithPunishmentLifecycleTrackingAt('k', null, 1, $secondId, 3, 600, 600, 3, 300, 86400, self::NOW + 5);

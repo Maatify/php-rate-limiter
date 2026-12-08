@@ -9,6 +9,7 @@ use Maatify\RateLimiter\Exception\BackendFailureException;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
+use Maatify\RateLimiter\Tests\Support\Redis\StateSnapshot;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -175,7 +176,7 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
         }
         $this->executor->execute(['HSET', $scoreKey, ...$fields]);
         $this->executor->execute(['EXPIRE', $scoreKey, '600']);
-        $before = $this->dump();
+        $before = StateSnapshot::all($this->executor);
 
         $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
             self::KEY,
@@ -192,7 +193,7 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
             self::assertStringContainsString('malformed generation', $exception->getMessage());
         }
 
-        self::assertSame($before, $this->dump(), 'Present-empty generation read must leave Redis state unchanged.');
+        self::assertSame($before, StateSnapshot::all($this->executor), 'Present-empty generation read must leave keyspace bytes and physical deadlines unchanged.');
     }
 
     /** D39 controls: absent-generation legacy score and valid generated score stay readable in direct and overlay paths. */
@@ -207,6 +208,7 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
             $this->executor->execute(['FLUSHDB']);
             $this->executor->execute(['HSET', $scoreKey, 'value', '4', 'updatedAt', (string) self::NOW]);
             $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+            $beforeLegacy = StateSnapshot::all($this->executor);
             foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
                 $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
                     self::KEY,
@@ -218,12 +220,14 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
                 self::assertSame($expectedSource, $state->source, "{$srcLabel}/legacy/{$pathLabel}");
                 self::assertNull($state->generation, "{$srcLabel}/legacy/{$pathLabel}");
                 self::assertSame(4, $state->value, "{$srcLabel}/legacy/{$pathLabel}");
+                self::assertSame($beforeLegacy, StateSnapshot::all($this->executor), "{$srcLabel}/legacy/{$pathLabel}: read must not alter bytes or physical expiry.");
             }
 
             // Valid generated score
             $this->executor->execute(['FLUSHDB']);
             $this->executor->execute(['HSET', $scoreKey, 'value', '7', 'updatedAt', (string) self::NOW, 'generation', '3', 'expiresAt', (string) (self::NOW + 600)]);
             $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+            $beforeGenerated = StateSnapshot::all($this->executor);
             foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
                 $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
                     self::KEY,
@@ -235,6 +239,7 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
                 self::assertSame($expectedSource, $state->source, "{$srcLabel}/generated/{$pathLabel}");
                 self::assertSame(3, $state->generation, "{$srcLabel}/generated/{$pathLabel}");
                 self::assertSame(self::NOW + 600, $state->expiresAt, "{$srcLabel}/generated/{$pathLabel}");
+                self::assertSame($beforeGenerated, StateSnapshot::all($this->executor), "{$srcLabel}/generated/{$pathLabel}: read must not alter bytes or physical expiry.");
             }
         }
     }
@@ -274,7 +279,7 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
             'reentryGeneration', $badGen,
         ]);
         $this->executor->execute(['EXPIRE', $scoreKey, '600']);
-        $before = $this->dump();
+        $before = StateSnapshot::all($this->executor);
 
         $expectedSource = $previousSource ? GenerationBoundScoreStateDTO::SOURCE_PREVIOUS : GenerationBoundScoreStateDTO::SOURCE_CURRENT;
         $expectedState = match ($branch) {
@@ -302,6 +307,6 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
             self::assertStringContainsString('malformed lifecycle evidence', $exception->getMessage());
         }
 
-        self::assertSame($before, $this->dump(), 'Malformed evidence mutation must leave score, evidence, expiry, and Previous byte-identical.');
+        self::assertSame($before, StateSnapshot::all($this->executor), 'Malformed evidence mutation must leave score, evidence, physical deadlines, and Previous byte-identical.');
     }
 }

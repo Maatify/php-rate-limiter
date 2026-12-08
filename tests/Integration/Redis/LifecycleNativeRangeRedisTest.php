@@ -382,6 +382,16 @@ final class LifecycleNativeRangeRedisTest extends TestCase
         if ($name === 'stale snapshot at the native generation') {
             self::assertSame($before, StateSnapshot::all($this->executor), 'A stale snapshot writes nothing.');
         }
+        if (in_array($name, [
+            'publication retained stronger block expiry past the native range',
+            'publication retained same-level longer block expiry past the native range',
+            'publication retained block expiry beyond Lua exact range',
+            'cycle block with retained block expiry past the native range',
+        ], true)) {
+            $blockKey = $this->raw('block', 'gen');
+            self::assertArrayHasKey($blockKey, $before);
+            self::assertSame($before[$blockKey], StateSnapshot::of($this->executor, $blockKey), $name . ': retained block bytes and exact PEXPIRETIME must be unchanged.');
+        }
     }
 
     /** Where the answer is held, the call really applied: the direct primitive changed the state (the overlay holds it until its commit). */

@@ -184,12 +184,21 @@ lifecycle does not satisfy a claim and returns the operation's normal negative
 result (`false` for the public claim operation). It must not be treated as
 evidence.
 
-Malformed generated score or lifecycle state, including an invalid generation,
-missing authoritative `expiresAt`, malformed expiry, partial evidence, or
-structural corruption, is an explicit storage/contract failure. The operation
-raises the package exception path instead of silently treating corruption as
-missing evidence. Legacy generation-less state may use its backend TTL during
-compatibility reads and is upgraded on a real mutation. Each snapshot reads that
+Malformed generated score or lifecycle state, including a present-empty or
+non-positive `generation`, missing authoritative `expiresAt`, malformed expiry,
+partial evidence, non-canonical `reentryGeneration`, or structural corruption,
+is an explicit non-backend `RateLimiterException` (distinct from known
+operational `BackendFailureException` outages) raised before any write instead
+of silently treating corruption as legacy state, a conflict, or missing
+evidence. Similarly, a malformed raw command reply from a Redis executor
+(such as invalid binary/source/applied flags, wrong tuple arity, non-canonical
+returned decimals, or fields contradicting the command contract) raises an
+explicit non-backend `RateLimiterException` rather than an ordinary miss or
+conflict; such a reply error does not prove whether storage was mutated, and
+inside `transactRequest()` the final outward failure/verification precedence
+follows DEC-051. Legacy state with an absent `generation` field may use its
+backend TTL during compatibility reads and is upgraded on a real mutation. Each
+snapshot reads that
 TTL once: the expiry a compatibility read derives from it travels in the snapshot,
 and the first real mutation writes it as the logical `expiresAt`. The mutation
 fences a legacy source by its value, its `updatedAt` and the absence of a
@@ -312,7 +321,9 @@ whole-plan ACL preflight.
 
 **Direct hard-block publication ACL refusal (F-G4-12).** On Redis 7+, `blockWithCycleTracking()` and
 `blockWithPunishmentLifecycleTrackingAt()` read and validate their required state, preserve optimistic-conflict and
-native-result-bound precedence, and derive one actual ordered write plan inside HARD_BLOCK. That same list of commands,
+native-result-bound precedence — checking native representability of the actual returned block (including a retained
+stronger or same-level-longer live Current block) before the first write on `blockWithPunishmentLifecycleTrackingAt()`
+without narrowing `blockWithCycleTracking()` — and derive one actual ordered write plan inside HARD_BLOCK. That same list of commands,
 keys and arguments is ACL-checked before its first write and then executed. A denial is native
 `NOPERM hard-block publication: the account may not run COMMAND (plan step n of m)` without key/value material; it leaves
 all state and physical deadlines unchanged and causes no retry or fallback. Only required branch operations are checked.
@@ -322,8 +333,8 @@ exclusive bound: the cutoff member and newer cycles survive, keeping the planned
 TTL planning includes the loss of a pause key's old TTL when pruning deletes its last
 member before reinsertion. Required reads finish before the first write; an unnecessary extension adds no EXPIRE.
 The request overlay omits direct ACL checking and DEC-042 governs its final save. Existing expiry pcall/created-key
-cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors and does not cover every
-direct primitive.
+cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors, does not prove no write
+occurred after a malformed raw reply, and does not cover every direct primitive.
 
 **WATCH identity (DEC-052 / F-G4-14).** Strictly identical logical Current/Previous WATCH keys
 use one ordinary WATCH increment at the same caller time, with its native result, validation,

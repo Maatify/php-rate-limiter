@@ -528,16 +528,6 @@ local function validPositiveInteger(value)
 end
 local current = KEYS[1]; local previous = KEYS[2]
 local expectedSource = ARGV[1]
-local function validInteger(value, allowZero)
-  if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
-  local negative = string.sub(value, 1, 1) == '-'
-  local digits = negative and string.sub(value, 2) or value
-  if not allowZero and digits == '0' then return false end
-  local normalized = string.gsub(digits, '^0+', '')
-  if normalized == '' then normalized = '0' end
-  local maximum = negative and '9223372036854775808' or '9223372036854775807'
-  return string.len(normalized) < 19 or (string.len(normalized) == 19 and normalized <= maximum)
-end
 local function validPhpInteger(value)
   if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
   local negative = string.sub(value, 1, 1) == '-'
@@ -3084,12 +3074,10 @@ LUA;
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, '', '', (string) PHP_INT_MAX]);
         $tuple = $this->exactTuple($result, 4, 'hard-block cycle result');
         $newCycle = $this->binaryFlag($tuple[0], 'hard-block cycle flag');
-        $cycleCount = $this->integerValue($tuple[1], 'hard-block cycle count');
+        $cycleCount = $this->canonicalIntegerValue($tuple[1], 'hard-block cycle count');
         $pauseActivated = $this->binaryFlag($tuple[2], 'hard-block pause flag');
-        $pauseUntil = $this->integerValue($tuple[3], 'hard-block pauseUntil');
-        if ($cycleCount < 0 || $pauseUntil < 0) {
-            throw new RateLimiterException('Malformed hard-block cycle result.');
-        }
+        $pauseUntil = $this->canonicalIntegerValue($tuple[3], 'hard-block pauseUntil');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, 'hard-block cycle result');
         return new HardBlockCycleResultDTO($newCycle, $cycleCount, $pauseActivated, $pauseUntil);
     }
 
@@ -3114,20 +3102,20 @@ LUA;
     /**
      * Read one coherent current-first K4 lifecycle snapshot.
      *
-     * The previous key is a read-only fallback consulted only when current
-     * has no live state; the result is null only when neither has live
-     * state. Generation-less state remains legacy-compatible by deriving
-     * expiry from its Redis TTL, while generated state requires an integer
-     * authoritative expiry. A malformed core score field, a stored
-     * generation present but not a positive integer, a malformed or
-     * physically inconsistent generated expiry, and partial lifecycle
-     * evidence all raise an explicit package/state exception — as does complete,
-     * structurally valid lifecycle evidence attached to a generation-less
-     * score, which is impossible persisted state rather than evidence to
-     * hide. Lifecycle evidence is otherwise valid only as a complete
-     * structurally valid tuple; absent evidence is normal, and stale,
-     * expired, active-block, or generation-mismatched evidence is returned
-     * as non-satisfying state without mutation and without raising.
+     * Source selection is physical Current first, then logical expiry: Previous
+     * is consulted as a read-only fallback only when Current is physically
+     * absent, and the result is null only when the selected source has no live
+     * state. A missing `generation` field remains legacy-compatible by deriving
+     * expiry from its Redis TTL (DEC-040), whereas a present-empty or
+     * non-positive `generation` field is malformed persisted state. A malformed
+     * core score field, a malformed or physically inconsistent generated
+     * expiry, partial lifecycle evidence, complete lifecycle evidence attached
+     * to a generation-less score, or a malformed raw Redis reply all raise an
+     * explicit non-backend `RateLimiterException` (not `BackendFailureException`
+     * and not silent absence). A malformed raw reply does not prove whether
+     * storage was mutated on mutating paths. Stale, expired, active-block, or
+     * generation-mismatched structurally valid evidence is omitted from the
+     * returned snapshot without mutation and without raising.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO
     {
@@ -3147,7 +3135,8 @@ LUA;
             $this->key('block', $currentKey),
             $previousKey === null ? '' : $this->key('block', $previousKey),
         ];
-        $result = $this->eval(self::LIFECYCLE_READ, $keys, [$this->callerTimeMilliseconds($nowMilliseconds)]);
+        $nowMilliseconds = $this->callerTimeMilliseconds($nowMilliseconds);
+        $result = $this->eval(self::LIFECYCLE_READ, $keys, [$nowMilliseconds]);
         if ($result === []) {
             return null;
         }
@@ -3155,20 +3144,23 @@ LUA;
         if ($tuple[0] === 1 || $tuple[0] === '1') {
             $source = GenerationBoundScoreStateDTO::SOURCE_CURRENT;
         } elseif ($tuple[0] === 2 || $tuple[0] === '2') {
+            if ($previousKey === null || $previousKey === $currentKey) {
+                throw new RateLimiterException('Malformed generation-bound source.');
+            }
             $source = GenerationBoundScoreStateDTO::SOURCE_PREVIOUS;
         } else {
             throw new RateLimiterException('Malformed generation-bound source.');
         }
-        $value = $this->integerValue($tuple[1], 'generation-bound score');
-        $updatedAt = $this->integerValue($tuple[2], 'generation-bound updatedAt');
-        $expiresAt = $this->integerValue($tuple[3], 'generation-bound expiry');
-        if ($updatedAt < 0 || $expiresAt <= 0 || $expiresAt < $updatedAt) {
+        $value = $this->canonicalIntegerValue($tuple[1], 'generation-bound score');
+        $updatedAt = $this->canonicalIntegerValue($tuple[2], 'generation-bound updatedAt');
+        $expiresAt = $this->canonicalIntegerValue($tuple[3], 'generation-bound expiry');
+        if ($updatedAt < 0 || $expiresAt <= 0 || $expiresAt < $updatedAt || $this->compareDecimalStrings($expiresAt . '000', $nowMilliseconds) <= 0) {
             throw new RateLimiterException('Malformed generation-bound snapshot timestamps.');
         }
         if ($tuple[4] === '') {
             $generation = null;
         } else {
-            $generation = $this->integerValue($tuple[4], 'generation-bound generation');
+            $generation = $this->canonicalIntegerValue($tuple[4], 'generation-bound generation');
             if ($generation <= 0) {
                 throw new RateLimiterException('Malformed generation-bound generation.');
             }
@@ -3178,7 +3170,7 @@ LUA;
             if ($generation === null || ! is_string($tuple[5]) || preg_match('/\A[a-f0-9]{32}\z/D', $tuple[5]) !== 1) {
                 throw new RateLimiterException('Malformed generation-bound evidence.');
             }
-            $evidenceUntil = $this->integerValue($tuple[6], 'generation-bound evidence expiry');
+            $evidenceUntil = $this->canonicalIntegerValue($tuple[6], 'generation-bound evidence expiry');
             if ($evidenceUntil <= 0 || $evidenceUntil !== $expiresAt) {
                 throw new RateLimiterException('Malformed generation-bound evidence expiry.');
             }
@@ -3247,11 +3239,24 @@ LUA;
         if (! $this->binaryFlag($tuple[0], 'generation-bound mutation flag')) {
             throw new RateLimiterException('Malformed generation-bound mutation flag.');
         }
-        $value = $this->integerValue($tuple[1], 'score value');
-        $updatedAt = $this->integerValue($tuple[2], 'updatedAt');
-        $expiresAt = $this->integerValue($tuple[3], 'expiresAt');
-        $generation = $this->integerValue($tuple[4], 'generation');
-        if ($updatedAt < 0 || $expiresAt <= 0 || $expiresAt < $updatedAt || $generation <= 0) {
+        $value = $this->canonicalIntegerValue($tuple[1], 'score value');
+        $updatedAt = $this->canonicalIntegerValue($tuple[2], 'updatedAt');
+        $expiresAt = $this->canonicalIntegerValue($tuple[3], 'expiresAt');
+        $generation = $this->canonicalIntegerValue($tuple[4], 'generation');
+        $expectedGeneration = ($expectedState === null || $expectedState->generation === null)
+            ? 1
+            : $this->tryIntegerAddition($expectedState->generation, 1);
+        if (
+            $value !== $newValue
+            || $updatedAt < 0
+            || (string) $updatedAt !== CallerTimeMilliseconds::seconds($nowMilliseconds)
+            || $expiresAt <= 0
+            || $expiresAt < $updatedAt
+            || $this->compareDecimalStrings($expiresAt . '000', $nowMilliseconds) <= 0
+            || ($expectedState !== null && $expiresAt !== $expectedState->expiresAt)
+            || $expectedGeneration === null
+            || $generation !== $expectedGeneration
+        ) {
             throw new RateLimiterException('Malformed generation-bound mutation state.');
         }
         return new GenerationBoundScoreMutationDTO(true, new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $value, $updatedAt, $expiresAt, $generation));
@@ -3335,24 +3340,25 @@ LUA;
             throw new RateLimiterException('Malformed punishment lifecycle transition flag.');
         }
         $newCycle = $this->binaryFlag($tuple[0], 'cycle flag');
-        $cycleCount = $this->integerValue($tuple[1], 'cycle count');
+        $cycleCount = $this->canonicalIntegerValue($tuple[1], 'cycle count');
         $pauseActivated = $this->binaryFlag($tuple[2], 'pause flag');
-        $pauseUntil = $this->integerValue($tuple[3], 'pause expiry');
-        $blockExpiry = $this->integerValue($tuple[4], 'block expiry');
+        $pauseUntil = $this->canonicalIntegerValue($tuple[3], 'pause expiry');
+        $blockExpiry = $this->canonicalIntegerValue($tuple[4], 'block expiry');
         $actualId = $tuple[6];
-        $scoreExpiry = $this->integerValue($tuple[7], 'score expiry');
-        $publishedGeneration = $this->integerValue($tuple[8], 'lifecycle generation');
-        $blockLevel = $this->integerValue($tuple[9], 'block level');
+        $scoreExpiry = $this->canonicalIntegerValue($tuple[7], 'score expiry');
+        $publishedGeneration = $this->canonicalIntegerValue($tuple[8], 'lifecycle generation');
+        $blockLevel = $this->canonicalIntegerValue($tuple[9], 'block level');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, 'punishment lifecycle transition');
+        $requestedBlockExpiry = $this->tryIntegerAddition($now, $durationSeconds);
         if (
             ! is_string($actualId)
             || preg_match('/\A[a-f0-9]{32}\z/D', $actualId) !== 1
-            || $cycleCount < 0
-            || $pauseUntil < 0
-            || $blockExpiry <= 0
-            || $scoreExpiry <= 0
-            || $publishedGeneration <= 0
-            || $blockLevel < 2
+            || $blockExpiry <= $now
+            || $scoreExpiry <= $now
+            || $publishedGeneration !== $expectedGeneration
+            || $blockLevel < $level
             || $blockLevel > 6
+            || ($blockLevel === $level && $requestedBlockExpiry !== null && $blockExpiry < $requestedBlockExpiry)
         ) {
             throw new RateLimiterException('Malformed punishment lifecycle transition state.');
         }
@@ -4022,6 +4028,52 @@ LUA;
             return null;
         }
         return $left - $right;
+    }
+
+    private function canonicalIntegerValue(mixed $value, string $label): int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/\A(?:0|-?[1-9]\d*)\z/D', $value) === 1) {
+            return $this->integerValue($value, $label);
+        }
+
+        throw new RateLimiterException('Malformed ' . $label . '.');
+    }
+
+    private function compareDecimalStrings(string $left, string $right): int
+    {
+        $lengthComparison = strlen($left) <=> strlen($right);
+        if ($lengthComparison !== 0) {
+            return $lengthComparison;
+        }
+
+        return strcmp($left, $right);
+    }
+
+    private function assertValidCyclePauseReply(
+        bool $newCycle,
+        int $cycleCount,
+        bool $pauseActivated,
+        int $pauseUntil,
+        int $now,
+        int $cycleThreshold,
+        int $pauseSeconds,
+        string $label,
+    ): void {
+        if ($cycleCount < 0 || ($newCycle && $cycleCount < 1)) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseUntil < 0 || ($pauseUntil > 0 && $pauseUntil <= $now)) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseActivated) {
+            $expectedPauseUntil = $this->tryIntegerAddition($now, $pauseSeconds);
+            if (! $newCycle || $cycleCount < $cycleThreshold || $pauseUntil <= $now || ($expectedPauseUntil !== null && $pauseUntil !== $expectedPauseUntil)) {
+                throw new RateLimiterException('Malformed ' . $label . '.');
+            }
+        }
     }
 
     private function binaryFlag(mixed $value, string $label): bool

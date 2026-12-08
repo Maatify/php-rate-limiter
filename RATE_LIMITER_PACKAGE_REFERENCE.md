@@ -446,9 +446,9 @@ marker. A replay is an expected false result and does not consume evidence.
 Generation conflicts on the K4 score mutation are retried at most three times before
 the transient HARD concurrency failure is returned (no K4 or K5 write of the request
 exists at that point). The publication of the L2+ block makes at most four calls and
-three reads and never throws after the request's K4 and K5 writes (DEC-029): when it
+three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes (DEC-029): when it
 is still not applied, the decision of the written state is returned with the cause
-`k4_publication_deferred` and the block is left to the next successful publisher. API Heavy does not opt in; custom policies must
+`k4_publication_deferred` and the block is left to the next successful publisher. Structurally malformed persisted state or a malformed publication reply still raises an explicit non-backend `RateLimiterException` (without claiming whether storage was mutated). When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
 explicitly implement the validated opt-in marker.
 
 The public lifecycle workflow is:
@@ -481,9 +481,12 @@ native `int` holds the result; the read writes nothing and does not apply to gen
 state. The default K4 lifetime never creates such lifetimes, but the read may meet legacy
 state that already exists. Owner of the decision:
 [DEC-040](docs/decisions/DEC-040_LEGACY_LIFECYCLE_READ_EXPIRY_BEYOND_THE_EXACT_REPRESENTATION_RANGE.md).
-Generated state must carry authoritative `expiresAt`; malformed generated
-backend state raises the package failure path rather than becoming ordinary
-missing evidence. Previous-generation state is read-only for lifecycle claims.
+Generated state must carry authoritative `expiresAt`; a missing `generation`
+field is legacy state, whereas a present-empty or non-positive `generation`,
+malformed lifecycle evidence, or a malformed backend reply raises an explicit
+non-backend `RateLimiterException` (not `BackendFailureException` and not
+ordinary missing evidence). Previous-generation state is read-only for
+lifecycle claims.
 
 The independent operational path is:
 

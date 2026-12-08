@@ -11,15 +11,21 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
 /**
  * Atomic storage capability for the generation-bound authentication K4 lifecycle.
  *
- * Implementations resolve the current score first and use the previous score
- * only as a read-only rotation fallback. Legacy generation-less state remains
+ * Implementations select Current physically first and then apply logical
+ * expiry, consulting Previous only as a read-only fallback when Current is
+ * physically absent. Legacy state with an absent `generation` field remains
  * readable and is upgraded on its first real mutation without resetting its
- * score or remaining TTL. Generated state must carry authoritative expiry.
- * Mutation methods use optimistic state identity: a stale snapshot returns an
- * unapplied result, while malformed generated state raises the backend failure
- * path. Lifecycle publication atomically couples the hard block, cycle/pause
- * accounting, and generation evidence; the later public claim creates and
- * consumes an independent Current-only one-shot marker.
+ * score or remaining TTL; a present-empty or non-positive `generation` field
+ * is malformed persisted state, not legacy state. Generated state must carry
+ * authoritative expiry. Mutation methods use optimistic state identity: a
+ * stale snapshot returns an unapplied result, whereas structurally malformed
+ * persisted state or a malformed backend reply raises an explicit non-backend
+ * `RateLimiterException` (distinct from known operational
+ * `BackendFailureException` outages; a malformed reply does not guarantee
+ * whether storage was mutated). Lifecycle publication atomically couples the
+ * hard block, cycle/pause accounting, and generation evidence; the later
+ * public claim creates and consumes an independent Current-only one-shot
+ * marker.
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
@@ -155,7 +161,10 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
-     * Structural corruption raises the storage failure path.
+     * Structural corruption or a malformed backend reply raises an explicit
+     * non-backend `RateLimiterException` (not `BackendFailureException` and
+     * not an ordinary `false` miss; a malformed reply does not prove whether
+     * storage was mutated).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }
