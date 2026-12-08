@@ -196,19 +196,24 @@ returned decimals, or fields contradicting the command contract) raises an
 explicit non-backend `RateLimiterException` rather than an ordinary miss or
 conflict; such a reply error does not prove whether storage was mutated, and
 inside `transactRequest()` the final outward failure/verification precedence
-follows DEC-051. Legacy state with both `generation` and `expiresAt` absent
-derives its compatibility-read expiry from its backend TTL (DEC-040), while
-generation-less state carrying a valid stored `expiresAt` uses that stored
-expiry; legacy state is upgraded on its first real mutation. For a legacy
-source without a stored `expiresAt`, each snapshot reads that TTL once: the
-expiry a compatibility read derives from it travels in the snapshot, and the
-first real mutation writes it as the logical `expiresAt`. That mutation fences
-a legacy source without a stored `expiresAt` by its value, its `updatedAt`, and
-the absence of a generation alone and never derives the expiry a second time
-(#160, DEC-016 application note), so a change of that key's TTL alone between
-the read and the mutation is not staleness. Whenever a stored `expiresAt`
-exists on the observed source (generated or generation-less), mutation compares
-that observed `expiresAt` against the snapshot as well. A malformed snapshot
+follows DEC-051. On reads, core score fields, `generation`, and `expiresAt` are
+validated on the selected source before logical expiry is judged, whereas
+lifecycle evidence is inspected only after the selected source passes physical
+liveness and logical expiry checks (a logically expired read returns `null`
+without inspecting evidence). Legacy state with both `generation` and
+`expiresAt` absent derives its compatibility-read expiry from its backend TTL
+(DEC-040), while generation-less state carrying a valid stored `expiresAt` uses
+that stored expiry; legacy state is upgraded on its first real mutation. For a
+legacy source without a stored `expiresAt`, the compatibility read derives that
+expiry once from the key's remaining lifetime and carries it forward in the
+snapshot, and the first real mutation writes it as the logical `expiresAt`.
+That mutation fences a legacy source without a stored `expiresAt` by its value,
+its `updatedAt`, and the absence of a generation alone and never derives the
+expiry a second time (#160, DEC-016 application note), so a change of that
+key's TTL alone between the read and the mutation is not staleness. Whenever a
+stored `expiresAt` exists on the observed source (generated or
+generation-less), mutation compares that observed `expiresAt` against the
+snapshot as well. A malformed snapshot
 expiry (not a canonical positive integer, or before the observed `updatedAt`) is
 an explicit contract failure before any write.
 

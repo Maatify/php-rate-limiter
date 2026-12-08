@@ -460,10 +460,14 @@ The public lifecycle workflow is:
 
 Legacy generation-less Current or Previous state remains compatible for reads and
 is upgraded on its first real mutation without resetting score or remaining TTL.
-That mutation fixes the legacy expiry from the observed snapshot; it is never
-derived a second time (#160, DEC-016 application note).
-The read derives a legacy expiry as `ceil((callerNowMs + remainingPTTL) / 1000)`. A read
-that returns a validated expiry is exact when the remaining life the script sees is
+When both `generation` and `expiresAt` are absent, the read derives a legacy
+compatibility expiry as `ceil((callerNowMs + remainingPTTL) / 1000)` and the
+first real mutation writes that observed snapshot expiry without deriving it a
+second time (#160, DEC-016 application note). Generation-less state that already
+carries a valid stored `expiresAt` uses that stored expiry directly, and
+mutation fences it against that stored `expiresAt` as well.
+For the TTL-derived legacy branch (both `generation` and `expiresAt` absent), a
+read that returns a validated expiry is exact when the remaining life the script sees is
 positive and at most `2^53 − 1` milliseconds (with a valid caller clock and an accurate
 remaining life) and the lifetime was captured without loss; inside `transactRequest()` the
 overlay can round the absolute expiry before it subtracts, so a true remaining life below
@@ -476,9 +480,10 @@ existing validation (for a very large value, for example, the answer is formatte
 exponent notation and rejected as malformed even where a 64-bit `int` would hold the
 seconds). On a 32-bit build an expiry that does not fit the native `int` is refused with a
 classified `RateLimiterException`. There is no new cap or refusal; no guarantee that every
-legacy read succeeds or is exact, that bounded arithmetic yields valid state, or that the
-native `int` holds the result; the read writes nothing and does not apply to generated
-state. The default K4 lifetime never creates such lifetimes, but the read may meet legacy
+TTL-derived legacy read succeeds or is exact, that bounded arithmetic yields valid state, or that the
+native `int` holds the result; the read writes nothing, and this TTL derivation
+does not apply to generated state or to generation-less state with a stored
+`expiresAt`. The default K4 lifetime never creates such lifetimes, but the read may meet legacy
 state that already exists. Owner of the decision:
 [DEC-040](docs/decisions/DEC-040_LEGACY_LIFECYCLE_READ_EXPIRY_BEYOND_THE_EXACT_REPRESENTATION_RANGE.md).
 Generated state must carry authoritative `expiresAt`; a missing `generation`

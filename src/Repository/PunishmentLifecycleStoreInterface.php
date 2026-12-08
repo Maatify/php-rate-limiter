@@ -12,15 +12,17 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * Atomic storage capability for the generation-bound authentication K4 lifecycle.
  *
  * Implementations select Current physically first and then apply logical
- * expiry, consulting Previous only as a read-only fallback when Current is
- * physically absent. Legacy state with an absent `generation` field remains
- * readable and is upgraded on its first real mutation without resetting its
- * score or remaining TTL; a present-empty or non-positive `generation` field
- * is malformed persisted state, not legacy state. Generated state must carry
- * authoritative expiry. Mutation methods use optimistic state identity: a
- * stale snapshot returns an unapplied result, whereas structurally malformed
- * persisted state or a malformed backend reply raises an explicit non-backend
- * `RateLimiterException` (distinct from known operational
+ * expiry: reads and mutations consult Previous as a read-only fallback only
+ * when Current has no physically live record (absent or with no remaining
+ * physical lifetime), while a persistent Current missing its required physical
+ * deadline fails explicitly. Legacy state with an absent `generation` field
+ * remains readable and is upgraded on its first real mutation without
+ * resetting its score or remaining TTL; a present-empty or non-positive
+ * `generation` field is malformed persisted state, not legacy state. Generated
+ * state must carry authoritative expiry. Mutation methods use optimistic state
+ * identity: a stale snapshot returns an unapplied result, whereas structurally
+ * malformed persisted state or a malformed backend reply raises an explicit
+ * non-backend `RateLimiterException` (distinct from known operational
  * `BackendFailureException` outages; a malformed reply does not guarantee
  * whether storage was mutated). Lifecycle publication atomically couples the
  * hard block, cycle/pause accounting, and generation evidence; the later
@@ -34,11 +36,13 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      *
      * Source selection is physical Current first, followed by logical expiry
      * judgement on that selected source: Previous is consulted as a read-only
-     * fallback only when Current is physically absent. If Current is physically
-     * present and structurally valid but logically expired, the read returns
-     * `null` without falling back to Previous. `null` represents absence of
-     * live state on the selected source; it is never used to signal a storage
-     * problem.
+     * fallback only when Current has no physically live record (absent or with
+     * no remaining physical lifetime; a persistent Current without a required
+     * physical deadline fails explicitly). If Current is physically live and
+     * structurally valid in its core/generation/expiry fields but logically
+     * expired, the read returns `null` without falling back to Previous. `null`
+     * represents absence of live state on the selected source; it is never used
+     * to signal a storage problem.
      *
      * A malformed core score field (an unparsable or non-integer `value` or
      * `updatedAt`) or a persisted record missing its required physical
@@ -47,19 +51,20 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * additionally requires an authoritative `expiresAt`, and a missing,
      * non-integer, non-positive, or before-`updatedAt` expiry is an explicit
      * failure (a difference between a live record's finite physical lifetime
-     * and its logical `expiresAt` is not itself corruption). Lifecycle
-     * evidence must be either wholly absent or a complete, structurally valid
-     * tuple; a partial or otherwise malformed tuple is an explicit failure,
-     * and so is complete, structurally valid evidence attached to a
-     * generation-less (legacy) score — that combination is impossible
-     * persisted state, not hidden evidence. None of this is confused with an
-     * ordinary, structurally valid but stale, expired, mismatched, or
-     * block-suppressed evidence tuple, which is simply omitted from the
-     * returned snapshot rather than raising a failure.
+     * and its logical `expiresAt` is not itself corruption). Once the selected
+     * source passes physical liveness and logical expiry checks, lifecycle
+     * evidence is inspected and must be either wholly absent or a complete,
+     * structurally valid tuple; a partial or otherwise malformed tuple is an
+     * explicit failure, and so is complete, structurally valid evidence
+     * attached to a generation-less (legacy) score — that combination is
+     * impossible persisted state, not hidden evidence. None of this is
+     * confused with an ordinary, structurally valid but stale, expired,
+     * mismatched, or block-suppressed evidence tuple, which is simply omitted
+     * from the returned snapshot rather than raising a failure.
      *
-     * @return ?GenerationBoundScoreStateDTO Snapshot from physical Current
-     * (or read-only Previous only when Current is physically absent), or null
-     * when the selected source has no live state.
+     * @return ?GenerationBoundScoreStateDTO Snapshot from physically live
+     * Current (or read-only Previous only when Current has no physically live
+     * record), or null when the selected source has no live state.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO;
 
@@ -71,8 +76,9 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * the generation, preserve legacy remaining TTL, and return the new state.
      *
      * The source is chosen as `readGenerationBoundScoreState()` chooses it
-     * (#185, F-185-09): Previous only when Current is physically absent, and a
-     * source only while its logical `expiresAt` is ahead of the caller's time.
+     * (#185, F-185-09): Previous only when Current has no physically live
+     * record (absent or with no remaining physical lifetime), and a source
+     * only while its logical `expiresAt` is ahead of the caller's time.
      * A structurally valid source that is logically expired is absent: a null
      * expected state then creates generation 1 on Current — over a Current
      * still physically present, without deleting it and without looking at
@@ -134,15 +140,16 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * record's finite physical lifetime and its logical `expiresAt` is not
      * itself corruption); partial lifecycle evidence; a generation-less
      * (legacy) score carrying complete lifecycle evidence; and, when Current
-     * has no physically live record, a Previous that is itself persisted
-     * without a physical deadline. When Current has no physically live record,
-     * Previous is classified by running this exact same structural validation
-     * — physical deadline presence, core fields, generation, `expiresAt`
-     * validity, and lifecycle evidence structure and legacy-impossibility —
-     * before it can be treated as an ordinary conflict; a Previous that fails
-     * any of those checks is the same explicit failure as it would be anywhere
-     * else in the lifecycle contract, never silently downgraded to an ordinary
-     * conflict.
+     * is physically absent, a Previous that is itself persisted without a
+     * physical deadline. When Current is physically absent, Previous is
+     * classified by running this exact same structural validation — physical
+     * deadline presence, core fields, generation, `expiresAt` validity, and
+     * lifecycle evidence structure and legacy-impossibility — before it can be
+     * treated as an ordinary conflict; a Previous that fails any of those
+     * checks is the same explicit failure as it would be anywhere else in the
+     * lifecycle contract, never silently downgraded to an ordinary conflict.
+     * (When Current is physically present, publication stays on the Current
+     * validation and expiry path rather than inspecting Previous.)
      *
      * Stable lifecycle identity: when the resolved Current source already
      * carries valid lifecycle evidence for this same exact generation (its

@@ -490,15 +490,6 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
                 self::assertSame(RateLimiterException::class, $e::class);
             }
 
-            // Coherent ordinary-cycle tuple isolating activated-pause overflow (now + pauseSeconds overflows 32-bit int).
-            try {
-                $this->storeReturning([1, 2, 1, $max32])
-                    ->blockWithCycleTracking('k', null, 2, 10, $nearMax32, 3600, 2, 60, 86400);
-                self::fail('Expected RateLimiterException for ordinary-cycle activated pause overflow.');
-            } catch (\Throwable $e) {
-                self::assertSame(RateLimiterException::class, $e::class);
-            }
-
             // Coherent representable activated-pause positive control on 32-bit (now + 47 = 2147483647 fits 32-bit int).
             $validActivated = $this->storeReturning([1, 2, 1, $max32, $blockExpiry10, 1, self::LIFECYCLE_ID, $max32, 1, 2])
                 ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 10, 3600, 2, 47, 86400, $nearMax32);

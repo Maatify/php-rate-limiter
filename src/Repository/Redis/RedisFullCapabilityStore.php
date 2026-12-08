@@ -3103,23 +3103,26 @@ LUA;
      * Read one coherent current-first K4 lifecycle snapshot.
      *
      * Source selection is PTTL-positive physical Current first (a persistent
-     * key with `PTTL == -1` is malformed persisted state; non-positive finite
-     * or absent Current falls back to read-only Previous), followed by logical
-     * expiry judgement on that selected source. If Current is physically
-     * present and structurally valid but logically expired, the read returns
-     * `null` without reselecting Previous; a difference between logical expiry
-     * and physical TTL is not itself corruption. Legacy state with both
+     * key with `PTTL == -1` is malformed persisted state; `PTTL <= 0` — absent
+     * or finite zero remaining lifetime — falls back to read-only Previous),
+     * followed by core/generation/expiry validation and then logical expiry
+     * judgement on that selected source. If Current is physically live and
+     * structurally valid in those fields but logically expired, the read
+     * returns `null` without reselecting Previous and without inspecting
+     * lifecycle evidence; a difference between logical expiry and finite
+     * physical TTL is not itself corruption. Legacy state with both
      * `generation` and `expiresAt` absent derives its compatibility-read expiry
      * from Redis `PTTL` (DEC-040); generation-less state carrying a valid
      * stored `expiresAt` uses that stored expiry, whereas a present-empty or
-     * non-positive `generation` field is malformed persisted state. A malformed
-     * core score field, a malformed generated expiry, partial lifecycle
-     * evidence, complete lifecycle evidence attached to a generation-less
-     * score, or a malformed raw Redis reply all raise an explicit non-backend
-     * `RateLimiterException` (not `BackendFailureException` and not silent
-     * absence). Stale, expired, active-block, or generation-mismatched
-     * structurally valid evidence is omitted from the returned snapshot without
-     * mutation and without raising.
+     * non-positive `generation` field is malformed persisted state. Lifecycle
+     * evidence is inspected only after the selected source passes physical
+     * liveness and logical expiry checks; malformed core/generation/expiry
+     * fields, partial or malformed inspected evidence, complete evidence
+     * attached to a generation-less score, or a malformed raw Redis reply all
+     * raise an explicit non-backend `RateLimiterException` (not
+     * `BackendFailureException` and not silent absence). Stale, expired,
+     * active-block, or generation-mismatched structurally valid evidence is
+     * omitted from the returned snapshot without mutation and without raising.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO
     {
@@ -3307,11 +3310,15 @@ LUA;
      * positive integer, a malformed core score field, a missing or malformed
      * `expiresAt` (not a positive integer or before `updatedAt`), partial
      * lifecycle evidence, a generation-less legacy score carrying complete
-     * lifecycle evidence, and — when Current has no physically live key
-     * (`PTTL <= 0` / absent) — a Previous persisted without a physical
-     * deadline (`PTTL == -1`). A difference between a live key's finite
-     * physical TTL and its logical `expiresAt` is not itself corruption. When
-     * Current is not physically live, Previous runs this exact same structural
+     * lifecycle evidence, and — only when Current is physically absent
+     * (`PTTL == -2`) — a Previous persisted without a physical deadline
+     * (`PTTL == -1`). A difference between a live key's finite physical TTL
+     * and its logical `expiresAt` is not itself corruption. Unlike read and
+     * mutation (`PTTL <= 0` fallback), publication enters Previous structural
+     * validation only on Current `PTTL == -2`: `PTTL == -1` fails explicitly
+     * and `PTTL == 0` stays on Current's field, evidence, generation, and
+     * logical-expiry checks rather than inspecting Previous. When Current is
+     * absent (`PTTL == -2`), Previous runs this exact same structural
      * validation — physical deadline presence, core fields, generation,
      * `expiresAt` validity, and lifecycle evidence structure and
      * legacy-impossibility — before it can be treated as an ordinary conflict.
@@ -4092,6 +4099,14 @@ LUA;
         return $subsecond > 0 ? $this->tryIntegerAddition($baseExpiry, 1) : $baseExpiry;
     }
 
+    /**
+     * Exact base-10 addition of two canonical non-negative decimal strings.
+     *
+     * Callers must supply canonical non-negative decimal digit strings; the
+     * result is returned as an exact decimal string without narrowing through
+     * native PHP integer width (preserving exact comparison on both 32-bit and
+     * 64-bit workers).
+     */
     private function addDecimalStrings(string $left, string $right): string
     {
         $i = strlen($left) - 1;
