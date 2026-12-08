@@ -284,13 +284,19 @@ class EvaluationPipeline
      * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
      * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
      *
-     * @throws RateLimiterException When inputs/capabilities are invalid, or during
-     *     eligible account-budget evaluation when a consumed budget `epochStart`,
-     *     existing cooldown marker `updatedAt`, or clock timestamp is negative
-     *     (DEC-017), or when a present future cooldown marker's exact remaining
-     *     duration exceeds the native integer range (non-backend refusal, never
-     *     saturated or mapped to fallback; sequential non-atomic custom stores
-     *     keep their per-step write semantics).
+     * @throws RateLimiterException When inputs/capabilities are invalid, when
+     *     account-budget epoch evaluation (`BudgetTracker::isExceeded()`, which
+     *     runs before suppression, command-eligibility, and normal-candidate
+     *     guards whenever a budget config/state/key is present and `count >= threshold`)
+     *     consumes a negative `epochStart` or clock timestamp (DEC-017), or when
+     *     an eligible cooldown-acquisition path encounters a present marker whose
+     *     `updatedAt`/clock is negative (DEC-017) or whose exact remaining duration
+     *     exceeds the native integer range. That arithmetic error is a non-backend
+     *     refusal — never itself saturated, mapped to fallback, or converted into
+     *     a normal decision, and issuing no new cooldown in that attempt; inside
+     *     `transactRequest()`, final outward outcome still follows DEC-051
+     *     verified-conflict / verification precedence and bounded retry, while
+     *     sequential non-atomic custom stores keep their per-step write semantics.
      */
     public function process(
         BlockPolicyInterface $policy,

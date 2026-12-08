@@ -416,11 +416,15 @@ historical references to DEC-037 are read with its successor.
 `RateLimitOperationalReader`, or `EvaluationPipeline::acquireBudgetCooldown()` evaluates 24-hour epoch membership or
 cooldown remaining duration, a negative consumed timestamp (DEC-017) or a present future cooldown marker whose exact
 final remaining duration exceeds the native PHP integer range raises an explicit non-backend `RateLimiterException`.
-It is never classified as `BackendFailureException`, never enters fallback/degraded allowance, never saturates like
-score decay, and never becomes a normal allow or block decision. On an eligible `EvaluationPipeline::process()` path,
-an existing future cooldown marker whose exact remaining duration exceeds native `int` surfaces this refusal without
-issuing a new cooldown; sequential non-atomic custom stores retain their existing per-step write semantics (no
-whole-request zero-write guarantee), and Redis retains its Lua exact-time bounds (no native64 Redis claim).
+The arithmetic error itself is never classified as `BackendFailureException`, never enters fallback/degraded allowance,
+never saturates like score decay, and is never itself converted into a normal allow or block decision. On an eligible
+`EvaluationPipeline::process()` cooldown-acquisition path, an existing future cooldown marker whose exact remaining
+duration exceeds native `int` raises this refusal in that attempt without issuing a new cooldown by that branch. Inside
+`transactRequest()`, however, the final outward outcome follows the existing DEC-051 callback-error, verified-conflict,
+and verification precedence rules above (including bounded re-evaluation when a conflict is proven in trusted held
+state, in which case a later valid evaluation can return normally). Sequential non-atomic custom stores retain their
+existing per-step write semantics (no whole-request zero-write guarantee), independent admission settlement is
+unchanged, and Redis retains its Lua exact-time bounds (no native64 Redis claim).
 
 ### 2.7 Request save and the Redis ACL (DEC-042)
 

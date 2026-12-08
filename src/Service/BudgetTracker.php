@@ -50,16 +50,18 @@ class BudgetTracker implements OwnedResources
     /**
      * Return whether the limit is reached inside the active 24-hour epoch.
      *
-     * When the observed count reaches `$limit`, epoch membership is evaluated
-     * without forming `$epochStart + 86400`, so valid native-boundary timestamps
-     * stay exact without integer-to-float overflow. Future non-negative epochs
-     * (`$now < $epochStart`) remain active, and expiration occurs at exact
-     * elapsed equality (`$now - $epochStart >= 86400`). Absent or below-threshold
-     * states return `false` without reaching epoch arithmetic; stores retain
-     * their own independent validation obligations.
+     * `getStatus()` normalizes an absent store entry to `count = 0, epochStart = 0`,
+     * and this method checks `$status->count >= $limit` with no positive-limit guard.
+     * When that threshold check holds, epoch membership is evaluated without forming
+     * `$epochStart + 86400`, so valid native-boundary timestamps stay exact without
+     * integer-to-float overflow; future non-negative epochs (`$now < $epochStart`)
+     * remain active, and expiration occurs at exact elapsed equality
+     * (`$now - $epochStart >= 86400`). For a positive `$limit`, an absent or
+     * below-threshold state returns `false` without reaching epoch arithmetic; stores
+     * retain their own independent validation obligations.
      *
-     * @throws RateLimiterException When the count reaches `$limit` and the
-     *     consumed `epochStart` or clock timestamp is negative (DEC-017).
+     * @throws RateLimiterException When the normalized count reaches `$limit` and
+     *     the consumed `epochStart` or clock timestamp is negative (DEC-017).
      */
     public function isExceeded(string $key, int $limit): bool
     {

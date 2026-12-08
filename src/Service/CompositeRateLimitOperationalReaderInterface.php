@@ -26,9 +26,12 @@ interface CompositeRateLimitOperationalReaderInterface
     /**
      * Read one registered score policy's point-in-time operational snapshot by name.
      *
-     * Delegates to the underlying score operational reader without mutating
-     * limiter state. Operational budget fields are semantic observations (not
-     * physical TTLs or enforcement decisions).
+     * Delegates to the underlying score operational reader. Under DEC-032,
+     * `RateLimiterBuilder::buildOperationalReader()` enforces
+     * `OperationalReadOnlyStoreInterface` so reads do not mutate limiter state;
+     * a directly constructed composite reader inherits the contract of the
+     * underlying reader collaborator it delegates to. Operational budget fields
+     * are semantic observations (not physical TTLs or enforcement decisions).
      *
      * @throws RateLimiterException When the policy name is not registered
      *     with the Builder that produced this reader, when a timestamp consumed

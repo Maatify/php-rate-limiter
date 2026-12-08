@@ -15,8 +15,13 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 interface RateLimitOperationalReaderInterface
 {
     /**
-     * Read one policy's point-in-time operational snapshot without mutating limiter state.
+     * Read one policy's point-in-time operational snapshot.
      *
+     * Under DEC-032, Builder-composed readers and compliant stores implementing
+     * `OperationalReadOnlyStoreInterface` read without mutating limiter state;
+     * a directly constructed Advanced Path reader over a store without that
+     * capability retains the legacy `checkBlock()`/`getBudget()` fallback, which
+     * may perform expiry housekeeping (such as deleting expired state).
      * Operational budget fields are observations (not physical TTLs or enforcement
      * decisions). Non-backend contract/arithmetic refusals propagate explicitly
      * without fallback or saturation.
