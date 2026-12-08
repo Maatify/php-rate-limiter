@@ -618,7 +618,7 @@ local function createCurrent(overwrite)
   if refused then return refused end
   return {1, ARGV[7], nowSeconds, expiry, 1}
 end
--- Source selection matches LIFECYCLE_READ: Previous is consulted only when Current is physically absent, and a source is
+-- Source selection matches LIFECYCLE_READ: Previous is consulted only when Current has no positive remaining PTTL (PTTL <= 0, absent or finite zero), and a source is
 -- live only while its logical `expiresAt` is ahead of the caller's time (checked below, after the structural validation).
 if source == '' then return createCurrent(false) end
 local observedGeneration = redis.call('HGET', source, 'generation')
@@ -3116,10 +3116,11 @@ LUA;
      * stored `expiresAt` uses that stored expiry, whereas a present-empty or
      * non-positive `generation` field is malformed persisted state. Lifecycle
      * evidence is inspected only after the selected source passes physical
-     * liveness and logical expiry checks; malformed core/generation/expiry
-     * fields, partial or malformed inspected evidence, complete evidence
-     * attached to a generation-less score, or a malformed raw Redis reply all
-     * raise an explicit non-backend `RateLimiterException` (not
+     * liveness and logical expiry checks; malformed persisted state rejected
+     * by the Lua script propagates the Host executor's native server error
+     * unchanged (DEC-018, non-backend failure, not wrapped into one exception
+     * class), whereas a malformed raw Redis reply decoded in PHP raises an
+     * adapter-generated non-backend `RateLimiterException` (not
      * `BackendFailureException` and not silent absence). Stale, expired,
      * active-block, or generation-mismatched structurally valid evidence is
      * omitted from the returned snapshot without mutation and without raising.
@@ -3263,7 +3264,8 @@ LUA;
             ? $expectedState->expiresAt
             : $this->expectedCreateScoreExpiry($nowMilliseconds, $ttlSeconds);
         if (
-            $value !== $newValue
+            ($expectedState !== null && $expectedState->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS && $previousKey === null)
+            || $value !== $newValue
             || $updatedAt < 0
             || (string) $updatedAt !== CallerTimeMilliseconds::seconds($nowMilliseconds)
             || $expiresAt <= 0
@@ -3318,10 +3320,14 @@ LUA;
      * validation only on Current `PTTL == -2`: `PTTL == -1` fails explicitly
      * and `PTTL == 0` stays on Current's field, evidence, generation, and
      * logical-expiry checks rather than inspecting Previous. When Current is
-     * absent (`PTTL == -2`), Previous runs this exact same structural
-     * validation — physical deadline presence, core fields, generation,
-     * `expiresAt` validity, and lifecycle evidence structure and
-     * legacy-impossibility — before it can be treated as an ordinary conflict.
+     * absent (`PTTL == -2`), Previous is inspected only if physically live
+     * (`PTTL > 0`; a persistent Previous with `PTTL == -1` fails explicitly,
+     * whereas `PTTL == 0` or absent Previous is not live and returns an
+     * ordinary conflict). Unlike Current — which requires both `generation`
+     * and `expiresAt` to be publishable — a physically live Previous may be a
+     * structurally valid legacy score (absent `generation`, with absent or
+     * valid `expiresAt` and no lifecycle evidence), still returning an ordinary
+     * conflict while malformed live Previous state fails explicitly.
      *
      * An applied transition couples the block, cycle/pause accounting, score
      * expiry, and lifecycle evidence. When a stronger or same-level-longer
@@ -3375,7 +3381,8 @@ LUA;
         $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'punishment lifecycle transition');
         $requestedBlockExpiry = $this->tryIntegerAddition($now, $durationSeconds);
         if (
-            ! is_string($actualId)
+            ! $this->publicationInputsWithinLuaExactDomain($now, $durationSeconds, $cycleWindowSeconds, $pauseSeconds, $pauseHistoryRetentionSeconds)
+            || ! is_string($actualId)
             || preg_match('/\A[a-f0-9]{32}\z/D', $actualId) !== 1
             || $blockExpiry <= $now
             || $this->compareDecimalStrings((string) $blockExpiry, '9223372036854775') > 0
@@ -3417,7 +3424,12 @@ LUA;
     public function claimPostPunishmentReentryAtMilliseconds(string $currentKey, ?string $previousKey, string $lifecycleId, string $nowMilliseconds): bool
     {
         $keys = [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('block', $currentKey), $previousKey === null ? '' : $this->key('block', $previousKey), $this->key('reentry-claim', $currentKey)];
-        return $this->binaryFlag($this->eval(self::LIFECYCLE_CLAIM, $keys, [$lifecycleId, $this->callerTimeMilliseconds($nowMilliseconds)]), 're-entry claim');
+        $claimed = $this->binaryFlag($this->eval(self::LIFECYCLE_CLAIM, $keys, [$lifecycleId, $this->callerTimeMilliseconds($nowMilliseconds)]), 're-entry claim');
+        if ($claimed && preg_match('/\A[a-f0-9]{32}\z/D', $lifecycleId) !== 1) {
+            throw new RateLimiterException('Malformed re-entry claim response.');
+        }
+
+        return $claimed;
     }
 
     public function reserveAdmission(AdmissionReservationRequestDTO $request, int $now): AdmissionReservationResultDTO
@@ -4068,6 +4080,16 @@ LUA;
         throw new RateLimiterException('Malformed ' . $label . '.');
     }
 
+    /**
+     * Exact base-10 ordering of two canonical non-negative decimal strings.
+     *
+     * Callers must supply canonical non-negative decimal digit strings (no
+     * sign, no leading zeros except `'0'`). Comparing length before
+     * lexicographic order avoids narrowing through PHP native integer width or
+     * floating-point conversion on 32-bit and 64-bit workers.
+     *
+     * @return int Negative if `$left < $right`, zero if equal, positive if `$left > $right`.
+     */
     private function compareDecimalStrings(string $left, string $right): int
     {
         $lengthComparison = strlen($left) <=> strlen($right);
@@ -4078,6 +4100,17 @@ LUA;
         return strcmp($left, $right);
     }
 
+    /**
+     * Derive the exact `createCurrent` score expiry `ceil((nowMs + ttlSeconds * 1000) / 1000)`
+     * for `LIFECYCLE_MUTATE` when `$expectedState === null`.
+     *
+     * Expects a validated canonical non-negative millisecond decimal string
+     * (`0..9007199254740991`) and positive `$ttlSeconds`. Computes checked
+     * whole-second addition plus subsecond ceiling without multiplying 32-bit
+     * timestamps, and enforces Lua's exact millisecond sum bound (`2^53 - 1`)
+     * and native PHP `int` representability; returns `null` when no valid
+     * applied create-from-empty reply can be represented.
+     */
     private function expectedCreateScoreExpiry(string $nowMilliseconds, int $ttlSeconds): ?int
     {
         $nowSeconds = filter_var(CallerTimeMilliseconds::seconds($nowMilliseconds), FILTER_VALIDATE_INT);
@@ -4097,6 +4130,28 @@ LUA;
         }
 
         return $subsecond > 0 ? $this->tryIntegerAddition($baseExpiry, 1) : $baseExpiry;
+    }
+
+    /**
+     * Check whether `HARD_BLOCK` preflight inputs stay within Lua's exact
+     * integer domain (`0..9007199254740991`, including `now + durationSeconds`
+     * and `now + pauseSeconds`) without imposing 32-bit native narrowing on an
+     * unused requested candidate expiry when a stronger block is retained.
+     */
+    private function publicationInputsWithinLuaExactDomain(
+        int $now,
+        int $durationSeconds,
+        int $cycleWindowSeconds,
+        int $pauseSeconds,
+        int $pauseHistoryRetentionSeconds,
+    ): bool {
+        return $this->compareDecimalStrings((string) $now, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $durationSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $cycleWindowSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $pauseSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $pauseHistoryRetentionSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $durationSeconds), CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $pauseSeconds), CallerTimeMilliseconds::MAXIMUM) <= 0;
     }
 
     /**
@@ -4130,6 +4185,20 @@ LUA;
         return implode('', array_reverse($digits));
     }
 
+    /**
+     * Validate deterministic DEC-003 cycle and decay-pause invariants on a
+     * decoded `HARD_BLOCK` reply for both `blockWithCycleTracking()` and
+     * `blockWithPunishmentLifecycleTrackingAt()`.
+     *
+     * Enforces non-negative `$cycleCount` (and `>= 1` when `$newCycle` is
+     * true), `$pauseUntil === 0` or strictly `> $now`, Lua's ZSET pause
+     * retention bound (`$pauseUntil + $pauseHistoryRetentionSeconds <= 2^53 - 1`),
+     * mandatory pause presence/activation when `$newCycle && $cycleCount >= $cycleThreshold`,
+     * and exact `$pauseUntil === $now + $pauseSeconds` (non-overflowing) when
+     * `$pauseActivated` is true.
+     *
+     * @throws RateLimiterException When the decoded reply contradicts any invariant.
+     */
     private function assertValidCyclePauseReply(
         bool $newCycle,
         int $cycleCount,

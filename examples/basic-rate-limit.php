@@ -226,7 +226,16 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
             $hadActiveHardBlock = $hadActiveHardBlock || ($block !== null && $block['level'] >= 2 && $block['expiresAt'] > $now);
         }
 
-        $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+        // Simplified demo adapter (not a production Redis/storage implementation):
+        // retain a stronger or same-level-longer live Current block without downgrade.
+        $currentBlock = $this->blocks[$currentKey] ?? null;
+        $requestedExpires = $now + $durationSeconds;
+        $keepCurrent = $currentBlock !== null
+            && $currentBlock['expiresAt'] > $now
+            && ($currentBlock['level'] > $level || ($currentBlock['level'] === $level && $currentBlock['expiresAt'] >= $requestedExpires));
+        if (! $keepCurrent) {
+            $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $requestedExpires];
+        }
         $newCycle = ! $hadActiveHardBlock;
         if ($newCycle) {
             $state['cycles'][] = $now;
@@ -353,10 +362,12 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
         $lifecycle = new PostPunishmentReentryStateDTO($lifecycleId, $state->expiresAt);
         $this->generations[$currentKey]['lifecycle'] = $lifecycle;
 
+        $persistedBlock = $this->blocks[$currentKey] ?? ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+
         return new PunishmentLifecycleTransitionDTO(
             true,
             $cycle,
-            new BlockStateDTO($level, $now + $durationSeconds),
+            new BlockStateDTO($persistedBlock['level'], $persistedBlock['expiresAt']),
             $lifecycle,
         );
     }

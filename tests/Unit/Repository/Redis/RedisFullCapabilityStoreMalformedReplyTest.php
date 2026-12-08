@@ -99,6 +99,31 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         self::assertFalse($this->storeReturning('0')->claimPostPunishmentReentryAtMilliseconds('k', null, self::LIFECYCLE_ID, self::NOW_MS));
         self::assertTrue($this->storeReturning(1)->claimPostPunishmentReentryAtMilliseconds('k', null, self::LIFECYCLE_ID, self::NOW_MS));
         self::assertTrue($this->storeReturning('1')->claimPostPunishmentReentryAtMilliseconds('k', null, self::LIFECYCLE_ID, self::NOW_MS));
+
+        // R6-a: normal false miss with unmatchable id stays false (no pre-dispatch short-circuit).
+        self::assertFalse($this->storeReturning(0)->claimPostPunishmentReentryAtMilliseconds('k', null, 'bad-id', self::NOW_MS));
+        self::assertFalse($this->storeReturning('0')->claimPostPunishmentReentryAtMilliseconds('k', null, 'bad-id', self::NOW_MS));
+    }
+
+    /** @return iterable<string, array{mixed, string}> */
+    public static function contradictoryClaimReplies(): iterable
+    {
+        yield 'int 1 with non-hex id' => [1, 'bad-id'];
+        yield 'string 1 with non-hex id' => ['1', 'bad-id'];
+        yield 'int 1 with uppercase hex id' => [1, strtoupper(self::LIFECYCLE_ID)];
+        yield 'string 1 with short hex id' => ['1', '0123456789abcdef'];
+    }
+
+    #[DataProvider('contradictoryClaimReplies')]
+    public function testClaimPostPunishmentReentryRejectsSuccessForUnmatchableLifecycleId(mixed $reply, string $lifecycleId): void
+    {
+        $store = $this->storeReturning($reply);
+        try {
+            $store->claimPostPunishmentReentryAtMilliseconds('k', null, $lifecycleId, self::NOW_MS);
+            self::fail('Expected RateLimiterException when claim returns 1 for an unmatchable lifecycle id.');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+        }
     }
 
     /** @return iterable<string, array{mixed}> */
@@ -254,6 +279,7 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         $liveExpiry = self::NOW + 600;
         $expectedGen1 = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, 4, self::NOW, $liveExpiry, 1);
         $expectedLegacy = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, 4, self::NOW, $liveExpiry, null);
+        $expectedPrevious = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_PREVIOUS, 4, self::NOW - 10, $liveExpiry, 1);
 
         yield 'non-array scalar' => [0, null];
         yield 'empty array' => [[], null];
@@ -270,6 +296,7 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         yield 'generation 2 when expectedState is null' => [[1, 5, self::NOW, $liveExpiry, 2], null];
         yield 'generation 2 when expectedState is legacy' => [[1, 5, self::NOW, $liveExpiry, 2], $expectedLegacy];
         yield 'generation 3 when expectedState is gen 1' => [[1, 5, self::NOW, $liveExpiry, 3], $expectedGen1];
+        yield 'applied Previous source when previousKey is null' => [[1, 5, self::NOW, $liveExpiry, 2], $expectedPrevious];
         yield 'mismatched value' => [[1, 99, self::NOW, $liveExpiry, 1], null];
         yield 'mismatched updatedAt' => [[1, 5, self::NOW - 1, $liveExpiry, 1], null];
         yield 'create-from-empty wrong expiry off by +1s' => [[1, 5, self::NOW, $liveExpiry + 1, 1], null];
@@ -327,6 +354,16 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
             ->mutateGenerationBoundScoreAtMilliseconds('k', null, $expectedLegacy, 600, 5, self::NOW_MS);
         self::assertTrue($upgraded->applied);
         self::assertSame(1, $upgraded->state?->generation);
+
+        // R6-b controls: Previous expectedState with previousKey=null keeps ordinary [0] conflict, while supplying previousKey succeeds.
+        $expectedPrevious = new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_PREVIOUS, 4, self::NOW - 10, $liveExpiry, 1);
+        self::assertFalse(
+            $this->storeReturning([0])->mutateGenerationBoundScoreAtMilliseconds('k', null, $expectedPrevious, 600, 5, self::NOW_MS)->applied,
+        );
+        $fromPrevious = $this->storeReturning([1, 5, self::NOW, $liveExpiry, 2])
+            ->mutateGenerationBoundScoreAtMilliseconds('k', 'prev', $expectedPrevious, 600, 5, self::NOW_MS);
+        self::assertTrue($fromPrevious->applied);
+        self::assertSame(2, $fromPrevious->state?->generation);
     }
 
     public function testMutateGenerationBoundScoreRejectsUnroundedCreateExpiryOnSubsecondClock(): void
@@ -453,6 +490,22 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
                     self::assertSame(RateLimiterException::class, $e::class);
                 }
             }
+
+            // R6-c: publication inputs that deterministically fail Lua's 2^53 - 1 preflight (now + duration > 9007199254740991)
+            // cannot produce a valid applied reply, even for a stronger retained L3 block.
+            try {
+                $this->storeReturning([0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 600, 1, 3])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991, 3600, 2, 600, 86400, self::NOW);
+                self::fail('Expected RateLimiterException when publication duration overflows Lua exact domain.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+
+            // R6-c control: exact boundary now + duration === 9007199254740991 with stronger retained L3 remains valid.
+            $atLuaExactBoundary = $this->storeReturning([0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 600, 1, 3])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991 - self::NOW, 3600, 2, 600, 86400, self::NOW);
+            self::assertTrue($atLuaExactBoundary->applied);
+            self::assertSame(3, $atLuaExactBoundary->block?->level);
         }
     }
 

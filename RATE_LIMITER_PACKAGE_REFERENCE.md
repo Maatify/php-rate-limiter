@@ -446,9 +446,9 @@ marker. A replay is an expected false result and does not consume evidence.
 Generation conflicts on the K4 score mutation are retried at most three times before
 the transient HARD concurrency failure is returned (no K4 or K5 write of the request
 exists at that point). The publication of the L2+ block makes at most four calls and
-three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes (DEC-029): when it
+three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes in the sequential/committed case (DEC-029): when it
 is still not applied, the decision of the written state is returned with the cause
-`k4_publication_deferred` and the block is left to the next successful publisher. Structurally malformed persisted state or a malformed publication reply still raises an explicit non-backend `RateLimiterException` (without claiming whether storage was mutated). When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
+`k4_publication_deferred` and the block is left to the next successful publisher. Inside `transactRequest()`, K4/K5 writes are held in the request overlay until atomic verification and commit (DEC-051), where a conflict triggers bounded re-evaluation and a non-conflict failure discards held writes rather than committing them before publication. In either path, structurally malformed persisted state rejected by the backend (propagating the Host executor's native server error unchanged under DEC-018) or a malformed publication reply decoded by the adapter (raising an adapter-generated non-backend `RateLimiterException`) fails explicitly without claiming rollback or whether storage was mutated. When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
 explicitly implement the validated opt-in marker.
 
 The public lifecycle workflow is:
@@ -488,8 +488,13 @@ state that already exists. Owner of the decision:
 [DEC-040](docs/decisions/DEC-040_LEGACY_LIFECYCLE_READ_EXPIRY_BEYOND_THE_EXACT_REPRESENTATION_RANGE.md).
 Generated state must carry authoritative `expiresAt`; a missing `generation`
 field is legacy state, whereas a present-empty or non-positive `generation`,
-malformed lifecycle evidence, or a malformed backend reply raises an explicit
-non-backend `RateLimiterException` (not `BackendFailureException` and not
+malformed lifecycle evidence (inspected on `read`/`claim` after the selected
+source passes logical expiry, and on `mutate`/`publish` structurally before
+optimistic or expiry decisions on their respective inspected branches) raises
+an explicit non-backend structural failure (propagating the Host executor's
+native server error unchanged under DEC-018 in the official Redis adapter), and
+a malformed raw backend reply decoded by the adapter raises an explicit
+non-backend `RateLimiterException` (neither is `BackendFailureException` or
 ordinary missing evidence). Previous-generation state is read-only for
 lifecycle claims.
 

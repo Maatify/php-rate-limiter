@@ -22,7 +22,10 @@ interface CallerTimePunishmentLifecycleStoreInterface extends PunishmentLifecycl
 {
     /**
      * `readGenerationBoundScoreState()`, judged at the caller's time in
-     * milliseconds (a generated expiry is ⌈(now ms + TTL) / 1 s⌉).
+     * milliseconds: generated state and generation-less state with a stored
+     * `expiresAt` use that stored authoritative expiry, while legacy state
+     * with both `generation` and `expiresAt` absent derives
+     * ⌈(now ms + remaining TTL) / 1 s⌉ (DEC-040).
      */
     public function readGenerationBoundScoreStateAt(string $currentKey, ?string $previousKey, int $nowMilliseconds): ?GenerationBoundScoreStateDTO;
 

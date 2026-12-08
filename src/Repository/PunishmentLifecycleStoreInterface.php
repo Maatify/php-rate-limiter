@@ -21,13 +21,16 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * `generation` field is malformed persisted state, not legacy state. Generated
  * state must carry authoritative expiry. Mutation methods use optimistic state
  * identity: a stale snapshot returns an unapplied result, whereas structurally
- * malformed persisted state or a malformed backend reply raises an explicit
- * non-backend `RateLimiterException` (distinct from known operational
- * `BackendFailureException` outages; a malformed reply does not guarantee
- * whether storage was mutated). Lifecycle publication atomically couples the
- * hard block, cycle/pause accounting, and generation evidence; the later
- * public claim creates and consumes an independent Current-only one-shot
- * marker.
+ * malformed persisted state raises an explicit non-backend failure (which in
+ * adapters backed by a raw command executor may propagate the executor's
+ * native server error unchanged under DEC-018) and a malformed backend reply
+ * decoded by an adapter raises an explicit non-backend `RateLimiterException`
+ * — both distinct from known operational `BackendFailureException` outages (a
+ * malformed reply does not guarantee whether storage was mutated, and inside
+ * held-request transactions outward precedence follows DEC-051). Lifecycle
+ * publication atomically couples the hard block, cycle/pause accounting, and
+ * generation evidence; the later public claim creates and consumes an
+ * independent Current-only one-shot marker.
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
@@ -141,15 +144,17 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * itself corruption); partial lifecycle evidence; a generation-less
      * (legacy) score carrying complete lifecycle evidence; and, when Current
      * is physically absent, a Previous that is itself persisted without a
-     * physical deadline. When Current is physically absent, Previous is
-     * classified by running this exact same structural validation — physical
-     * deadline presence, core fields, generation, `expiresAt` validity, and
-     * lifecycle evidence structure and legacy-impossibility — before it can be
-     * treated as an ordinary conflict; a Previous that fails any of those
-     * checks is the same explicit failure as it would be anywhere else in the
-     * lifecycle contract, never silently downgraded to an ordinary conflict.
-     * (When Current is physically present, publication stays on the Current
-     * validation and expiry path rather than inspecting Previous.)
+     * physical deadline. When Current is physically absent, a physically live
+     * Previous is structurally validated (physical deadline presence, core
+     * fields, generation, `expiresAt` validity, and lifecycle evidence
+     * structure and legacy-impossibility; unlike publishable Current, a live
+     * Previous may be a structurally valid legacy score without `generation`
+     * or `expiresAt`) before returning an ordinary conflict; a Previous that
+     * fails any of those checks raises an explicit failure rather than being
+     * silently downgraded to an ordinary conflict, whereas a non-live Previous
+     * is not inspected further. (When Current is physically present,
+     * publication stays on the Current validation and expiry path rather than
+     * inspecting Previous.)
      *
      * Stable lifecycle identity: when the resolved Current source already
      * carries valid lifecycle evidence for this same exact generation (its
@@ -179,10 +184,12 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
-     * Structural corruption or a malformed backend reply raises an explicit
-     * non-backend `RateLimiterException` (not `BackendFailureException` and
-     * not an ordinary `false` miss; a malformed reply does not prove whether
-     * storage was mutated).
+     * Structural corruption raises an explicit non-backend failure (propagating
+     * native executor server errors unchanged under DEC-018 in raw-executor
+     * adapters), and a malformed backend reply decoded by an adapter raises an
+     * explicit non-backend `RateLimiterException` (neither is
+     * `BackendFailureException` or an ordinary `false` miss; a malformed reply
+     * does not prove whether storage was mutated).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }
