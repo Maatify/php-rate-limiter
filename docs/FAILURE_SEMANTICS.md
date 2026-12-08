@@ -199,14 +199,16 @@ inside `transactRequest()` the final outward failure/verification precedence
 follows DEC-051. Legacy state with both `generation` and `expiresAt` absent
 derives its compatibility-read expiry from its backend TTL (DEC-040), while
 generation-less state carrying a valid stored `expiresAt` uses that stored
-expiry; legacy state is upgraded on its first real mutation. Each
-snapshot reads that
-TTL once: the expiry a compatibility read derives from it travels in the snapshot,
-and the first real mutation writes it as the logical `expiresAt`. The mutation
-fences a legacy source by its value, its `updatedAt` and the absence of a
-generation alone and never derives the expiry a second time (#160, DEC-016
-application note), so a change of a legacy key's TTL
-alone between the read and the mutation is not staleness. A malformed snapshot
+expiry; legacy state is upgraded on its first real mutation. For a legacy
+source without a stored `expiresAt`, each snapshot reads that TTL once: the
+expiry a compatibility read derives from it travels in the snapshot, and the
+first real mutation writes it as the logical `expiresAt`. That mutation fences
+a legacy source without a stored `expiresAt` by its value, its `updatedAt`, and
+the absence of a generation alone and never derives the expiry a second time
+(#160, DEC-016 application note), so a change of that key's TTL alone between
+the read and the mutation is not staleness. Whenever a stored `expiresAt`
+exists on the observed source (generated or generation-less), mutation compares
+that observed `expiresAt` against the snapshot as well. A malformed snapshot
 expiry (not a canonical positive integer, or before the observed `updatedAt`) is
 an explicit contract failure before any write.
 

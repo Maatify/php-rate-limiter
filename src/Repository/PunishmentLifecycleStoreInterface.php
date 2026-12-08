@@ -41,19 +41,21 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * problem.
      *
      * A malformed core score field (an unparsable or non-integer `value` or
-     * `updatedAt`) is an explicit failure. A stored generation that is
-     * present but not a positive integer is an explicit failure; a
-     * generated score additionally requires an authoritative `expiresAt`,
-     * and a missing, non-integer, non-positive, or physically inconsistent
-     * expiry is an explicit failure. Lifecycle evidence must be either
-     * wholly absent or a complete, structurally valid tuple; a partial or
-     * otherwise malformed tuple is an explicit failure, and so is complete,
-     * structurally valid evidence attached to a generation-less (legacy)
-     * score — that combination is impossible persisted state, not hidden
-     * evidence. None of this is confused with an ordinary, structurally
-     * valid but stale, expired, mismatched, or block-suppressed evidence
-     * tuple, which is simply omitted from the returned snapshot rather than
-     * raising a failure.
+     * `updatedAt`) or a persisted record missing its required physical
+     * deadline is an explicit failure. A stored generation that is present
+     * but not a positive integer is an explicit failure; a generated score
+     * additionally requires an authoritative `expiresAt`, and a missing,
+     * non-integer, non-positive, or before-`updatedAt` expiry is an explicit
+     * failure (a difference between a live record's finite physical lifetime
+     * and its logical `expiresAt` is not itself corruption). Lifecycle
+     * evidence must be either wholly absent or a complete, structurally valid
+     * tuple; a partial or otherwise malformed tuple is an explicit failure,
+     * and so is complete, structurally valid evidence attached to a
+     * generation-less (legacy) score — that combination is impossible
+     * persisted state, not hidden evidence. None of this is confused with an
+     * ordinary, structurally valid but stale, expired, mismatched, or
+     * block-suppressed evidence tuple, which is simply omitted from the
+     * returned snapshot rather than raising a failure.
      *
      * @return ?GenerationBoundScoreStateDTO Snapshot from physical Current
      * (or read-only Previous only when Current is physically absent), or null
@@ -81,12 +83,14 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * matches `$expectedState` — is reported as `applied=false`, never an
      * exception. That is distinct from structurally malformed persisted
      * state, which always raises an exception regardless of whether it
-     * happens to also be stale: a malformed core field (`value`/`updatedAt`),
-     * a stored generation that is present but not a positive integer, a
-     * malformed, missing, or physically inconsistent generated-score expiry,
-     * a malformed lifecycle evidence tuple, and a generation-less (legacy)
-     * score carrying complete lifecycle evidence are all explicit failures,
-     * not conflicts.
+     * happens to also be stale: a persisted record missing its required
+     * physical deadline, a malformed core field (`value`/`updatedAt`), a
+     * stored generation that is present but not a positive integer, a
+     * malformed, missing, or before-`updatedAt` generated-score expiry (a
+     * difference between a live record's finite physical lifetime and its
+     * logical `expiresAt` is not itself corruption), a malformed lifecycle
+     * evidence tuple, and a generation-less (legacy) score carrying complete
+     * lifecycle evidence are all explicit failures, not conflicts.
      *
      * @return GenerationBoundScoreMutationDTO Applied state or an optimistic
      * concurrency miss; structurally malformed persisted state raises an
@@ -123,19 +127,22 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * history rather than a publishable source is not itself a programming
      * failure, and Previous is left untouched either way. Only structurally
      * malformed persisted state is an explicit failure rather than a
-     * conflict: a stored Current generation that is missing, non-integer, or
-     * not a positive integer; a malformed core score field; a malformed or
-     * physically inconsistent expiry; partial lifecycle evidence; a
-     * generation-less (legacy) score carrying complete lifecycle evidence;
-     * and, when Current is absent, a Previous that is itself persisted
-     * without a physical deadline. When Current is absent, Previous is
-     * classified by running this exact same structural validation —
-     * core fields, generation, authoritative expiry, physical-versus-
-     * authoritative expiry consistency, and lifecycle evidence structure
-     * and legacy-impossibility — before it can be treated as an ordinary
-     * conflict; a Previous that fails any of those checks is the same
-     * explicit failure as it would be anywhere else in the lifecycle
-     * contract, never silently downgraded to an ordinary conflict.
+     * conflict: a Current record persisted without a required physical
+     * deadline; a stored Current generation that is missing, non-integer, or
+     * not a positive integer; a malformed core score field; a malformed,
+     * non-positive, or before-`updatedAt` expiry (a difference between a live
+     * record's finite physical lifetime and its logical `expiresAt` is not
+     * itself corruption); partial lifecycle evidence; a generation-less
+     * (legacy) score carrying complete lifecycle evidence; and, when Current
+     * has no physically live record, a Previous that is itself persisted
+     * without a physical deadline. When Current has no physically live record,
+     * Previous is classified by running this exact same structural validation
+     * — physical deadline presence, core fields, generation, `expiresAt`
+     * validity, and lifecycle evidence structure and legacy-impossibility —
+     * before it can be treated as an ordinary conflict; a Previous that fails
+     * any of those checks is the same explicit failure as it would be anywhere
+     * else in the lifecycle contract, never silently downgraded to an ordinary
+     * conflict.
      *
      * Stable lifecycle identity: when the resolved Current source already
      * carries valid lifecycle evidence for this same exact generation (its

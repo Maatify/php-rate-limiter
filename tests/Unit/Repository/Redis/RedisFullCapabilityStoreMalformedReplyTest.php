@@ -161,6 +161,21 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         self::assertFalse($existingPause->newCycle);
         self::assertFalse($existingPause->pauseActivated);
         self::assertSame(self::NOW + 450, $existingPause->pauseUntil);
+
+        // On 64-bit, pauseUntil at exact Lua ZSET retention boundary (9007199254740991 - 86400) is accepted, while 1 above or > exactMax is rejected.
+        if (PHP_INT_SIZE >= 8) {
+            $atRetentionMax = $this->storeReturning([0, 1, 0, '9007199254654591'])->blockWithCycleTracking('k', null, 2, 60, self::NOW, 3600, 2, 600, 86400);
+            self::assertSame(9_007_199_254_654_591, $atRetentionMax->pauseUntil);
+
+            foreach (['9007199254654592', '9007199254740992'] as $outOfDomain) {
+                try {
+                    $this->storeReturning([0, 1, 0, $outOfDomain])->blockWithCycleTracking('k', null, 2, 60, self::NOW, 3600, 2, 600, 86400);
+                    self::fail('Expected RateLimiterException for ordinary-cycle pauseUntil outside Lua exact retention domain: ' . $outOfDomain);
+                } catch (\Throwable $e) {
+                    self::assertSame(RateLimiterException::class, $e::class);
+                }
+            }
+        }
     }
 
     /** @return iterable<string, array{mixed, ?string}> */
@@ -422,6 +437,22 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
             } catch (\Throwable $e) {
                 self::assertSame(RateLimiterException::class, $e::class);
             }
+
+            // PauseUntil exact Lua ZSET retention boundary (9007199254740991 - 86400) is accepted, while 1 above or > exactMax is rejected.
+            $atPauseRetentionMax = $this->storeReturning([0, 1, 0, '9007199254654591', self::NOW + 60, 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 2])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, self::NOW);
+            self::assertTrue($atPauseRetentionMax->applied);
+            self::assertSame(9_007_199_254_654_591, $atPauseRetentionMax->cycle?->pauseUntil);
+
+            foreach (['9007199254654592', '9007199254740992'] as $outOfDomain) {
+                try {
+                    $this->storeReturning([0, 1, 0, $outOfDomain, self::NOW + 60, 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 2])
+                        ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, self::NOW);
+                    self::fail('Expected RateLimiterException for publication pauseUntil outside Lua exact retention domain: ' . $outOfDomain);
+                } catch (\Throwable $e) {
+                    self::assertSame(RateLimiterException::class, $e::class);
+                }
+            }
         }
     }
 
@@ -430,6 +461,7 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
     {
         $nearMax32 = 2_147_483_600;
         $max32 = 2_147_483_647;
+        $blockExpiry10 = 2_147_483_610;
 
         if (PHP_INT_SIZE < 8) {
             // Same-level publication where now + duration (2147483660) overflows 32-bit int cannot validly return a 32-bit expiry.
@@ -448,14 +480,33 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
             self::assertSame(3, $strongerRetained->block?->level);
             self::assertSame($max32, $strongerRetained->block->expiresAt);
 
-            // Activated pause where now + pauseSeconds overflows 32-bit int cannot validly return a 32-bit pauseUntil.
+            // Coherent publication tuple isolating activated-pause overflow: block level/expiry match requested (L2, now+10=2147483610),
+            // generation=1, scoreExpiry=max32, newCycle=true/count=2/activated=true; ONLY now+pauseSeconds (now+60) overflows 32-bit int.
             try {
-                $this->storeReturning([1, 2, 1, $max32, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 3])
+                $this->storeReturning([1, 2, 1, $max32, $blockExpiry10, 1, self::LIFECYCLE_ID, $max32, 1, 2])
                     ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 10, 3600, 2, 60, 86400, $nearMax32);
                 self::fail('Expected RateLimiterException for activated pause when now + pauseSeconds overflows native int.');
             } catch (\Throwable $e) {
                 self::assertSame(RateLimiterException::class, $e::class);
             }
+
+            // Coherent ordinary-cycle tuple isolating activated-pause overflow (now + pauseSeconds overflows 32-bit int).
+            try {
+                $this->storeReturning([1, 2, 1, $max32])
+                    ->blockWithCycleTracking('k', null, 2, 10, $nearMax32, 3600, 2, 60, 86400);
+                self::fail('Expected RateLimiterException for ordinary-cycle activated pause overflow.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+
+            // Coherent representable activated-pause positive control on 32-bit (now + 47 = 2147483647 fits 32-bit int).
+            $validActivated = $this->storeReturning([1, 2, 1, $max32, $blockExpiry10, 1, self::LIFECYCLE_ID, $max32, 1, 2])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 10, 3600, 2, 47, 86400, $nearMax32);
+            self::assertTrue($validActivated->applied);
+            self::assertTrue($validActivated->cycle?->pauseActivated);
+            self::assertSame($max32, $validActivated->cycle->pauseUntil);
+            self::assertSame(2, $validActivated->block?->level);
+            self::assertSame($blockExpiry10, $validActivated->block->expiresAt);
 
             // Create-from-empty mutation where now + ttl overflows 32-bit int cannot validly return a 32-bit expiry.
             try {
@@ -466,12 +517,18 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
                 self::assertSame(RateLimiterException::class, $e::class);
             }
         } else {
-            // 64-bit control: stronger retained L3 with shorter expiry still succeeds.
+            // 64-bit controls: stronger retained L3 with shorter expiry and representable activated pause both succeed.
             $strongerRetained = $this->storeReturning([0, 1, 0, 0, $max32, 1, self::LIFECYCLE_ID, $max32, 1, 3])
                 ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, 3600, 2, 600, 86400, $nearMax32);
             self::assertTrue($strongerRetained->applied);
             self::assertSame(3, $strongerRetained->block?->level);
             self::assertSame($max32, $strongerRetained->block->expiresAt);
+
+            $validActivated = $this->storeReturning([1, 2, 1, $max32, $blockExpiry10, 1, self::LIFECYCLE_ID, $max32, 1, 2])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 10, 3600, 2, 47, 86400, $nearMax32);
+            self::assertTrue($validActivated->applied);
+            self::assertTrue($validActivated->cycle?->pauseActivated);
+            self::assertSame($max32, $validActivated->cycle->pauseUntil);
         }
     }
 

@@ -3077,7 +3077,7 @@ LUA;
         $cycleCount = $this->canonicalIntegerValue($tuple[1], 'hard-block cycle count');
         $pauseActivated = $this->binaryFlag($tuple[2], 'hard-block pause flag');
         $pauseUntil = $this->canonicalIntegerValue($tuple[3], 'hard-block pauseUntil');
-        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, 'hard-block cycle result');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'hard-block cycle result');
         return new HardBlockCycleResultDTO($newCycle, $cycleCount, $pauseActivated, $pauseUntil);
     }
 
@@ -3191,27 +3191,33 @@ LUA;
      * state — returns an unapplied DTO, never an exception. That is distinct
      * from structurally malformed persisted state, which always raises an
      * explicit package/state exception before any mutation or clearing, regardless
-     * of whether the snapshot also happens to be stale: a malformed core
-     * field, a stored generation present but not a positive integer, a
-     * malformed, missing, or physically inconsistent generated-score expiry,
-     * partial lifecycle
-     * evidence, and complete lifecycle evidence attached to a
-     * generation-less score are all explicit package/state failures. Legacy state keeps
-     * the remaining TTL its snapshot observed; applied mutations write only current state, advance
-     * generation, and invalidate lifecycle evidence. Absent or complete
-     * structurally valid evidence follows the normal mutation path.
+     * of whether the snapshot also happens to be stale: a missing physical
+     * deadline (`PTTL == -1`), a malformed core field, a stored generation
+     * present but not a positive integer, a malformed or missing
+     * generated-score `expiresAt` (not a positive integer or before
+     * `updatedAt`), partial lifecycle evidence, and complete lifecycle
+     * evidence attached to a generation-less score are all explicit
+     * package/state failures. A difference between a live key's finite
+     * physical TTL and its logical `expiresAt` is not itself corruption.
+     * Legacy state keeps the remaining TTL its snapshot observed; applied
+     * mutations write only current state, advance generation, and invalidate
+     * lifecycle evidence. Absent or complete structurally valid evidence
+     * follows the normal mutation path.
      *
-     * A legacy source (no stored `expiresAt`, hence no generation) is fenced
-     * by its value and `updatedAt` alone (#160, DEC-016 application note).
-     * The expiry the read derived from its remaining life is a reading of the
-     * caller's clock, not state: it is neither derived again nor compared
-     * here, so a change of that key's TTL alone is not staleness, and the
-     * first applied mutation writes the snapshot's `expiresAt` as the score's
-     * logical expiry. That snapshot expiry must be a canonical positive
-     * integer not before the observed `updatedAt`, or the call fails as a
-     * contract violation before any write. It has no upper bound: bounding it
-     * would need Redis `TIME`, which DEC-016 rules out, so the snapshot is the
-     * authority here exactly as it is for a generated score.
+     * A legacy source without a stored `expiresAt` (both `generation` and
+     * `expiresAt` absent) is fenced by its value, `updatedAt`, and absence of
+     * generation alone (#160, DEC-016 application note). The expiry the read
+     * derived from its remaining life is a reading of the caller's clock, not
+     * state: it is neither derived again nor compared here, so a change of
+     * that key's TTL alone is not staleness, and the first applied mutation
+     * writes the snapshot's `expiresAt` as the score's logical expiry. When a
+     * stored `expiresAt` exists on the observed source (generated or
+     * generation-less), mutation compares that stored `expiresAt` against the
+     * snapshot's `expiresAt` as well. That snapshot expiry must be a canonical
+     * positive integer not before the observed `updatedAt`, or the call fails
+     * as a contract violation before any write. It has no upper bound:
+     * bounding it would need Redis `TIME`, which DEC-016 rules out, so the
+     * snapshot is the authority here exactly as it is for a generated score.
      */
     public function mutateGenerationBoundScore(string $currentKey, ?string $previousKey, ?GenerationBoundScoreStateDTO $expectedState, int $ttlSeconds, int $newValue): GenerationBoundScoreMutationDTO
     {
@@ -3296,16 +3302,19 @@ LUA;
      * read-only history rather than a publishable source, not because
      * anything is wrong; Previous is left untouched either way. Only
      * structurally malformed persisted state raises an explicit package/state
-     * failure instead of a conflict: a stored Current generation present but
-     * not a positive integer, a malformed core score field, a malformed or
-     * physically inconsistent expiry, partial lifecycle evidence, a
-     * generation-less legacy score carrying complete lifecycle evidence, and
-     * — when Current is absent — a Previous persisted without a physical
-     * deadline. When Current is absent, Previous runs this exact same
-     * structural validation — core fields, generation, authoritative
-     * expiry, physical-versus-authoritative expiry consistency, and
-     * lifecycle evidence structure and legacy-impossibility — before it can
-     * be treated as an ordinary conflict.
+     * failure instead of a conflict: a Current persisted without a physical
+     * deadline (`PTTL == -1`), a stored Current generation present but not a
+     * positive integer, a malformed core score field, a missing or malformed
+     * `expiresAt` (not a positive integer or before `updatedAt`), partial
+     * lifecycle evidence, a generation-less legacy score carrying complete
+     * lifecycle evidence, and — when Current has no physically live key
+     * (`PTTL <= 0` / absent) — a Previous persisted without a physical
+     * deadline (`PTTL == -1`). A difference between a live key's finite
+     * physical TTL and its logical `expiresAt` is not itself corruption. When
+     * Current is not physically live, Previous runs this exact same structural
+     * validation — physical deadline presence, core fields, generation,
+     * `expiresAt` validity, and lifecycle evidence structure and
+     * legacy-impossibility — before it can be treated as an ordinary conflict.
      *
      * An applied transition couples the block, cycle/pause accounting, score
      * expiry, and lifecycle evidence. When a stronger or same-level-longer
@@ -3356,7 +3365,7 @@ LUA;
         $scoreExpiry = $this->canonicalIntegerValue($tuple[7], 'score expiry');
         $publishedGeneration = $this->canonicalIntegerValue($tuple[8], 'lifecycle generation');
         $blockLevel = $this->canonicalIntegerValue($tuple[9], 'block level');
-        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, 'punishment lifecycle transition');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'punishment lifecycle transition');
         $requestedBlockExpiry = $this->tryIntegerAddition($now, $durationSeconds);
         if (
             ! is_string($actualId)
@@ -4083,6 +4092,29 @@ LUA;
         return $subsecond > 0 ? $this->tryIntegerAddition($baseExpiry, 1) : $baseExpiry;
     }
 
+    private function addDecimalStrings(string $left, string $right): string
+    {
+        $i = strlen($left) - 1;
+        $j = strlen($right) - 1;
+        $carry = 0;
+        $digits = [];
+        while ($i >= 0 || $j >= 0 || $carry > 0) {
+            $sum = $carry;
+            if ($i >= 0) {
+                $sum += ord($left[$i]) - 48;
+                $i--;
+            }
+            if ($j >= 0) {
+                $sum += ord($right[$j]) - 48;
+                $j--;
+            }
+            $digits[] = (string) ($sum % 10);
+            $carry = intdiv($sum, 10);
+        }
+
+        return implode('', array_reverse($digits));
+    }
+
     private function assertValidCyclePauseReply(
         bool $newCycle,
         int $cycleCount,
@@ -4091,12 +4123,16 @@ LUA;
         int $now,
         int $cycleThreshold,
         int $pauseSeconds,
+        int $pauseHistoryRetentionSeconds,
         string $label,
     ): void {
         if ($cycleCount < 0 || ($newCycle && $cycleCount < 1)) {
             throw new RateLimiterException('Malformed ' . $label . '.');
         }
         if ($pauseUntil < 0 || ($pauseUntil > 0 && $pauseUntil <= $now)) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseUntil > 0 && $this->compareDecimalStrings($this->addDecimalStrings((string) $pauseUntil, (string) $pauseHistoryRetentionSeconds), CallerTimeMilliseconds::MAXIMUM) > 0) {
             throw new RateLimiterException('Malformed ' . $label . '.');
         }
         if ($newCycle && $cycleCount >= $cycleThreshold && ! $pauseActivated && $pauseUntil === 0) {
