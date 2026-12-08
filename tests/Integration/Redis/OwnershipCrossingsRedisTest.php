@@ -12,6 +12,7 @@ use Maatify\RateLimiter\Config\LoginProtectionPolicy;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
 use Maatify\RateLimiter\DTO\DeviceIdentityDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
+use Maatify\RateLimiter\DTO\RateLimitOperationalSnapshotDTO;
 use Maatify\RateLimiter\DTO\PolicyThresholdsDTO;
 use Maatify\RateLimiter\DTO\ScoreDeltasDTO;
 use Maatify\RateLimiter\Exception\RateLimiterException;
@@ -26,6 +27,7 @@ use Maatify\RateLimiter\Service\EphemeralBucket;
 use Maatify\RateLimiter\Service\EvaluationPipeline;
 use Maatify\RateLimiter\Service\FailureModeResolver;
 use Maatify\RateLimiter\Service\FixedWindowSimpleRateLimiter;
+use Maatify\RateLimiter\Service\RateLimitOperationalReader;
 use Maatify\RateLimiter\Service\RateLimiterEngine;
 use Maatify\RateLimiter\Service\DeviceIdentityResolverInterface;
 use Maatify\RateLimiter\Service\FingerprintHasher;
@@ -719,6 +721,499 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
         $probe->armed = false;
         $engine->limit($context, RateLimitCommand::checkOnly('login_protection'));
+    }
+
+    // ---- D66: failure-atomic composition rollback on destruction of a suspended Fiber ---------------------------------------------------
+
+    #[DataProvider('buildPaths')]
+    public function testAnAbandonedSuspendedFiberBuildRestoresUnboundStateAndAllowsAnotherProvider(bool $reader): void
+    {
+        $p = new StubContextProvider(static fn() => 1);
+        $q = new StubContextProvider(static fn() => 2);
+        $store = $this->store();
+        self::assertSame('unbound', OwnershipRegistry::domainKind($store));
+
+        $suspending = new ReentrantSimplePolicy('api', 5);
+        $suspending->reenter = static function () use ($suspending): void {
+            $suspending->reenter = null;
+            Fiber::suspend('d66-unbound');
+        };
+
+        $fiber = new Fiber(function () use ($store, $p, $suspending, $reader): mixed {
+            $builder = $this->builder($store)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspending);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        $suspended = $fiber->start();
+        self::assertSame('d66-unbound', $suspended);
+        self::assertTrue($fiber->isSuspended(), 'build suspended inside getLimit after bindGraph');
+        self::assertSame('provider', OwnershipRegistry::domainKind($store), 'binding P is present while Fiber is suspended');
+
+        // Abandon the suspended Fiber by dropping the last reference while P stays alive at the Host.
+        $fiber = null;
+        gc_collect_cycles();
+
+        self::assertSame('unbound', OwnershipRegistry::domainKind($store), 'abandoned build restored exact unbound state while P remained alive');
+        self::assertFalse(OwnershipRegistry::isOccupied($store));
+
+        $this->commands = [];
+        $next = $this->builder($store)->withExecutionContextProvider($q)->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy('api', 5, 60));
+        if ($reader) {
+            $builtReader = $next->buildOperationalReader();
+            self::assertSame(0, $builtReader->readSimpleThrottle('api', 'after')->count);
+        } else {
+            $builtRuntime = $next->build();
+            self::assertTrue($builtRuntime->consume('api', 'after')->allowed);
+        }
+        self::assertGreaterThan(0, count($this->commands), 'Q built and exercised a real public operation');
+        self::assertSame('provider', OwnershipRegistry::domainKind($store));
+    }
+
+    #[DataProvider('buildPaths')]
+    public function testAnAbandonedSuspendedFiberBuildOverAVacatedBindingRestoresVacatedState(bool $reader): void
+    {
+        $store = $this->store();
+        $firstWeak = null;
+        (function () use ($store, &$firstWeak): void {
+            $first = new StubContextProvider(static fn() => 1);
+            $firstWeak = \WeakReference::create($first);
+            $this->builder($store)->withExecutionContextProvider($first)->build();
+            self::assertSame('provider', OwnershipRegistry::domainKind($store));
+        })();
+        gc_collect_cycles();
+
+        self::assertInstanceOf(\WeakReference::class, $firstWeak);
+        self::assertNull($firstWeak->get(), 'prior provider is gone');
+        self::assertSame('vacated', OwnershipRegistry::domainKind($store));
+        self::assertFalse(OwnershipRegistry::isOccupied($store), 'no active owner on vacated store');
+
+        $p = new StubContextProvider(static fn() => 2); // stays alive at the Host
+        $suspending = new ReentrantSimplePolicy('api', 5);
+        $suspending->reenter = static function () use ($suspending): void {
+            $suspending->reenter = null;
+            Fiber::suspend('d66-vacated');
+        };
+
+        $fiber = new Fiber(function () use ($store, $p, $suspending, $reader): mixed {
+            $builder = $this->builder($store)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspending);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-vacated', $fiber->start());
+        self::assertTrue($fiber->isSuspended());
+        self::assertSame('provider', OwnershipRegistry::domainKind($store));
+
+        $fiber = null;
+        gc_collect_cycles();
+
+        self::assertSame('vacated', OwnershipRegistry::domainKind($store), 'abandoned replacement restored exact vacated state while P remained alive');
+        self::assertFalse(OwnershipRegistry::isOccupied($store));
+
+        $this->commands = [];
+        try {
+            $store->isHealthy();
+            self::fail('direct call on restored vacated binding must be rejected');
+        } catch (RateLimiterException $failure) {
+            self::assertStringContainsString('gone', $failure->getMessage());
+        }
+        self::assertSame([], $this->commands, 'rejected direct call sent nothing');
+
+        $q = new StubContextProvider(static fn() => 3);
+        $next = $this->builder($store)->withExecutionContextProvider($q)->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy('c', 5, 60));
+        if ($reader) {
+            $builtReader = $next->buildOperationalReader();
+            self::assertSame(0, $builtReader->readSimpleThrottle('c', 'ok')->count);
+        } else {
+            $builtRuntime = $next->build();
+            self::assertTrue($builtRuntime->consume('c', 'ok')->allowed);
+        }
+        self::assertGreaterThan(0, count($this->commands), 'Q built and exercised a real public operation on restored vacated store');
+        self::assertSame('provider', OwnershipRegistry::domainKind($store));
+    }
+
+    #[DataProvider('buildPaths')]
+    public function testASuccessfulResumedFiberBuildRetainsItsBindingAndServesOperations(bool $reader): void
+    {
+        $p = new StubContextProvider(static fn() => 1);
+        $store = $this->store();
+        $suspending = new ReentrantSimplePolicy('api', 5);
+        $suspending->reenter = static function () use ($suspending): void {
+            $suspending->reenter = null;
+            Fiber::suspend('d66-resume');
+        };
+
+        $fiber = new Fiber(function () use ($store, $p, $suspending, $reader): mixed {
+            $builder = $this->builder($store)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspending);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-resume', $fiber->start());
+        self::assertTrue($fiber->isSuspended());
+        self::assertSame('provider', OwnershipRegistry::domainKind($store));
+
+        $fiber->resume();
+        self::assertTrue($fiber->isTerminated());
+        $result = $fiber->getReturn();
+        self::assertSame('provider', OwnershipRegistry::domainKind($store), 'successful build retains its own binding');
+
+        $this->commands = [];
+        if ($reader) {
+            self::assertInstanceOf(\Maatify\RateLimiter\Service\CompositeRateLimitOperationalReaderInterface::class, $result);
+            self::assertSame(0, $result->readSimpleThrottle('api', 'ok')->count);
+        } else {
+            self::assertInstanceOf(\Maatify\RateLimiter\Service\CompositeRateLimiterRuntimeInterface::class, $result);
+            self::assertTrue($result->consume('api', 'ok')->allowed);
+        }
+        self::assertGreaterThan(0, count($this->commands), 'resumed build serves real operations');
+    }
+
+    #[DataProvider('buildPaths')]
+    public function testAnAbandonedSuspendedFiberBuildKeepsExistingBindingAndAliveEntriesBuiltDuringSuspension(bool $reader): void
+    {
+        $p = new StubContextProvider(static fn() => 1);
+        $q = new StubContextProvider(static fn() => 2);
+
+        // 1. Pre-existing binding is never removed by an abandoned build.
+        $existingStore = $this->store();
+        OwnershipRegistry::bindAll([$existingStore], $p);
+        $suspendingExisting = new ReentrantSimplePolicy('api', 5);
+        $suspendingExisting->reenter = static function () use ($suspendingExisting): void {
+            $suspendingExisting->reenter = null;
+            Fiber::suspend('d66-existing');
+        };
+        $fiberExisting = new Fiber(function () use ($existingStore, $p, $suspendingExisting, $reader): mixed {
+            $builder = $this->builder($existingStore)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspendingExisting);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-existing', $fiberExisting->start());
+        $fiberExisting = null;
+        gc_collect_cycles();
+
+        self::assertSame('provider', OwnershipRegistry::domainKind($existingStore), 'existing binding is preserved');
+        try {
+            $conflict = $this->builder($existingStore)->withExecutionContextProvider($q)->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy('api', 5, 60));
+            $reader ? $conflict->buildOperationalReader() : $conflict->build();
+            self::fail('another provider must still be rejected on the preserved binding');
+        } catch (RateLimiterException) {
+        }
+
+        // 2. Another graph built via Builder during suspension stays usable after abandonment.
+        $graphStore = $this->store();
+        $heldGraph = new BuiltDuringBuild();
+        $suspendingGraph = new ReentrantSimplePolicy('api', 5);
+        $suspendingGraph->reenter = function () use ($heldGraph, $graphStore, $p, $reader, $suspendingGraph): void {
+            $suspendingGraph->reenter = null;
+            $other = $this->builder($graphStore)->withExecutionContextProvider($p)->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy('b', 5, 60));
+            if ($reader) {
+                $heldGraph->reader = $other->buildOperationalReader();
+                $heldGraph->reader->readSimpleThrottle('b', 'first');
+            } else {
+                $heldGraph->runtime = $other->build();
+                $heldGraph->runtime->consume('b', 'first');
+            }
+            Fiber::suspend('d66-other-graph');
+        };
+        $fiberGraph = new Fiber(function () use ($graphStore, $p, $suspendingGraph, $reader): mixed {
+            $builder = $this->builder($graphStore)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspendingGraph);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-other-graph', $fiberGraph->start());
+        $fiberGraph = null;
+        gc_collect_cycles();
+
+        self::assertSame('provider', OwnershipRegistry::domainKind($graphStore));
+        $this->commands = [];
+        if ($reader) {
+            self::assertNotNull($heldGraph->reader);
+            self::assertSame(0, $heldGraph->reader->readSimpleThrottle('b', 'after')->count);
+        } else {
+            self::assertNotNull($heldGraph->runtime);
+            self::assertTrue($heldGraph->runtime->consume('b', 'after')->allowed);
+        }
+        self::assertGreaterThan(0, count($this->commands));
+
+        // 3. A directly constructed entry sharing the same binding stays usable after abandonment.
+        $directStore = $this->store();
+        $heldDirect = new BuiltDuringBuild();
+        $suspendingDirect = new ReentrantSimplePolicy('api', 5);
+        $suspendingDirect->reenter = static function () use ($heldDirect, $directStore, $suspendingDirect): void {
+            $suspendingDirect->reenter = null;
+            $heldDirect->direct = new FixedWindowSimpleRateLimiter([new FixedWindowThrottlePolicy('b', 5, 60)], $directStore, new FixedClock('@1000000'), 'secret', 'prod');
+            self::assertTrue($heldDirect->direct->consume('b', 'first')->allowed);
+            Fiber::suspend('d66-direct-entry');
+        };
+        $fiberDirect = new Fiber(function () use ($directStore, $p, $suspendingDirect, $reader): mixed {
+            $builder = $this->builder($directStore)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspendingDirect);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-direct-entry', $fiberDirect->start());
+        $fiberDirect = null;
+        gc_collect_cycles();
+
+        self::assertNotNull($heldDirect->direct);
+        self::assertSame('provider', OwnershipRegistry::domainKind($directStore));
+        $this->commands = [];
+        self::assertTrue($heldDirect->direct->consume('b', 'after')->allowed);
+        self::assertGreaterThan(0, count($this->commands));
+    }
+
+    #[DataProvider('buildPaths')]
+    public function testAnAbandonedSuspendedFiberBuildWithActiveDirectCallDefersRollbackUntilLastRelease(bool $reader): void
+    {
+        $p = new StubContextProvider(static fn() => 1);
+        $q = new StubContextProvider(static fn() => 2);
+        $store = $this->store();
+        $held = new BuiltDuringBuild();
+        $suspending = new ReentrantSimplePolicy('api', 5);
+        $suspending->reenter = static function () use ($held, $store, $suspending): void {
+            $suspending->reenter = null;
+            $held->fiber = new Fiber(fn() => $store->transactRequest(static function (): int {
+                Fiber::suspend('inside-direct-call');
+
+                return 1;
+            }));
+            $held->fiber->start();
+            Fiber::suspend('d66-active-direct');
+        };
+
+        $fiber = new Fiber(function () use ($store, $p, $suspending, $reader): mixed {
+            $builder = $this->builder($store)->withExecutionContextProvider($p)->withSimpleThrottlePolicy($suspending);
+
+            return $reader ? $builder->buildOperationalReader() : $builder->build();
+        });
+        self::assertSame('d66-active-direct', $fiber->start());
+        $fiber = null;
+        gc_collect_cycles();
+
+        self::assertNotNull($held->fiber);
+        self::assertFalse($held->fiber->isTerminated(), 'active direct call is still suspended');
+        self::assertTrue(OwnershipRegistry::isOccupied($store));
+        self::assertSame('provider', OwnershipRegistry::domainKind($store), 'active direct call keeps binding until its last release');
+
+        $held->fiber->resume();
+        self::assertTrue($held->fiber->isTerminated());
+        self::assertFalse(OwnershipRegistry::isOccupied($store));
+        self::assertSame('unbound', OwnershipRegistry::domainKind($store), 'overdue rollback restores unbound state at last release');
+
+        $this->commands = [];
+        $next = $this->builder($store)->withExecutionContextProvider($q)->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy('c', 5, 60));
+        if ($reader) {
+            self::assertSame(0, $next->buildOperationalReader()->readSimpleThrottle('c', 'ok')->count);
+        } else {
+            self::assertTrue($next->build()->consume('c', 'ok')->allowed);
+        }
+        self::assertGreaterThan(0, count($this->commands));
+    }
+
+    // ---- D78: DecayCalculator HostClock crossing is owned by Operational Read -----------------------------------------------------------
+
+    /** @return array<string, array{string}> */
+    public static function operationalReaderAssemblyModes(): array
+    {
+        return [
+            'builder default domain' => ['builder-default'],
+            'builder custom provider domain' => ['builder-custom-provider'],
+            'advanced hand-assembled default domain' => ['advanced-default'],
+            'advanced hand-assembled inherited provider domain' => ['advanced-inherited-provider'],
+        ];
+    }
+
+    #[DataProvider('operationalReaderAssemblyModes')]
+    public function testOperationalReaderDecayCalculatorClockCannotReenterStoreWithPingOrMutation(string $mode): void
+    {
+        $useProvider = in_array($mode, ['builder-custom-provider', 'advanced-inherited-provider'], true);
+        $provider = $useProvider ? new StubContextProvider(static fn() => 'ctx-d78') : null;
+        $store = $this->store();
+        $context = new RateLimitContextDTO(ip: '198.51.100.78', ua: 'crossing-d78', accountId: 'acct-d78');
+
+        // Seed a positive persisted score at T0 through the supported runtime path.
+        $seedBuilder = $this->builder($store, new FixedClock('@1000000'));
+        if ($provider !== null) {
+            $seedBuilder = $seedBuilder->withExecutionContextProvider($provider);
+        }
+        $seedRuntime = $seedBuilder->build();
+        $seedRuntime->limit($context, RateLimitCommand::recordFailure('login_protection'));
+
+        // Clock armed strictly inside DecayCalculator::consumeNow() (never on ordinary reader hostNow()).
+        $commandsRef = &$this->commands;
+        $clock = new class ($commandsRef) implements ClockInterface {
+            public int $totalReads = 0;
+
+            public int $calculatorReads = 0;
+
+            public int $reachedAttempts = 0;
+
+            public int $commandsBeforeAttempt = 0;
+
+            public ?\Closure $armedAction = null;
+
+            /**
+             * @param list<array<mixed>> $commands
+             */
+            public function __construct(
+                private array &$commands,
+            ) {}
+
+            public function now(): \DateTimeImmutable
+            {
+                $this->totalReads++;
+                $insideDecayCalculator = false;
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 8) as $frame) {
+                    if (($frame['class'] ?? null) === DecayCalculator::class && $frame['function'] === 'consumeNow') {
+                        $insideDecayCalculator = true;
+                        break;
+                    }
+                }
+                if ($insideDecayCalculator) {
+                    $this->calculatorReads++;
+                    if ($this->armedAction !== null) {
+                        $this->reachedAttempts++;
+                        $this->commandsBeforeAttempt = count($this->commands);
+                        ($this->armedAction)();
+                    }
+                }
+
+                // 360 seconds after seeding = 2 whole IP decay intervals (180s each).
+                return new \DateTimeImmutable('@1000360');
+            }
+
+            public function getTimezone(): \DateTimeZone
+            {
+                return new \DateTimeZone('UTC');
+            }
+        };
+
+        $policy = new LoginProtectionPolicy();
+        $read = match ($mode) {
+            'builder-default' => (function () use ($store, $clock, $context): \Closure {
+                $reader = $this->builder($store, $clock)->buildOperationalReader();
+
+                return static fn(): RateLimitOperationalSnapshotDTO => $reader->readScorePolicy($context, 'login_protection');
+            })(),
+            'builder-custom-provider' => (function () use ($store, $clock, $provider, $context): \Closure {
+                $reader = $this->builder($store, $clock)->withExecutionContextProvider($provider)->buildOperationalReader();
+
+                return static fn(): RateLimitOperationalSnapshotDTO => $reader->readScorePolicy($context, 'login_protection');
+            })(),
+            'advanced-default', 'advanced-inherited-provider' => (function () use ($store, $clock, $context, $policy): \Closure {
+                $calculator = new DecayCalculator($clock);
+                $reader = new RateLimitOperationalReader(
+                    new DeviceIdentityResolver(new FingerprintHasher('test_fp')),
+                    $store,
+                    $store,
+                    $calculator,
+                    $clock,
+                    'test_secret',
+                    'prod',
+                );
+
+                return static fn(): RateLimitOperationalSnapshotDTO => $reader->read($context, $policy);
+            })(),
+            default => throw new \InvalidArgumentException('Unsupported mode: ' . $mode),
+        };
+
+        self::assertSame($useProvider ? 'provider' : 'default', OwnershipRegistry::domainKind($store));
+
+        // Disarmed baseline read: proves live raw persisted score and real decay via DecayCalculator::consumeNow().
+        $this->commands = [];
+        $baseline = $read();
+        self::assertNotNull($baseline->scopes->k1->score, 'seeded IP score must exist in Redis');
+        self::assertGreaterThan(0, $baseline->scopes->k1->score->value, 'seeded score must be positive');
+        self::assertSame(
+            max(0, $baseline->scopes->k1->score->value - 2),
+            $baseline->scopes->k1->effectiveScore,
+            'disarmed read observed actual elapsed decay from DecayCalculator',
+        );
+        self::assertGreaterThan(0, $clock->calculatorReads, 'DecayCalculator::consumeNow() was actually reached');
+        $baselineTotalReads = $clock->totalReads;
+        $baselineCalculatorReads = $clock->calculatorReads;
+
+        // Snapshot raw Redis keys, values, and relative PTTLs before armed attempts.
+        $raw = new RespRedisCommandExecutor($this->host, $this->port);
+        $baselineRawState = $this->snapshotRawRedisState($raw);
+        self::assertNotEmpty($baselineRawState, 'seeded Redis keys must be present');
+        $isolatedKey = 'd78-isolated-score';
+        $rawIsolatedKey = 'crossing-260:score:' . $isolatedKey;
+        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'disposable target key does not exist before attempts');
+
+        // Armed Attempt 1: direct PING from DecayCalculator::consumeNow().
+        $clock->reachedAttempts = 0;
+        $clock->commandsBeforeAttempt = 0;
+        $this->commands = [];
+        $clock->armedAction = static fn() => $store->isHealthy();
+        self::assertSame(self::REFUSAL, $this->refusalOf($read), 'direct PING from DecayCalculator clock must be refused');
+        self::assertSame(1, $clock->reachedAttempts, 'armed detector reached DecayCalculator::consumeNow() once');
+        self::assertSame([], array_slice($this->commands, $clock->commandsBeforeAttempt), 'zero nested executor commands before PING refusal');
+        self::assertFalse(OwnershipRegistry::isOccupied($store), 'resources released after PING refusal');
+
+        // Armed Attempt 2: direct score mutation ($store->set) from DecayCalculator::consumeNow().
+        $clock->reachedAttempts = 0;
+        $clock->commandsBeforeAttempt = 0;
+        $this->commands = [];
+        $clock->armedAction = static fn() => $store->set($isolatedKey, 99, 600);
+        self::assertSame(self::REFUSAL, $this->refusalOf($read), 'direct score mutation from DecayCalculator clock must be refused');
+        self::assertSame(1, $clock->reachedAttempts, 'armed detector reached DecayCalculator::consumeNow() once');
+        self::assertSame([], array_slice($this->commands, $clock->commandsBeforeAttempt), 'zero nested executor commands before mutation refusal');
+        self::assertFalse(OwnershipRegistry::isOccupied($store), 'resources released after mutation refusal');
+
+        // Verify raw Redis state: zero write to disposable key, zero mutation or TTL refresh to seeded state.
+        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'refused mutation wrote nothing to disposable key');
+        $afterRawState = $this->snapshotRawRedisState($raw);
+        self::assertSame(array_keys($baselineRawState), array_keys($afterRawState), 'no keys added or removed');
+        foreach ($baselineRawState as $redisKey => $beforeEntry) {
+            $afterEntry = $afterRawState[$redisKey];
+            self::assertSame($beforeEntry['type'], $afterEntry['type'], "key type unchanged for $redisKey");
+            self::assertSame($beforeEntry['value'], $afterEntry['value'], "raw Redis value unchanged for $redisKey");
+            if ($beforeEntry['pttl'] > 0) {
+                self::assertGreaterThan(0, $afterEntry['pttl'], "TTL still active for $redisKey");
+                self::assertLessThanOrEqual($beforeEntry['pttl'], $afterEntry['pttl'], "relative TTL was not refreshed for $redisKey");
+            }
+        }
+
+        // Clean subsequent disarmed read retains exact pre-fix clock read count and observed score state.
+        $clock->armedAction = null;
+        $clock->totalReads = 0;
+        $clock->calculatorReads = 0;
+        $after = $read();
+        self::assertSame($baseline->scopes->k1->score->value, $after->scopes->k1->score?->value);
+        self::assertSame($baseline->scopes->k1->effectiveScore, $after->scopes->k1->effectiveScore);
+        self::assertSame($baselineTotalReads, $clock->totalReads, 'ordinary read retains exact clock read count with no duplicate wrapper');
+        self::assertSame($baselineCalculatorReads, $clock->calculatorReads);
+        self::assertFalse(OwnershipRegistry::isOccupied($store));
+    }
+
+    /**
+     * @return array<string, array{type: string, value: mixed, pttl: int}>
+     */
+    private function snapshotRawRedisState(RespRedisCommandExecutor $raw): array
+    {
+        $keys = $raw->execute(['KEYS', '*']);
+        self::assertIsArray($keys);
+        /** @var list<string> $sorted */
+        $sorted = array_map(static fn(mixed $k): string => is_string($k) ? $k : '', $keys);
+        sort($sorted);
+
+        $state = [];
+        foreach ($sorted as $key) {
+            $type = $raw->execute(['TYPE', $key]);
+            self::assertIsString($type);
+            $value = match ($type) {
+                'string' => $raw->execute(['GET', $key]),
+                'hash' => $raw->execute(['HGETALL', $key]),
+                'zset' => $raw->execute(['ZRANGE', $key, '0', '-1', 'WITHSCORES']),
+                'set' => $raw->execute(['SMEMBERS', $key]),
+                'list' => $raw->execute(['LRANGE', $key, '0', '-1']),
+                default => null,
+            };
+            $pttl = $raw->execute(['PTTL', $key]);
+            self::assertIsInt($pttl);
+            $state[$key] = ['type' => $type, 'value' => $value, 'pttl' => $pttl];
+        }
+
+        return $state;
     }
 
     private function handAssembledEngine(RedisFullCapabilityStore $store, ClockInterface $clock): RateLimiterEngine
