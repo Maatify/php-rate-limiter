@@ -56,8 +56,10 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * @param DecayCalculator $decayCalculator Score decay service; its reported package-owned clock resource(s) (such as
      *     the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource) join this reader's
      *     adopted and acquired resource set alongside the stores (DEC-041), for both Builder-composed and directly
-     *     constructed readers. A raw Host observation clock passed as `$clock` is excluded from resource ownership and
-     *     its direct reads are marked against the owned store (while an already package-owned `$clock` is included).
+     *     constructed readers. A raw Host observation clock is not added to the resource set merely by being passed as
+     *     `$clock` (by clock role alone, never by object type or identity across other roles); an object also supplied
+     *     as a store or otherwise reported as an owned resource remains protected in that role. Direct observation
+     *     reads are marked against the owned store, while an already package-owned `$clock` is included.
      * @param ClockInterface $clock Source of observation timestamps.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is

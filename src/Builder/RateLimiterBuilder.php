@@ -349,8 +349,10 @@ final class RateLimiterBuilder
      * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its reported package-owned clock
      * resource(s) (such as the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource)
      * are bound in the same resource union as the root store, E1 account view, and circuit-breaker store — while a
-     * raw Host observation clock passed in the clock role stays excluded from resource ownership — and passes that
-     * same `DecayCalculator` instance into `composeOperationalReader()`. Completion is marked only after
+     * raw Host observation clock is not added merely by being passed in the clock role (by clock role alone; an
+     * object also supplied as a store or otherwise reported as an owned resource remains protected in that role, and
+     * an already package-owned clock is included) — and passes that same `DecayCalculator` instance into
+     * `composeOperationalReader()`. Completion is marked only after
      * `CompositeRateLimitOperationalReader` is constructed. On any incomplete unwind — including a thrown `Throwable`
      * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by readers
      * constructed by this call and then rolls back only this call's binding ledger. Pre-existing bindings and other
@@ -365,7 +367,7 @@ final class RateLimiterBuilder
         $clock = $this->clock ?? new SystemClock(new DateTimeZone('UTC'));
         $deviceIdentityResolver = $this->deviceIdentityResolver ?? $this->defaultDeviceIdentityResolver();
         // DEC-041: the readers' resources are the rate-limit store, its account view, the circuit-breaker store, and
-        // the decay calculator's host-clock crossing; their clock is the Host clock as before.
+        // the decay calculator's reported package-owned clock resource(s); a raw Host clock is not added by clock role alone.
         $accountBinding = E1StoreBinding::capture($this->rateLimitStore);
         if (! $accountBinding->view instanceof OperationalReadOnlyStoreInterface) {
             throw new RateLimiterException('Operational Read requires an account view implementing OperationalReadOnlyStoreInterface.');
