@@ -132,7 +132,10 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * `validUntil` still equals the score's authoritative expiry), a
      * republication for that generation preserves the existing lifecycle
      * identity and does not adopt `$proposedLifecycleId`. A publication for
-     * a different (newer) generation always establishes a new identity.
+     * a different (newer) generation always establishes a new identity. When
+     * a stronger or same-level-longer live Current hard block is retained
+     * without downgrade, the applied transition's `block` reports that actual
+     * retained persisted block rather than the requested candidate.
      */
     public function blockWithPunishmentLifecycleTracking(
         string $currentKey,

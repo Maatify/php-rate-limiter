@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\Tests\Integration\Redis;
 
+use Maatify\RateLimiter\DTO\GenerationBoundScoreStateDTO;
 use Maatify\RateLimiter\Exception\BackendFailureException;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
@@ -148,5 +149,159 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
                 self::assertSame($before, $this->dump(), $branch . ': an ordinary conflict writes nothing.');
             }
         }
+    }
+
+    /** @return iterable<string, array{bool, bool, bool}> previousSource, withExpiresAt, overlay */
+    public static function presentEmptyGenerationCases(): iterable
+    {
+        foreach (['current' => false, 'previous' => true] as $srcLabel => $previousSource) {
+            foreach (['without-expiry' => false, 'with-expiry' => true] as $expLabel => $withExpiresAt) {
+                foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+                    yield "{$srcLabel} / {$expLabel} / {$pathLabel}" => [$previousSource, $withExpiresAt, $overlay];
+                }
+            }
+        }
+    }
+
+    /** D39: present-empty generation field on read must fail explicitly instead of falling back to legacy null. */
+    #[DataProvider('presentEmptyGenerationCases')]
+    public function testReadRejectsPresentEmptyGenerationAsMalformedState(bool $previousSource, bool $withExpiresAt, bool $overlay): void
+    {
+        $logicalKey = $previousSource ? 'f185-10-prev' : self::KEY;
+        $scoreKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10') . ':score:' . hash('sha256', $logicalKey);
+        $fields = ['value', '5', 'updatedAt', (string) self::NOW, 'generation', ''];
+        if ($withExpiresAt) {
+            array_push($fields, 'expiresAt', (string) (self::NOW + 600));
+        }
+        $this->executor->execute(['HSET', $scoreKey, ...$fields]);
+        $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+        $before = $this->dump();
+
+        $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
+            self::KEY,
+            $previousSource ? $logicalKey : null,
+            self::NOW . '000',
+        );
+
+        try {
+            $overlay ? $this->store->transactRequest($read) : $read();
+            self::fail('Present-empty generation was accepted instead of failing as malformed state.');
+        } catch (BackendFailureException $exception) {
+            self::fail('Present-empty generation raised BackendFailureException: ' . $exception->getMessage());
+        } catch (RateLimiterException $exception) {
+            self::assertStringContainsString('malformed generation', $exception->getMessage());
+        }
+
+        self::assertSame($before, $this->dump(), 'Present-empty generation read must leave Redis state unchanged.');
+    }
+
+    /** D39 controls: absent-generation legacy score and valid generated score stay readable in direct and overlay paths. */
+    public function testReadPreservesAbsentGenerationLegacyAndValidGeneratedControls(): void
+    {
+        foreach (['current' => false, 'previous' => true] as $srcLabel => $previousSource) {
+            $logicalKey = $previousSource ? 'f185-10-prev' : self::KEY;
+            $expectedSource = $previousSource ? GenerationBoundScoreStateDTO::SOURCE_PREVIOUS : GenerationBoundScoreStateDTO::SOURCE_CURRENT;
+            $scoreKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10') . ':score:' . hash('sha256', $logicalKey);
+
+            // Absent generation (legacy)
+            $this->executor->execute(['FLUSHDB']);
+            $this->executor->execute(['HSET', $scoreKey, 'value', '4', 'updatedAt', (string) self::NOW]);
+            $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+            foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+                $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
+                    self::KEY,
+                    $previousSource ? $logicalKey : null,
+                    self::NOW . '000',
+                );
+                $state = $overlay ? $this->store->transactRequest($read) : $read();
+                self::assertNotNull($state, "{$srcLabel}/legacy/{$pathLabel}");
+                self::assertSame($expectedSource, $state->source, "{$srcLabel}/legacy/{$pathLabel}");
+                self::assertNull($state->generation, "{$srcLabel}/legacy/{$pathLabel}");
+                self::assertSame(4, $state->value, "{$srcLabel}/legacy/{$pathLabel}");
+            }
+
+            // Valid generated score
+            $this->executor->execute(['FLUSHDB']);
+            $this->executor->execute(['HSET', $scoreKey, 'value', '7', 'updatedAt', (string) self::NOW, 'generation', '3', 'expiresAt', (string) (self::NOW + 600)]);
+            $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+            foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+                $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds(
+                    self::KEY,
+                    $previousSource ? $logicalKey : null,
+                    self::NOW . '000',
+                );
+                $state = $overlay ? $this->store->transactRequest($read) : $read();
+                self::assertNotNull($state, "{$srcLabel}/generated/{$pathLabel}");
+                self::assertSame($expectedSource, $state->source, "{$srcLabel}/generated/{$pathLabel}");
+                self::assertSame(3, $state->generation, "{$srcLabel}/generated/{$pathLabel}");
+                self::assertSame(self::NOW + 600, $state->expiresAt, "{$srcLabel}/generated/{$pathLabel}");
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string, string, bool, bool}> badGen, branch, previousSource, overlay */
+    public static function malformedMutationEvidenceGenerationCases(): iterable
+    {
+        foreach (['-1', '01', '00'] as $badGen) {
+            foreach (['matching', 'stale', 'expired'] as $branch) {
+                foreach (['current' => false, 'previous' => true] as $srcLabel => $previousSource) {
+                    foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+                        yield "reentryGen={$badGen} / {$branch} / {$srcLabel} / {$pathLabel}" => [$badGen, $branch, $previousSource, $overlay];
+                    }
+                }
+            }
+        }
+    }
+
+    /** D39 extension: mutation must reject signed/leading-zero reentryGeneration before optimistic comparison or expiry overwrite. */
+    #[DataProvider('malformedMutationEvidenceGenerationCases')]
+    public function testMutationRejectsMalformedEvidenceGenerationBeforeWrite(string $badGen, string $branch, bool $previousSource, bool $overlay): void
+    {
+        $expired = $branch === 'expired';
+        $updatedAt = $expired ? self::NOW - 100 : self::NOW;
+        $expiresAt = $expired ? self::NOW - 10 : self::NOW + 600;
+        $logicalKey = $previousSource ? 'f185-10-prev' : self::KEY;
+        $scoreKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10') . ':score:' . hash('sha256', $logicalKey);
+        $this->executor->execute([
+            'HSET',
+            $scoreKey,
+            'value', '5',
+            'updatedAt', (string) $updatedAt,
+            'generation', '1',
+            'expiresAt', (string) $expiresAt,
+            'reentryId', str_repeat('a', 32),
+            'reentryValidUntil', (string) $expiresAt,
+            'reentryGeneration', $badGen,
+        ]);
+        $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+        $before = $this->dump();
+
+        $expectedSource = $previousSource ? GenerationBoundScoreStateDTO::SOURCE_PREVIOUS : GenerationBoundScoreStateDTO::SOURCE_CURRENT;
+        $expectedState = match ($branch) {
+            'matching' => new GenerationBoundScoreStateDTO($expectedSource, 5, $updatedAt, $expiresAt, 1),
+            'stale' => new GenerationBoundScoreStateDTO($expectedSource, 99, $updatedAt, $expiresAt, 2),
+            'expired' => null,
+            default => throw new \LogicException($branch),
+        };
+
+        $mutate = fn(): mixed => $this->store->mutateGenerationBoundScoreAtMilliseconds(
+            self::KEY,
+            $previousSource ? $logicalKey : null,
+            $expectedState,
+            600,
+            6,
+            self::NOW . '000',
+        );
+
+        try {
+            $overlay ? $this->store->transactRequest($mutate) : $mutate();
+            self::fail('Malformed reentryGeneration was accepted by mutation.');
+        } catch (BackendFailureException $exception) {
+            self::fail('Malformed reentryGeneration raised BackendFailureException: ' . $exception->getMessage());
+        } catch (RateLimiterException $exception) {
+            self::assertStringContainsString('malformed lifecycle evidence', $exception->getMessage());
+        }
+
+        self::assertSame($before, $this->dump(), 'Malformed evidence mutation must leave score, evidence, expiry, and Previous byte-identical.');
     }
 }

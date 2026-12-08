@@ -243,8 +243,71 @@ final class LifecycleNativeRangeRedisTest extends TestCase
                     self::assertSame(3_947_483_647, $r->pauseUntil);
                 },
             ],
+            // D40: retained stronger live Current block expiry > PHP_INT_MAX must reject before any write on 32-bit even when requested expiry fits.
+            'publication retained stronger block expiry past the native range' => [
+                function (): void {
+                    $this->seedScore('gen', '8', (string) self::NOW, '1', (string) (self::NOW + 600));
+                    $this->seedBlock('gen', '3', '3947483647');
+                },
+                $publish(60),
+                true,
+                function ($r): void {
+                    self::assertInstanceOf(PunishmentLifecycleTransitionDTO::class, $r);
+                    self::assertTrue($r->applied);
+                    self::assertSame(3, $r->block?->level);
+                    self::assertSame(3_947_483_647, $r->block->expiresAt);
+                },
+            ],
+            // D40: retained same-level longer live Current block expiry one second past 32-bit max.
+            'publication retained same-level longer block expiry past the native range' => [
+                function (): void {
+                    $this->seedScore('gen', '8', (string) self::NOW, '1', (string) (self::NOW + 600));
+                    $this->seedBlock('gen', '2', '2147483648');
+                },
+                $publish(60),
+                true,
+                function ($r): void {
+                    self::assertInstanceOf(PunishmentLifecycleTransitionDTO::class, $r);
+                    self::assertTrue($r->applied);
+                    self::assertSame(2, $r->block?->level);
+                    self::assertSame(2_147_483_648, $r->block->expiresAt);
+                },
+            ],
+            // D40: retained valid backend expiry beyond Lua double exact range (2^53 - 1) must stay exact on 64-bit and reject before write on 32-bit.
+            'publication retained block expiry beyond Lua exact range' => [
+                function (): void {
+                    $this->seedScore('gen', '8', (string) self::NOW, '1', (string) (self::NOW + 600));
+                    $this->seedBlock('gen', '3', '9223372036854775');
+                },
+                $publish(60),
+                true,
+                function ($r): void {
+                    self::assertInstanceOf(PunishmentLifecycleTransitionDTO::class, $r);
+                    self::assertTrue($r->applied);
+                    self::assertSame(3, $r->block?->level);
+                    self::assertSame(9_223_372_036_854_775, $r->block->expiresAt);
+                },
+            ],
+            // D40: ordinary cycle path does not return block fields and must NOT be narrowed by a retained block expiry > PHP_INT_MAX.
+            'cycle block with retained block expiry past the native range' => [
+                fn() => $this->seedBlock('gen', '3', '3947483647'),
+                fn(): mixed => $this->store->blockWithCycleTracking('gen', null, 2, 60, self::NOW, 600, 3, 300, 86400),
+                false,
+                function ($r): void {
+                    self::assertInstanceOf(HardBlockCycleResultDTO::class, $r);
+                    self::assertFalse($r->newCycle);
+                    self::assertSame(['level', '3', 'expiresAt', '3947483647'], $this->executor->execute(['HGETALL', $this->raw('block', 'gen')]));
+                },
+            ],
             default => throw new \LogicException($name),
         };
+    }
+
+    private function seedBlock(string $logical, string $level, string $expiresAt): void
+    {
+        $key = $this->raw('block', $logical);
+        $this->executor->execute(['HSET', $key, 'level', $level, 'expiresAt', $expiresAt]);
+        $this->executor->execute(['EXPIRE', $key, '5000']);
     }
 
     private function seedPause(string $member): void
@@ -276,6 +339,10 @@ final class LifecycleNativeRangeRedisTest extends TestCase
             'publication pause expiry past the native range',
             'neighbour: publication pause expiry at the native maximum',
             'cycle block pause expiry past the native range',
+            'publication retained stronger block expiry past the native range',
+            'publication retained same-level longer block expiry past the native range',
+            'publication retained block expiry beyond Lua exact range',
+            'cycle block with retained block expiry past the native range',
         ];
         $cases = [];
         foreach ($names as $name) {
