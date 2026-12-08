@@ -283,6 +283,14 @@ class EvaluationPipeline
      * Any other store keeps the sequential writes. A lane given for a policy without the admission capability is
      * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
      * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
+     *
+     * @throws RateLimiterException When inputs/capabilities are invalid, or during
+     *     eligible account-budget evaluation when a consumed budget `epochStart`,
+     *     existing cooldown marker `updatedAt`, or clock timestamp is negative
+     *     (DEC-017), or when a present future cooldown marker's exact remaining
+     *     duration exceeds the native integer range (non-backend refusal, never
+     *     saturated or mapped to fallback; sequential non-atomic custom stores
+     *     keep their per-step write semantics).
      */
     public function process(
         BlockPolicyInterface $policy,
@@ -2800,6 +2808,12 @@ class EvaluationPipeline
     }
 
     /**
+     * Check Current then Previous cooldown markers before attempting the atomic
+     * issuance gate. A present marker computes an exact native `int` remaining
+     * duration and raises a non-backend `RateLimiterException` (without issuing
+     * a new cooldown) when `updatedAt`/clock is negative (DEC-017) or when the
+     * exact remaining duration exceeds the native integer range.
+     *
      * @return array{issued: bool, retryAfter: int}
      */
     private function acquireBudgetCooldown(

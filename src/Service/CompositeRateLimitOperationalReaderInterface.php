@@ -24,10 +24,17 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 interface CompositeRateLimitOperationalReaderInterface
 {
     /**
-     * Read one registered score policy's operational snapshot by name.
+     * Read one registered score policy's point-in-time operational snapshot by name.
+     *
+     * Delegates to the underlying score operational reader without mutating
+     * limiter state. Operational budget fields are semantic observations (not
+     * physical TTLs or enforcement decisions).
      *
      * @throws RateLimiterException When the policy name is not registered
-     *     with the Builder that produced this reader.
+     *     with the Builder that produced this reader, when a timestamp consumed
+     *     by budget-epoch or cooldown-remaining arithmetic is negative (DEC-017),
+     *     when a present future cooldown marker's exact remaining duration
+     *     exceeds the native integer range, or on ownership/provider refusal.
      */
     public function readScorePolicy(
         RateLimitContextDTO $context,

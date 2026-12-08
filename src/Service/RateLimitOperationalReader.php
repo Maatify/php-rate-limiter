@@ -144,10 +144,14 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *     reader, refused before provider lookup or backend work (DEC-041).
      * @throws RateLimiterException When the configured execution-context
      *     provider throws during lookup (reservations are released and the
-     *     provider's `Throwable` is retained as previous), when a persisted
-     *     budget `epochStart`, cooldown `updatedAt`, or observation clock
-     *     timestamp is negative (DEC-017), or when a future cooldown marker's
-     *     final remaining duration exceeds the native integer range.
+     *     provider's `Throwable` is retained as previous), when a timestamp
+     *     actually consumed by account-budget epoch membership (present budget
+     *     with `count >= threshold`) or cooldown remaining arithmetic (present
+     *     cooldown marker) is negative (DEC-017), or when a present future
+     *     cooldown marker's exact remaining duration exceeds the native integer
+     *     range. Absent/below-threshold budget states, count-only micro-caps,
+     *     and absent cooldown markers skip those arithmetic paths; stores retain
+     *     their own independent validation obligations.
      */
     public function read(
         RateLimitContextDTO $context,
@@ -424,6 +428,14 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
         return [null, false];
     }
 
+    /**
+     * Exact 24-hour epoch membership without forming `$epochStart + 86400`:
+     * future non-negative epochs remain within the epoch, and exact elapsed
+     * equality at 86400 seconds is outside.
+     *
+     * @throws RateLimiterException When `$state->epochStart` or the observation
+     *     clock timestamp is negative (DEC-017).
+     */
     private function isWithinBudgetEpoch(BudgetStateDTO $state): bool
     {
         if ($state->epochStart < 0) {

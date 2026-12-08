@@ -397,29 +397,33 @@ final class RateLimitOperationalReaderTest extends TestCase
         $currentK4 = $this->key('login_protection', 'k4', 'prod', 'd105-account', 'current-outer');
         $previousK4 = $this->key('login_protection', 'k4', 'prod', 'd105-account', 'previous-outer');
 
+        // Note: live cases deliver valid active BudgetStateDTOs via the captured E1 view;
+        // expired/equality cases deliberately return an unfiltered DTO from the test-local
+        // store as defensive predicate controls (a conforming RateLimitStoreInterface/DEC-032
+        // store returns null once an epoch expires).
         $cases = [
-            // Native max boundary: PHP64 overflow witness (elapsed = 86399 < 86400 -> active)
+            // Valid live state — native max boundary: PHP64 overflow witness (elapsed = 86399 < 86400 -> active)
             'native_max_one_second_before_expiry' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX - 86399), true],
-            // Exact expiration equality at native max (elapsed = 86400 -> inactive)
+            // Defensive predicate control — exact expiration equality at native max (elapsed = 86400 -> inactive)
             'native_max_exact_expiry' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX - 86400), false],
-            // Native max same second (elapsed = 0 -> active)
+            // Valid live state — native max same second (elapsed = 0 -> active)
             'native_max_same_second' => [PHP_INT_MAX, new BudgetStateDTO(20, PHP_INT_MAX), true],
-            // Native32 boundary controls (valid on both 32-bit and 64-bit)
+            // Native32 boundary controls (valid live + defensive predicate equality)
             'native32_one_second_before_expiry' => [2147483647, new BudgetStateDTO(20, 2147483647 - 86399), true],
             'native32_exact_expiry' => [2147483647, new BudgetStateDTO(20, 2147483647 - 86400), false],
-            // Ordinary active and expired
+            // Ordinary active (valid live) and expired (defensive predicate control)
             'ordinary_active' => [100_000, new BudgetStateDTO(20, 50_000), true],
             'ordinary_expired' => [100_000, new BudgetStateDTO(20, 13_600), false],
-            // Future epoch (clock skew: epochStart > now -> active)
+            // Valid live state — future epoch (clock skew: epochStart > now -> active)
             'future_epoch' => [1_000, new BudgetStateDTO(20, 5_000), true],
             'future_epoch_at_native_max' => [PHP_INT_MAX - 1, new BudgetStateDTO(20, PHP_INT_MAX), true],
-            // Epoch zero (valid non-negative timestamp per DEC-017)
+            // Epoch zero (DEC-017 valid live; exact expiry is defensive predicate control)
             'epoch_zero_same_second' => [0, new BudgetStateDTO(20, 0), true],
             'epoch_zero_one_second_before_expiry' => [86399, new BudgetStateDTO(20, 0), true],
             'epoch_zero_exact_expiry' => [86400, new BudgetStateDTO(20, 0), false],
-            // Below threshold inside active epoch -> inactive
+            // Valid live state — below threshold inside active epoch -> inactive
             'below_threshold_at_native_max' => [PHP_INT_MAX, new BudgetStateDTO(19, PHP_INT_MAX - 86399), false],
-            // Absent state -> inactive
+            // Valid conforming absent/expired store state -> inactive
             'absent_state' => [PHP_INT_MAX, null, false],
         ];
 
@@ -472,26 +476,34 @@ final class RateLimitOperationalReaderTest extends TestCase
         self::assertFalse($both->budget->accountBudgetActive);
         self::assertSame(0, $bothStore->writeCount());
 
-        // DEC-017: negative epochStart or negative clock now fails explicitly with non-backend RateLimiterException.
+        // DEC-017: negative epochStart or negative clock now fails explicitly with non-backend RateLimiterException and zero writes.
+        $negEpochCircuit = new TrackingCircuitBreakerStore();
         $negEpochStore = $this->customArithmeticStore($clock, [$currentK4 => new BudgetStateDTO(20, -1)], []);
-        $negEpochReader = $this->reader($clock, $negEpochStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        $negEpochReader = $this->reader($clock, $negEpochStore, $resolver, $negEpochCircuit, 'current-outer', 'previous-outer');
         try {
             $negEpochReader->read($context, $policy);
             self::fail('Expected RateLimiterException for negative budget epochStart.');
         } catch (\Throwable $e) {
             self::assertNotInstanceOf(BackendFailureException::class, $e);
             self::assertInstanceOf(RateLimiterException::class, $e);
+            self::assertSame('Budget epochStart timestamp must be a non-negative Unix timestamp.', $e->getMessage());
+            self::assertSame(0, $negEpochStore->writeCount());
+            self::assertSame(0, $negEpochCircuit->saveCalls);
         }
 
         $negClock = new FixedClock('@-1');
+        $negClockCircuit = new TrackingCircuitBreakerStore();
         $negClockStore = $this->customArithmeticStore($negClock, [$currentK4 => new BudgetStateDTO(20, 0)], []);
-        $negClockReader = $this->reader($negClock, $negClockStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        $negClockReader = $this->reader($negClock, $negClockStore, $resolver, $negClockCircuit, 'current-outer', 'previous-outer');
         try {
             $negClockReader->read($context, $policy);
             self::fail('Expected RateLimiterException for negative clock timestamp.');
         } catch (\Throwable $e) {
             self::assertNotInstanceOf(BackendFailureException::class, $e);
             self::assertInstanceOf(RateLimiterException::class, $e);
+            self::assertSame('Budget clock timestamp must be a non-negative Unix timestamp.', $e->getMessage());
+            self::assertSame(0, $negClockStore->writeCount());
+            self::assertSame(0, $negClockCircuit->saveCalls);
         }
     }
 
@@ -542,16 +554,20 @@ final class RateLimitOperationalReaderTest extends TestCase
         self::assertSame(3600, $prevSnap->budget->cooldownRemainingSeconds);
         self::assertSame(0, $prevStore->writeCount());
 
-        // Future marker whose FINAL remaining duration exceeds PHP_INT_MAX -> explicit non-backend RateLimiterException
+        // Future marker whose FINAL remaining duration exceeds PHP_INT_MAX -> explicit non-backend RateLimiterException and zero writes
         $overflowClock = new FixedClock('@1000');
+        $overflowCircuit = new TrackingCircuitBreakerStore();
         $overflowStore = $this->customArithmeticStore($overflowClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, PHP_INT_MAX)]);
-        $overflowReader = $this->reader($overflowClock, $overflowStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer');
+        $overflowReader = $this->reader($overflowClock, $overflowStore, $resolver, $overflowCircuit, 'current-outer', 'previous-outer');
         try {
             $overflowReader->read($context, $policy);
             self::fail('Expected RateLimiterException when final cooldown remaining exceeds native int.');
         } catch (\Throwable $e) {
             self::assertNotInstanceOf(BackendFailureException::class, $e);
             self::assertInstanceOf(RateLimiterException::class, $e);
+            self::assertSame('Score arithmetic overflow: cooldown remaining is not representable as a PHP integer.', $e->getMessage());
+            self::assertSame(0, $overflowStore->writeCount());
+            self::assertSame(0, $overflowCircuit->saveCalls);
         }
 
         // Negative cooldown_seconds with future marker must preserve clamp to 0 (never return negative)
@@ -572,24 +588,32 @@ final class RateLimitOperationalReaderTest extends TestCase
         self::assertNotNull($positiveRemainderSnap->budget);
         self::assertSame(5, $positiveRemainderSnap->budget->cooldownRemainingSeconds);
 
-        // DEC-017: negative updatedAt or negative clock now fails explicitly with non-backend RateLimiterException
+        // DEC-017: negative updatedAt or negative clock now fails explicitly with non-backend RateLimiterException and zero writes
+        $negUpdatedCircuit = new TrackingCircuitBreakerStore();
         $negUpdatedStore = $this->customArithmeticStore($skewClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, -1)]);
         try {
-            $this->reader($skewClock, $negUpdatedStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+            $this->reader($skewClock, $negUpdatedStore, $resolver, $negUpdatedCircuit, 'current-outer', 'previous-outer')->read($context, $policy);
             self::fail('Expected RateLimiterException for negative cooldown updatedAt.');
         } catch (\Throwable $e) {
             self::assertNotInstanceOf(BackendFailureException::class, $e);
             self::assertInstanceOf(RateLimiterException::class, $e);
+            self::assertSame('Cooldown updatedAt timestamp must be a non-negative Unix timestamp.', $e->getMessage());
+            self::assertSame(0, $negUpdatedStore->writeCount());
+            self::assertSame(0, $negUpdatedCircuit->saveCalls);
         }
 
         $negNowClock = new FixedClock('@-1');
+        $negNowCircuit = new TrackingCircuitBreakerStore();
         $negNowStore = $this->customArithmeticStore($negNowClock, [], [$currentCooldownKey => new RateLimitStateDTO(1, 0)]);
         try {
-            $this->reader($negNowClock, $negNowStore, $resolver, new TrackingCircuitBreakerStore(), 'current-outer', 'previous-outer')->read($context, $policy);
+            $this->reader($negNowClock, $negNowStore, $resolver, $negNowCircuit, 'current-outer', 'previous-outer')->read($context, $policy);
             self::fail('Expected RateLimiterException for negative cooldown clock timestamp.');
         } catch (\Throwable $e) {
             self::assertNotInstanceOf(BackendFailureException::class, $e);
             self::assertInstanceOf(RateLimiterException::class, $e);
+            self::assertSame('Cooldown clock timestamp must be a non-negative Unix timestamp.', $e->getMessage());
+            self::assertSame(0, $negNowStore->writeCount());
+            self::assertSame(0, $negNowCircuit->saveCalls);
         }
     }
 
