@@ -940,24 +940,34 @@ with `RateLimitConcurrencyException` provenance, as before (DEC-029 leaves this 
 unchanged). Generation conflicts during L2+ publication make at most four publication
 calls and three snapshot reads; in the sequential/committed path, because the
 request's K4 mutation and K5 increment are already committed (DEC-029),
-concurrency exhaustion does not raise `RateLimitConcurrencyException`: the
-request returns the decision of the state it wrote with the cause
-`k4_publication_deferred` (reason `k4_publication_deferred`, scope `k4`) and
-the block is left to the first later publisher that succeeds; a re-read K4
-level below 2 drops the K4 contribution and the decision is recomputed without
-it (no block, no concurrency exception). No committed write is rolled back and
-none is recorded twice. Inside `transactRequest()` (DEC-051), K4/K5 writes are
-held in the request overlay rather than committed before publication, so
-verification/commit/retry governs the request atomically and a non-conflict
-failure discards held writes; in either path, structurally malformed persisted
-state or a malformed publication reply fails explicitly without claiming
-rollback or knowing storage state after a malformed reply. A false one-shot claim is an
+concurrency exhaustion does not raise `RateLimitConcurrencyException`: a
+re-read yielding a generated snapshot with K4 level below 2 drops the K4
+contribution and recomputes the decision without it (no block, no concurrency
+exception), whereas a re-read yielding no usable generation (`null` or a legacy
+generation-less snapshot — ordinary absence/unusability, not swallowing a read
+error) or conflict exhaustion with K4 still at L2+ returns the decision of the
+state it wrote with the cause `k4_publication_deferred` (reason
+`k4_publication_deferred`, scope `k4`) and leaves the block to the first later
+publisher that succeeds. No committed write is rolled back and none is
+recorded twice. Inside `transactRequest()` (DEC-051), K4/K5 writes are held in
+the request overlay rather than committed before publication: an uncaught error
+terminating the callback triggers bounded re-evaluation only if verification
+proves a conflict in trusted held state and otherwise throws per DEC-051's
+callback/verification precedence (without committing held writes); a caught
+incomplete-overlay error or observed `BackendFailureException` records its
+attempt marker and blocks a normal-return save; and a caught pre-dispatch or
+post-complete-delta semantic PHP error (leaving no incomplete-overlay or
+backend-failure marker) does not by itself prevent a normal callback return
+from reaching commit. In either path, structurally malformed persisted state or
+a malformed publication reply fails explicitly without claiming rollback on a
+lost save reply or knowing storage state after a malformed reply. A false one-shot claim is an
 expected non-error result: it does not consume evidence, create a backend
 failure, or trip the circuit. Missing lifecycle capability, malformed state,
 and atomic Redis failures are explicit integration failures and must not fall
-back to non-atomic publication. Under DEC-051 (superseding DEC-037), inside
-`transactRequest()` a non-conflict failure in the Redis request evaluation
-discards held writes rather than committing them, whereas a verified conflict
-in trusted held state can trigger bounded re-evaluation according to DEC-051's
-callback and verification precedence. An independent admission outcome claim already saved under DEC-036 is retained. Stores that do not support request atomicity retain their sequential behavior (F-185-40). Stale, mismatched, expired, or block-suppressed
+back to non-atomic publication. Under DEC-051 (superseding DEC-037), an
+uncaught non-conflict error or recorded incomplete-overlay / backend failure in
+the Redis request evaluation prevents held writes from being committed, whereas
+a verified conflict in trusted held state can trigger bounded re-evaluation and
+a caught pre-dispatch or post-complete-delta semantic error without an attempt
+marker does not by itself block commit. An independent admission outcome claim already saved under DEC-036 is retained. Stores that do not support request atomicity retain their sequential behavior (F-185-40). Stale, mismatched, expired, or block-suppressed
 evidence is treated as absent.

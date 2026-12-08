@@ -3411,14 +3411,21 @@ LUA;
      * Atomically consume the one-shot claim marker for complete lifecycle
      * evidence after all active blocks (L1–L6) have ended.
      *
-     * Both supplied block keys (Current and Previous) are validated before
-     * score selection, and any live L1–L6 block suppresses the claim (`false`).
-     * Current score state is selected first (`PTTL > 0`) with Previous as
-     * read-only fallback (`PTTL <= 0`). Absent, stale, logically expired (which
-     * returns `false` before inspecting lifecycle evidence), generation-mismatched,
-     * or replayed evidence returns `false` without consuming punishment
-     * evidence or changing score, generation, block, or cycle state. Structural
-     * corruption on inspected state (malformed blocks, generated state without
+     * Before score selection, both supplied block keys (Current and Previous)
+     * are checked: a persistent block key (`PTTL == -1`) fails explicitly,
+     * absent or expired finite-TTL block keys (`PTTL == -2` or `PTTL == 0`) are
+     * skipped without inspecting hash fields, physically live blocks
+     * (`PTTL > 0`) have their hash fields validated, and any live L1–L6 block
+     * suppresses the claim (`false`). For score selection, physically live
+     * Current (`PTTL > 0`) is selected first, persistent Current (`PTTL == -1`)
+     * fails explicitly before any fallback, and non-persistent non-positive
+     * Current (`PTTL == -2` or `PTTL == 0`) falls back to read-only Previous
+     * (where persistent Previous `PTTL == -1` also fails explicitly). Absent,
+     * stale, logically expired (which returns `false` before inspecting
+     * lifecycle evidence), generation-mismatched, or replayed evidence returns
+     * `false` without consuming punishment evidence or changing score,
+     * generation, block, or cycle state. Structural corruption on inspected
+     * state (malformed live blocks, persistent keys, generated state without
      * authoritative expiry, or partial/malformed inspected evidence) propagates
      * the Host executor's native server error unchanged under DEC-018, while a
      * malformed raw Redis reply decoded in PHP raises an adapter-generated

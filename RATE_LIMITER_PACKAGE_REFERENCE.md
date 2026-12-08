@@ -437,20 +437,22 @@ L2+ persistence attempt fails explicitly before any block write. The additive
 logical history, with Current writable and Previous read-only.
 
 `PunishmentLifecycleStoreInterface` is the DEC-007 capability for generation-bound
-authentication K4 state. Its Redis implementation uses one atomic lifecycle
+authentication K4 state. Its official Redis adapter uses one atomic lifecycle
 publication primitive for the score generation, L2+ block, and exact score-expiry
 evidence; coherent reads are judged at the request's time (the Host clock, read
 once per call) and suppress evidence while an active L2+ hard block exists on
-Current or Previous, whereas the public claim validates both supplied block
-keys and suppresses while any live L1–L6 block exists on Current or Previous.
+Current or Previous, whereas the official Redis adapter's claim primitive
+(called with its supplied Current/Previous keys) rejects persistent block keys,
+validates hash fields on physically live blocks, and suppresses while any live
+L1–L6 block exists on Current or Previous.
 Public runtime consumers receive metadata only from an unblocked `checkOnly`
 ALLOW and claim it through an independent Current-only marker. A replay is an
 expected false result and does not consume evidence.
 Generation conflicts on the K4 score mutation are retried at most three times before
 the transient HARD concurrency failure is returned (no K4 or K5 write of the request
 exists at that point). The publication of the L2+ block makes at most four calls and
-three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes in the sequential/committed case (DEC-029): if a re-read yields a K4 level below 2, the K4 contribution is dropped and the decision is recomputed without it; if conflict exhaustion occurs with K4 still at L2+, the decision of the written state is returned with the cause
-`k4_publication_deferred` and the block is left to the next successful publisher. Inside `transactRequest()`, K4/K5 writes are held in the request overlay until atomic verification and commit (DEC-051), where a conflict triggers bounded re-evaluation and a non-conflict failure discards held writes rather than committing them before publication. In either path, structurally malformed persisted state rejected by the backend (propagating the Host executor's native server error unchanged under DEC-018) or a malformed publication reply decoded by the adapter (raising an adapter-generated non-backend `RateLimiterException`) fails explicitly without claiming rollback or whether storage was mutated. When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
+three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes in the sequential/committed case (DEC-029): if a re-read yields a generated snapshot whose K4 level is below 2, the K4 contribution is dropped and the decision is recomputed without it; if a re-read yields no usable generation (`null` or a legacy generation-less snapshot — ordinary absence/unusability, not swallowing a read error) or if conflict exhaustion occurs with K4 still at L2+, the decision of the written state is returned with the cause
+`k4_publication_deferred` and the block is left to the next successful publisher. Inside `transactRequest()`, K4/K5 writes are held in the request overlay until atomic verification and commit (DEC-051): an uncaught error that terminates the callback triggers bounded re-evaluation only if verification proves a conflict in trusted held state and otherwise throws according to DEC-051's callback/verification precedence (without committing held writes); a caught incomplete-overlay error or observed `BackendFailureException` records its attempt marker and prevents a normal-return save; and a caught pre-dispatch or post-complete-delta semantic PHP error (which leaves no incomplete-overlay or backend-failure marker) does not by itself prevent a normal callback return from reaching commit. In either path, structurally malformed persisted state rejected by the backend (propagating the Host executor's native server error unchanged under DEC-018) or a malformed publication reply decoded by the adapter (raising an adapter-generated non-backend `RateLimiterException`) fails explicitly without claiming rollback on a lost save reply or whether storage was mutated. When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
 explicitly implement the validated opt-in marker.
 
 The public lifecycle workflow is:
