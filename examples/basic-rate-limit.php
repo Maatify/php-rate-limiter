@@ -262,11 +262,15 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
             return null;
         }
         $generation = $this->generations[$key]['generation'] ?? null;
-        $activeBlock = $this->checkBlock($currentKey);
-        if ($activeBlock === null && $previousKey !== null) {
-            $activeBlock = $this->checkBlock($previousKey);
+        $activeHardBlock = false;
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $blockKey) {
+            $block = $this->checkBlock($blockKey);
+            if ($block !== null && $block->level >= 2) {
+                $activeHardBlock = true;
+                break;
+            }
         }
-        $lifecycle = $activeBlock === null && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
+        $lifecycle = ! $activeHardBlock && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
 
         return new GenerationBoundScoreStateDTO(
             $source,

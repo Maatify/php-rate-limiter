@@ -495,12 +495,17 @@ field is legacy state, whereas a present-empty or non-positive `generation`,
 malformed lifecycle evidence (inspected on `read`/`claim` after the selected
 source passes logical expiry, and on `mutate`/`publish` structurally before
 optimistic or expiry decisions on their respective inspected branches) raises
-an explicit non-backend structural failure (propagating the Host executor's
-native server error unchanged under DEC-018 in the official Redis adapter), and
-a malformed raw backend reply decoded by the adapter raises an explicit
-non-backend `RateLimiterException` (neither is `BackendFailureException` or
-ordinary missing evidence). Previous-generation state is read-only for
-lifecycle claims.
+an explicit non-backend structural failure (in the official Redis adapter, a
+native exception thrown by the Host `RedisCommandExecutorInterface` for a Lua
+`redis.error_reply(...)` propagates unchanged under DEC-018, whereas a bare
+`false` or any other malformed raw backend reply returned by the executor on
+these command-specific paths is rejected by the adapter decoder with a
+non-backend `RateLimiterException`; neither is `BackendFailureException` or
+ordinary missing evidence, neither proves storage rollback or that the original
+native server error text is available, and inside `transactRequest()` outward
+precedence follows DEC-051). Previous-generation state is read-only for
+lifecycle claims, and a successful claim creates/records a Current-only
+one-shot marker (it is not deleted on success).
 
 The independent operational path is:
 

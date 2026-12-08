@@ -22,15 +22,18 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * state must carry authoritative expiry. Mutation methods use optimistic state
  * identity: a stale snapshot returns an unapplied result, whereas structurally
  * malformed persisted state raises an explicit non-backend failure (in the
- * official Redis adapter, Lua server errors propagate the Host executor's
- * native exception unchanged under DEC-018) and a malformed backend reply
- * decoded by an adapter raises an explicit non-backend `RateLimiterException`
- * — both distinct from known operational `BackendFailureException` outages (a
- * malformed reply does not guarantee whether storage was mutated, and inside
- * held-request transactions outward precedence follows DEC-051). Lifecycle
- * publication atomically couples the hard block, cycle/pause accounting, and
- * generation evidence; the later public claim creates and consumes an
- * independent Current-only one-shot marker.
+ * official Redis adapter, if the Host `RedisCommandExecutorInterface` throws a
+ * native exception for a Lua `redis.error_reply(...)`, that thrown exception
+ * propagates unchanged under DEC-018, whereas if the executor returns a bare
+ * `false` or any other malformed raw reply on these command-specific paths,
+ * the adapter decoder rejects it with a non-backend `RateLimiterException`)
+ * — both distinct from known operational `BackendFailureException` outages
+ * (neither proves storage rollback or that the original native server error
+ * text is available, and inside held-request transactions outward precedence
+ * follows DEC-051). Lifecycle publication atomically couples the hard block,
+ * cycle/pause accounting, and generation evidence; the later public claim
+ * creates/records an independent Current-only one-shot marker (not deleted on
+ * success).
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
@@ -180,17 +183,20 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
     ): PunishmentLifecycleTransitionDTO;
 
     /**
-     * Claims one published lifecycle identity exactly once.
+     * Claims one published lifecycle identity by recording a Current-only
+     * one-shot claim marker (created/recorded on success, not deleted).
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
      * Structural corruption on inspected state raises an explicit non-backend
-     * failure (in the official Redis adapter, Lua server errors propagate the
-     * Host executor's native exception unchanged under DEC-018), and a
-     * malformed backend reply decoded by an adapter raises an explicit
-     * non-backend `RateLimiterException` (neither is `BackendFailureException`
-     * or an ordinary `false` miss; a malformed reply does not prove whether
-     * storage was mutated).
+     * failure (in the official Redis adapter, a native exception thrown by the
+     * Host `RedisCommandExecutorInterface` for a Lua `redis.error_reply(...)`
+     * propagates unchanged under DEC-018, whereas a bare `false` or any other
+     * malformed raw backend reply returned by the executor is rejected by the
+     * adapter decoder with a non-backend `RateLimiterException`; neither is
+     * `BackendFailureException` or an ordinary `false` miss, neither proves
+     * storage rollback or preserves original native server error text, and
+     * inside `transactRequest()` outward precedence follows DEC-051).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

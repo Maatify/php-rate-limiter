@@ -715,7 +715,7 @@ local function validNonNegativeInteger(value)
   return type(value) == 'string' and (value == '0' or (string.match(value, '^[1-9]%d*$') ~= nil and string.len(value) <= 19 and (string.len(value) < 19 or value <= '9223372036854775807')))
 end
 local function validBackendExpiry(value)
-  if type(value) ~= 'string' then return false end
+  if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
   if #value > 16 then return false end
   if #value == 16 and value > '9223372036854775' then return false end
@@ -820,7 +820,7 @@ local function validNonNegativeInteger(value)
   return type(value) == 'string' and (value == '0' or (string.match(value, '^[1-9]%d*$') ~= nil and string.len(value) <= 19 and (string.len(value) < 19 or value <= '9223372036854775807')))
 end
 local function validBackendExpiry(value)
-  if type(value) ~= 'string' then return false end
+  if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
   if #value > 16 then return false end
   if #value == 16 and value > '9223372036854775' then return false end
@@ -3116,12 +3116,16 @@ LUA;
      * stored `expiresAt` uses that stored expiry, whereas a present-empty or
      * non-positive `generation` field is malformed persisted state. Lifecycle
      * evidence is inspected only after the selected source passes physical
-     * liveness and logical expiry checks; malformed persisted state rejected
-     * by the Lua script propagates the Host executor's native server error
-     * unchanged (DEC-018, non-backend failure, not wrapped into one exception
-     * class), whereas a malformed raw Redis reply decoded in PHP raises an
-     * adapter-generated non-backend `RateLimiterException` (not
-     * `BackendFailureException` and not silent absence). Stale, expired,
+     * liveness and logical expiry checks; when the Lua script rejects
+     * malformed persisted state via `redis.error_reply(...)`, a native
+     * exception thrown by the Host `RedisCommandExecutorInterface` is
+     * propagated unchanged (DEC-018, non-backend failure, not wrapped into one
+     * exception class), whereas if the executor returns a bare `false` or any
+     * other malformed raw Redis reply on this command path, the PHP decoder
+     * raises an adapter-generated non-backend `RateLimiterException` (not
+     * `BackendFailureException` and not silent absence; neither proves storage
+     * rollback or preserves original native server error text, and inside
+     * `transactRequest()` outward precedence follows DEC-051). Stale, expired,
      * active-L2+-hard-block (on Current or Previous), or generation-mismatched
      * structurally valid evidence is omitted from the returned snapshot without
      * mutation and without raising.
@@ -3408,8 +3412,8 @@ LUA;
     }
 
     /**
-     * Atomically consume the one-shot claim marker for complete lifecycle
-     * evidence after all active blocks (L1–L6) have ended.
+     * Atomically record the Current-only one-shot claim marker for complete
+     * lifecycle evidence after all active blocks (L1–L6) have ended.
      *
      * Before score selection, both supplied block keys (Current and Previous)
      * are checked: a persistent block key (`PTTL == -1`) fails explicitly,
@@ -3423,14 +3427,19 @@ LUA;
      * (where persistent Previous `PTTL == -1` also fails explicitly). Absent,
      * stale, logically expired (which returns `false` before inspecting
      * lifecycle evidence), generation-mismatched, or replayed evidence returns
-     * `false` without consuming punishment evidence or changing score,
-     * generation, block, or cycle state. Structural corruption on inspected
-     * state (malformed live blocks, persistent keys, generated state without
-     * authoritative expiry, or partial/malformed inspected evidence) propagates
-     * the Host executor's native server error unchanged under DEC-018, while a
-     * malformed raw Redis reply decoded in PHP raises an adapter-generated
-     * non-backend `RateLimiterException`; only the separate claim marker is
-     * consumed when the claim succeeds.
+     * `false` without changing score, generation, block, or cycle state.
+     * Structural corruption on inspected state (malformed live blocks,
+     * persistent keys, generated state without authoritative expiry, or
+     * partial/malformed inspected evidence) triggers Lua
+     * `redis.error_reply(...)`: if the Host `RedisCommandExecutorInterface`
+     * throws a native exception for that Redis server error it propagates
+     * unchanged under DEC-018, whereas if the executor returns a bare `false`
+     * or any other malformed raw Redis reply on this command path the PHP
+     * decoder raises an adapter-generated non-backend `RateLimiterException`
+     * (neither proves storage rollback or preserves original native server
+     * error text, and inside `transactRequest()` outward precedence follows
+     * DEC-051); only the separate Current-only claim marker is created/recorded
+     * when the claim succeeds (it is not deleted on success).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool
     {

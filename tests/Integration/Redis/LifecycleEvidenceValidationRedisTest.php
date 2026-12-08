@@ -381,4 +381,162 @@ final class LifecycleEvidenceValidationRedisTest extends TestCase
             self::assertSame($corruptBefore, StateSnapshot::all($this->executor), $pathLabel);
         }
     }
+
+    /**
+     * R10-a (D109): canonical zero hard-block expiry (`expiresAt = "0"`, finite TTL) is valid under DEC-017 and
+     * logically expired at positive caller time. Both `LIFECYCLE_READ` and `LIFECYCLE_CLAIM` must match `BLOCK_PEEK`
+     * across direct and overlay paths for both Current and Previous block keys: read returns score + evidence without
+     * mutating bytes or `PEXPIRETIME`, and claim creates/records only the permitted Current-only claim marker.
+     */
+    public function testCanonicalZeroBlockExpiryMatchesPeekInLifecycleReadAndClaim(): void
+    {
+        $ns = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10');
+        $currentLogical = 'd109-current';
+        $previousLogical = 'd109-previous';
+        $scoreKey = $ns . ':score:' . hash('sha256', $currentLogical);
+        $currentBlockKey = $ns . ':block:' . hash('sha256', $currentLogical);
+        $previousBlockKey = $ns . ':block:' . hash('sha256', $previousLogical);
+        $claimMarkerKey = $ns . ':reentry-claim:' . hash('sha256', $currentLogical);
+        $nowMs = self::NOW . '000';
+        $lifecycleId = str_repeat('c', 32);
+        $expiresAt = self::NOW + 600;
+
+        foreach (['direct' => false, 'overlay' => true] as $pathLabel => $overlay) {
+            foreach (['current-block' => $currentBlockKey, 'previous-block' => $previousBlockKey] as $blockSide => $blockKey) {
+                $label = $pathLabel . '/' . $blockSide;
+                $this->executor->execute(['FLUSHDB']);
+                $this->executor->execute([
+                    'HSET',
+                    $scoreKey,
+                    'value', '5',
+                    'updatedAt', (string) (self::NOW - 10),
+                    'generation', '1',
+                    'expiresAt', (string) $expiresAt,
+                    'reentryId', $lifecycleId,
+                    'reentryValidUntil', (string) $expiresAt,
+                    'reentryGeneration', '1',
+                ]);
+                $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+                $this->executor->execute(['HSET', $blockKey, 'level', '2', 'expiresAt', '0']);
+                $this->executor->execute(['EXPIRE', $blockKey, '600']);
+
+                self::assertNull($this->store->peekBlock($blockSide === 'current-block' ? $currentLogical : $previousLogical), $label . ': peekBlock must treat canonical 0 as logically expired.');
+
+                $beforeRead = StateSnapshot::all($this->executor);
+                $read = fn(): ?GenerationBoundScoreStateDTO => $this->store->readGenerationBoundScoreStateAtMilliseconds($currentLogical, $previousLogical, $nowMs);
+                $state = $overlay ? $this->store->transactRequest($read) : $read();
+
+                self::assertNotNull($state, $label);
+                self::assertSame(1, $state->generation, $label);
+                self::assertSame($lifecycleId, $state->postPunishmentReentry?->id, $label . ': read must return lifecycle evidence when block expiresAt is canonical 0.');
+                self::assertSame($expiresAt, $state->postPunishmentReentry->validUntil, $label);
+                self::assertSame($beforeRead, StateSnapshot::all($this->executor), $label . ': lifecycle read must leave DUMP and exact PEXPIRETIME unchanged.');
+
+                $beforeClaim = StateSnapshot::all($this->executor);
+                $claim = fn(): bool => $this->store->claimPostPunishmentReentryAtMilliseconds($currentLogical, $previousLogical, $lifecycleId, $nowMs);
+                $claimed = $overlay ? $this->store->transactRequest($claim) : $claim();
+                self::assertTrue($claimed, $label . ': lifecycle claim must succeed through expired-block rule when block expiresAt is canonical 0.');
+
+                $afterClaim = StateSnapshot::all($this->executor);
+                self::assertArrayHasKey($claimMarkerKey, $afterClaim, $label . ': claim must record only the permitted Current-only marker.');
+                unset($afterClaim[$claimMarkerKey]);
+                self::assertSame($beforeClaim, $afterClaim, $label . ': all pre-existing keys (score and block) must stay DUMP/PEXPIRETIME identical.');
+                self::assertSame($lifecycleId, $this->executor->execute(['GET', $claimMarkerKey]), $label);
+                $markerPttl = $this->executor->execute(['PTTL', $claimMarkerKey]);
+                self::assertIsInt($markerPttl, $label);
+                self::assertGreaterThan(0, $markerPttl, $label);
+            }
+        }
+    }
+
+    /**
+     * R10-a (D109) discriminating controls: malformed block expiry (`-1`, `00`, `01`, `""`, above backend max
+     * `9223372036854776`) and persistent block keys (`PTTL == -1`) still fail explicitly without mutation on both
+     * Current and Previous, while live blocks still follow L2+ read suppression and L1–L6 claim suppression without
+     * mutating state.
+     */
+    public function testMalformedPersistentAndLiveBlocksStillDiscriminateAgainstCanonicalZeroExpiry(): void
+    {
+        $ns = 'maatify:rate-limiter:v1:' . hash('sha256', 'f185-10');
+        $currentLogical = 'd109-ctrl-current';
+        $previousLogical = 'd109-ctrl-previous';
+        $scoreKey = $ns . ':score:' . hash('sha256', $currentLogical);
+        $currentBlockKey = $ns . ':block:' . hash('sha256', $currentLogical);
+        $previousBlockKey = $ns . ':block:' . hash('sha256', $previousLogical);
+        $nowMs = self::NOW . '000';
+        $lifecycleId = str_repeat('d', 32);
+        $expiresAt = self::NOW + 600;
+
+        $seedScore = function () use ($scoreKey, $lifecycleId, $expiresAt): void {
+            $this->executor->execute(['FLUSHDB']);
+            $this->executor->execute([
+                'HSET',
+                $scoreKey,
+                'value', '5',
+                'updatedAt', (string) (self::NOW - 10),
+                'generation', '1',
+                'expiresAt', (string) $expiresAt,
+                'reentryId', $lifecycleId,
+                'reentryValidUntil', (string) $expiresAt,
+                'reentryGeneration', '1',
+            ]);
+            $this->executor->execute(['EXPIRE', $scoreKey, '600']);
+        };
+
+        $malformedCases = [
+            'negative' => ['-1', false],
+            'double-zero' => ['00', false],
+            'leading-zero' => ['01', false],
+            'empty' => ['', false],
+            'above-backend-max' => ['9223372036854776', false],
+            'persistent-zero' => ['0', true],
+        ];
+
+        foreach (['current' => $currentBlockKey, 'previous' => $previousBlockKey] as $side => $blockKey) {
+            foreach ($malformedCases as $caseName => [$rawExpiry, $persistent]) {
+                $seedScore();
+                $this->executor->execute(['HSET', $blockKey, 'level', '2', 'expiresAt', $rawExpiry]);
+                if (! $persistent) {
+                    $this->executor->execute(['EXPIRE', $blockKey, '600']);
+                }
+                $before = StateSnapshot::all($this->executor);
+
+                foreach (['read', 'claim'] as $op) {
+                    try {
+                        if ($op === 'read') {
+                            $this->store->readGenerationBoundScoreStateAtMilliseconds($currentLogical, $previousLogical, $nowMs);
+                        } else {
+                            $this->store->claimPostPunishmentReentryAtMilliseconds($currentLogical, $previousLogical, $lifecycleId, $nowMs);
+                        }
+                        self::fail("Expected malformed hard-block failure for {$side}/{$caseName}/{$op}.");
+                    } catch (RateLimiterException $exception) {
+                        self::assertStringContainsString('malformed hard-block state', $exception->getMessage(), "{$side}/{$caseName}/{$op}");
+                    }
+                    self::assertSame($before, StateSnapshot::all($this->executor), "{$side}/{$caseName}/{$op}");
+                }
+            }
+
+            // Live L2 block control: read omits evidence, claim returns false, zero mutation.
+            $seedScore();
+            $this->executor->execute(['HSET', $blockKey, 'level', '2', 'expiresAt', (string) (self::NOW + 120)]);
+            $this->executor->execute(['EXPIRE', $blockKey, '600']);
+            $beforeLiveL2 = StateSnapshot::all($this->executor);
+            $liveL2Read = $this->store->readGenerationBoundScoreStateAtMilliseconds($currentLogical, $previousLogical, $nowMs);
+            self::assertNotNull($liveL2Read, $side . '/live-L2');
+            self::assertNull($liveL2Read->postPunishmentReentry, $side . '/live-L2: read must omit evidence under live L2+ block.');
+            self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($currentLogical, $previousLogical, $lifecycleId, $nowMs), $side . '/live-L2: claim must return false under live L2+ block.');
+            self::assertSame($beforeLiveL2, StateSnapshot::all($this->executor), $side . '/live-L2');
+
+            // Live L1 block control: read returns evidence (L2+ rule), claim returns false (L1–L6 rule), zero mutation.
+            $seedScore();
+            $this->executor->execute(['HSET', $blockKey, 'level', '1', 'expiresAt', (string) (self::NOW + 120)]);
+            $this->executor->execute(['EXPIRE', $blockKey, '600']);
+            $beforeLiveL1 = StateSnapshot::all($this->executor);
+            $liveL1Read = $this->store->readGenerationBoundScoreStateAtMilliseconds($currentLogical, $previousLogical, $nowMs);
+            self::assertNotNull($liveL1Read, $side . '/live-L1');
+            self::assertSame($lifecycleId, $liveL1Read->postPunishmentReentry?->id, $side . '/live-L1: read must NOT suppress evidence under L1 block.');
+            self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($currentLogical, $previousLogical, $lifecycleId, $nowMs), $side . '/live-L1: claim must suppress under live L1 block.');
+            self::assertSame($beforeLiveL1, StateSnapshot::all($this->executor), $side . '/live-L1');
+        }
+    }
 }

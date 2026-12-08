@@ -14,6 +14,7 @@ final class BasicRateLimitExampleContractTest extends TestCase
     {
         ob_start();
         require_once dirname(__DIR__, 3) . '/examples/basic-rate-limit.php';
+        require_once dirname(__DIR__, 3) . '/examples/operational-read.php';
         ob_end_clean();
     }
 
@@ -244,5 +245,101 @@ final class BasicRateLimitExampleContractTest extends TestCase
         self::assertTrue($second->applied);
         self::assertSame($idC, $second->postPunishmentReentry?->id);
         self::assertNotSame($idA, $second->postPunishmentReentry->id);
+    }
+
+    /**
+     * R10-b (D26 local): operational demo store tracks every actual mutation (including cycle-history pruning while
+     * retaining a stronger live block without downgrade, plus lifecycle score/evidence/claim writes) and proves
+     * read-only operations leave both `writeCount()` and `stateSnapshot()` identical.
+     */
+    public function testOperationalExampleWriteCountAndSnapshotObserveHistoryChangesAndReadOnlyOperations(): void
+    {
+        $clock = new FixedClock('@100');
+        $store = new \OperationalExampleRateLimitStore($clock);
+
+        $store->blockWithCycleTracking('retained-history', null, 3, 1000, 100, 50, 2, 60, 120);
+        $writesAfterFirst = $store->writeCount();
+        $snapshotAfterFirst = $store->stateSnapshot();
+
+        // Stronger L3 block (expires 1100) is retained against L2 candidate (expires 260),
+        // while cycle at 100 is pruned (cutoff 150): history changed so writeCount and snapshot must reflect it.
+        $clock->setNow($clock->now()->modify('+100 seconds'));
+        $second = $store->blockWithCycleTracking('retained-history', null, 2, 60, 200, 50, 2, 60, 120);
+        self::assertFalse($second->newCycle);
+        self::assertSame(0, $second->cycleCount);
+        self::assertSame(3, $store->checkBlock('retained-history')?->level);
+        self::assertSame(1100, $store->checkBlock('retained-history')->expiresAt);
+        self::assertGreaterThan($writesAfterFirst, $store->writeCount());
+        self::assertNotSame($snapshotAfterFirst, $store->stateSnapshot());
+
+        // Lifecycle score mutation, evidence publication, and claim marker creation all increment writeCount.
+        $writesBeforeMutate = $store->writeCount();
+        $created = $store->mutateGenerationBoundScore('op-lifecycle', null, null, 600, 8);
+        self::assertTrue($created->applied);
+        self::assertGreaterThan($writesBeforeMutate, $store->writeCount());
+
+        $writesBeforePublish = $store->writeCount();
+        $id = str_repeat('e', 32);
+        $published = $store->blockWithPunishmentLifecycleTracking('op-lifecycle', null, 1, $id, 2, 30, 600, 3, 600, 86400);
+        self::assertTrue($published->applied);
+        self::assertGreaterThan($writesBeforePublish, $store->writeCount());
+
+        // Positive read-only demonstration: read methods leave both writeCount and stateSnapshot identical.
+        $writesBeforeRead = $store->writeCount();
+        $snapshotBeforeRead = $store->stateSnapshot();
+        $store->readGenerationBoundScoreState('op-lifecycle', null);
+        $store->peekBlock('op-lifecycle');
+        $store->peekBudget('op-lifecycle');
+        $store->readDecayPauseState('op-lifecycle', null, 100, 200);
+        self::assertSame($writesBeforeRead, $store->writeCount());
+        self::assertSame($snapshotBeforeRead, $store->stateSnapshot());
+
+        // After block expiry, claim records marker and increments writeCount.
+        $clock->setNow($clock->now()->modify('+31 seconds'));
+        $writesBeforeClaim = $store->writeCount();
+        self::assertTrue($store->claimPostPunishmentReentry('op-lifecycle', null, $id));
+        self::assertGreaterThan($writesBeforeClaim, $store->writeCount());
+    }
+
+    /**
+     * R10-b (D26 local): both demo stores match the official read L2+ evidence-suppression rule while keeping
+     * claim suppression across all live L1–L6 blocks.
+     */
+    public function testBothExampleStoresAlignReadL2PlusAndClaimL1ToL6SuppressionRules(): void
+    {
+        foreach ([\ExampleRateLimitStore::class, \OperationalExampleRateLimitStore::class] as $storeClass) {
+            $clock = new FixedClock('@1000');
+            $store = new $storeClass($clock);
+            $id = str_repeat('f', 32);
+
+            $created = $store->mutateGenerationBoundScore('cur', null, null, 600, 10);
+            self::assertTrue($created->applied, $storeClass);
+            $published = $store->blockWithPunishmentLifecycleTracking('cur', null, 1, $id, 2, 10, 600, 3, 600, 86400);
+            self::assertTrue($published->applied, $storeClass);
+
+            // Live L2 block on Current: read suppresses evidence, claim returns false.
+            self::assertNull($store->readGenerationBoundScoreState('cur', 'prev')?->postPunishmentReentry, $storeClass);
+            self::assertFalse($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
+
+            // After L2 expires, install live L1 block on Current: read returns evidence (L2+ rule), claim suppresses (L1–L6 rule).
+            $clock->setNow($clock->now()->modify('+15 seconds'));
+            $store->block('cur', 1, 60);
+            self::assertSame($id, $store->readGenerationBoundScoreState('cur', 'prev')?->postPunishmentReentry?->id, $storeClass);
+            self::assertFalse($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
+
+            // Live L1 on Current + live L2 on Previous: read must still detect Previous L2+ and suppress evidence.
+            $store->block('prev', 2, 60);
+            self::assertNull($store->readGenerationBoundScoreState('cur', 'prev')?->postPunishmentReentry, $storeClass);
+            self::assertFalse($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
+
+            // After all blocks expire: read returns evidence and claim succeeds once, then replays as false.
+            $clock->setNow($clock->now()->modify('+61 seconds'));
+            $afterExpiryState = $store->readGenerationBoundScoreState('cur', 'prev');
+            self::assertNotNull($afterExpiryState, $storeClass);
+            self::assertNotNull($afterExpiryState->postPunishmentReentry, $storeClass);
+            self::assertSame($id, $afterExpiryState->postPunishmentReentry->id, $storeClass);
+            self::assertTrue($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
+            self::assertFalse($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
+        }
     }
 }

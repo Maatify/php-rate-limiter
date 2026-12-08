@@ -189,17 +189,17 @@ non-positive `generation`, missing authoritative `expiresAt`, malformed expiry,
 partial evidence, non-canonical `reentryGeneration`, or structural corruption,
 is an explicit non-backend structural failure (distinct from known operational
 `BackendFailureException` outages) raised before any write instead of silently
-treating corruption as legacy state, a conflict, or missing evidence; in the
-official Redis adapter, a Lua `redis.error_reply(...)` propagates whatever
-native exception the Host `RedisCommandExecutorInterface` raises for a Redis
-server error unchanged (DEC-018, not wrapped into one exception class).
-Separately, a malformed raw command reply from a Redis executor (such as
-invalid binary/source/applied flags, wrong tuple arity, non-canonical returned
-decimals, or fields contradicting the command contract) raises an
+treating corruption as legacy state, a conflict, or missing evidence; in the official Redis adapter, when a Lua `redis.error_reply(...)` occurs, a
+native exception thrown by the Host `RedisCommandExecutorInterface` for that
+Redis server error propagates unchanged (DEC-018, not wrapped into one
+exception class), whereas if the executor returns a bare `false` (for example
+raw `PhpRedis::rawCommand()` or a forwarding callable returning `false` with
+client last-error text instead of throwing) or any other malformed raw command
+reply on these command-specific paths, the PHP decoder rejects it with an
 adapter-generated non-backend `RateLimiterException` rather than an ordinary
-miss or conflict; such a reply error does not prove whether storage was
-mutated, and inside `transactRequest()` the final outward failure/verification
-precedence follows DEC-051. On reads, core score fields, `generation`, and `expiresAt` are
+miss or conflict; neither outcome proves storage rollback or that the original
+native server error text is available, and inside `transactRequest()` the final
+outward failure/verification precedence follows DEC-051. On reads, core score fields, `generation`, and `expiresAt` are
 validated on the selected source before logical expiry is judged, whereas
 lifecycle evidence is inspected only after the selected source passes physical
 liveness and logical expiry checks (a logically expired read returns `null`
