@@ -1088,13 +1088,12 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
         $policy = new LoginProtectionPolicy();
         $read = match ($mode) {
-            'builder-default' => (function () use ($store, $clock, $context): \Closure {
-                $reader = $this->builder($store, $clock)->buildOperationalReader();
-
-                return static fn(): RateLimitOperationalSnapshotDTO => $reader->readScorePolicy($context, 'login_protection');
-            })(),
-            'builder-custom-provider' => (function () use ($store, $clock, $provider, $context): \Closure {
-                $reader = $this->builder($store, $clock)->withExecutionContextProvider($provider)->buildOperationalReader();
+            'builder-default', 'builder-custom-provider' => (function () use ($store, $clock, $provider, $context): \Closure {
+                $readerBuilder = $this->builder($store, $clock);
+                if ($provider !== null) {
+                    $readerBuilder = $readerBuilder->withExecutionContextProvider($provider);
+                }
+                $reader = $readerBuilder->buildOperationalReader();
 
                 return static fn(): RateLimitOperationalSnapshotDTO => $reader->readScorePolicy($context, 'login_protection');
             })(),
