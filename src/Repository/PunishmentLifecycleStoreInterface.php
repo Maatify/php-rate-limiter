@@ -191,12 +191,16 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * Structural corruption on inspected state raises an explicit non-backend
      * failure (in the official Redis adapter, a native exception thrown by the
      * Host `RedisCommandExecutorInterface` for a Lua `redis.error_reply(...)`
-     * propagates unchanged under DEC-018, whereas a bare `false` or any other
-     * malformed raw backend reply returned by the executor is rejected by the
-     * adapter decoder with a non-backend `RateLimiterException`; neither is
-     * `BackendFailureException` or an ordinary `false` miss, neither proves
-     * storage rollback or preserves original native server error text, and
-     * inside `transactRequest()` outward precedence follows DEC-051).
+     * is rethrown unchanged under DEC-018 — preserving that thrown object's own
+     * information without guaranteeing the original Redis server error text was
+     * supplied in it — whereas a bare `false` or any other malformed raw
+     * backend reply returned by the executor is rejected by the adapter decoder
+     * with a non-backend `RateLimiterException` that cannot recover original
+     * server error text; neither is `BackendFailureException` or an ordinary
+     * `false` miss, neither proves storage rollback, and inside
+     * `transactRequest()` a bare `false` at the outer overlay envelope is an
+     * incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

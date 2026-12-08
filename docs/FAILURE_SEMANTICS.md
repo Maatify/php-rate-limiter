@@ -191,15 +191,18 @@ is an explicit non-backend structural failure (distinct from known operational
 `BackendFailureException` outages) raised before any write instead of silently
 treating corruption as legacy state, a conflict, or missing evidence; in the official Redis adapter, when a Lua `redis.error_reply(...)` occurs, a
 native exception thrown by the Host `RedisCommandExecutorInterface` for that
-Redis server error propagates unchanged (DEC-018, not wrapped into one
-exception class), whereas if the executor returns a bare `false` (for example
-raw `PhpRedis::rawCommand()` or a forwarding callable returning `false` with
-client last-error text instead of throwing) or any other malformed raw command
-reply on these command-specific paths, the PHP decoder rejects it with an
-adapter-generated non-backend `RateLimiterException` rather than an ordinary
-miss or conflict; neither outcome proves storage rollback or that the original
-native server error text is available, and inside `transactRequest()` the final
-outward failure/verification precedence follows DEC-051. On reads, core score fields, `generation`, and `expiresAt` are
+Redis server error is rethrown unchanged (DEC-018, not wrapped into one
+exception class — preserving that thrown object's own information without
+guaranteeing the original Redis server error text was supplied in it), whereas
+if the executor returns a bare `false` (for example `\Redis::rawCommand()` or a
+forwarding callable returning `false` with client last-error text instead of
+throwing) or any other malformed raw command reply on these command-specific
+paths, the PHP decoder rejects it with an adapter-generated non-backend
+`RateLimiterException` (which cannot recover original server error text) rather
+than an ordinary miss or conflict; neither outcome proves storage rollback, and
+inside `transactRequest()` a bare `false` at the outer overlay envelope is an
+incomplete-overlay failure while a malformed semantic reply after a complete
+overlay delta follows DEC-051's outward failure/verification precedence. On reads, core score fields, `generation`, and `expiresAt` are
 validated on the selected source before logical expiry is judged, whereas
 lifecycle evidence is inspected only after the selected source passes physical
 liveness and logical expiry checks (a logically expired read returns `null`

@@ -3118,14 +3118,18 @@ LUA;
      * evidence is inspected only after the selected source passes physical
      * liveness and logical expiry checks; when the Lua script rejects
      * malformed persisted state via `redis.error_reply(...)`, a native
-     * exception thrown by the Host `RedisCommandExecutorInterface` is
-     * propagated unchanged (DEC-018, non-backend failure, not wrapped into one
-     * exception class), whereas if the executor returns a bare `false` or any
-     * other malformed raw Redis reply on this command path, the PHP decoder
-     * raises an adapter-generated non-backend `RateLimiterException` (not
-     * `BackendFailureException` and not silent absence; neither proves storage
-     * rollback or preserves original native server error text, and inside
-     * `transactRequest()` outward precedence follows DEC-051). Stale, expired,
+     * exception thrown by the Host `RedisCommandExecutorInterface` is rethrown
+     * unchanged (DEC-018, non-backend failure, not wrapped into one exception
+     * class — preserving that thrown object's own information without
+     * guaranteeing the original Redis server error text was supplied in it),
+     * whereas if the executor returns a bare `false` or any other malformed raw
+     * Redis reply on this command path, the PHP decoder raises an
+     * adapter-generated non-backend `RateLimiterException` that cannot recover
+     * original server error text (not `BackendFailureException` and not silent
+     * absence; neither outcome proves storage rollback, and inside
+     * `transactRequest()` a bare `false` at the outer overlay envelope is an
+     * incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051). Stale, expired,
      * active-L2+-hard-block (on Current or Previous), or generation-mismatched
      * structurally valid evidence is omitted from the returned snapshot without
      * mutation and without raising.
@@ -3432,14 +3436,18 @@ LUA;
      * persistent keys, generated state without authoritative expiry, or
      * partial/malformed inspected evidence) triggers Lua
      * `redis.error_reply(...)`: if the Host `RedisCommandExecutorInterface`
-     * throws a native exception for that Redis server error it propagates
-     * unchanged under DEC-018, whereas if the executor returns a bare `false`
-     * or any other malformed raw Redis reply on this command path the PHP
-     * decoder raises an adapter-generated non-backend `RateLimiterException`
-     * (neither proves storage rollback or preserves original native server
-     * error text, and inside `transactRequest()` outward precedence follows
-     * DEC-051); only the separate Current-only claim marker is created/recorded
-     * when the claim succeeds (it is not deleted on success).
+     * throws a native exception for that Redis server error it is rethrown
+     * unchanged under DEC-018 (preserving that thrown object's own information
+     * without guaranteeing the original Redis server error text was supplied in
+     * it), whereas if the executor returns a bare `false` or any other
+     * malformed raw Redis reply on this command path the PHP decoder raises an
+     * adapter-generated non-backend `RateLimiterException` that cannot recover
+     * original server error text (neither outcome proves storage rollback, and
+     * inside `transactRequest()` a bare `false` at the outer overlay envelope
+     * is an incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051); only the separate Current-only
+     * claim marker is created/recorded when the claim succeeds (it is not
+     * deleted on success).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool
     {
