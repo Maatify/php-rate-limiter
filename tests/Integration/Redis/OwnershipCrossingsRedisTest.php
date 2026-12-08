@@ -47,10 +47,12 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * #260 (DEC-041), the corrections of the review of `c9eb4dd5` (F266-10..14): Host crossings that were not marked (policy getters, the
- * store's own clock before its guard, the readers' clock and device resolver), the failed reader build that left a provider binding, and
- * the inventory that trusted a method name. Every refusal is identified by the class name as a string so that the same file runs against
- * the reviewed source, where each of these re-entries was accepted and reached the executor (a PING), and fails for that reason.
+ * #260 (DEC-041) real-Redis ownership crossing and composition rollback suite.
+ *
+ * Covers the historical F266-10..20 review corrections (unmarked Host crossings on policy getters, store clock, readers' clock
+ * and device resolver; failed build rollback and binding lifetimes), D66 (failure-atomic composition rollback on destruction of
+ * a suspended Fiber across build() and buildOperationalReader()), and D78 (Operational Reader ownership of DecayCalculator's
+ * HostClock crossing, verifying refusal before nested executor calls for both direct PING and direct score mutation).
  */
 #[Group('integration')]
 #[Group('fiber-ownership-260')]
@@ -1010,20 +1012,44 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
     // ---- D78: DecayCalculator HostClock crossing is owned by Operational Read -----------------------------------------------------------
 
-    /** @return array<string, array{string}> */
-    public static function operationalReaderAssemblyModes(): array
+    /**
+     * Exact pre-fix clock read counts measured on unmodified main (b9bc05c075dced986e4040aeddfb1f98dd4fb145)
+     * for a disarmed operational read of the seeded LoginProtectionPolicy state in this fixture.
+     */
+    private const D78_PRE_FIX_TOTAL_CLOCK_READS = 15;
+
+    private const D78_PRE_FIX_CALCULATOR_CLOCK_READS = 2;
+
+    /** @return array<string, array{string, string}> */
+    public static function operationalReaderDecayCrossingCases(): array
     {
         return [
-            'builder default domain' => ['builder-default'],
-            'builder custom provider domain' => ['builder-custom-provider'],
-            'advanced hand-assembled default domain' => ['advanced-default'],
-            'advanced hand-assembled inherited provider domain' => ['advanced-inherited-provider'],
+            'builder default domain / direct PING' => ['builder-default', 'ping'],
+            'builder default domain / direct score mutation' => ['builder-default', 'set'],
+            'builder custom provider domain / direct PING' => ['builder-custom-provider', 'ping'],
+            'builder custom provider domain / direct score mutation' => ['builder-custom-provider', 'set'],
+            'advanced hand-assembled default domain / direct PING' => ['advanced-default', 'ping'],
+            'advanced hand-assembled default domain / direct score mutation' => ['advanced-default', 'set'],
+            'advanced hand-assembled inherited provider domain / direct PING' => ['advanced-inherited-provider', 'ping'],
+            'advanced hand-assembled inherited provider domain / direct score mutation' => ['advanced-inherited-provider', 'set'],
         ];
     }
 
-    #[DataProvider('operationalReaderAssemblyModes')]
-    public function testOperationalReaderDecayCalculatorClockCannotReenterStoreWithPingOrMutation(string $mode): void
+    #[DataProvider('operationalReaderDecayCrossingCases')]
+    public function testOperationalReaderDecayCalculatorClockRefusesNestedStoreCall(string $mode, string $attempt): void
     {
+        $raw = new RespRedisCommandExecutor($this->host, $this->port);
+
+        // Witness that the fixture-derived V1 physical score key matches where supported store::set() writes.
+        $correspondenceLogical = 'd78-correspondence-witness';
+        $correspondencePhysical = self::v1ScorePhysicalKey($correspondenceLogical);
+        self::assertSame(0, $raw->execute(['EXISTS', $correspondencePhysical]));
+        $witnessStore = $this->store();
+        $witnessStore->set($correspondenceLogical, 7, 60);
+        self::assertSame(1, $raw->execute(['EXISTS', $correspondencePhysical]), 'supported set() writes the derived V1 physical score key');
+        $raw->execute(['DEL', $correspondencePhysical]);
+        self::assertSame(0, $raw->execute(['EXISTS', $correspondencePhysical]));
+
         $useProvider = in_array($mode, ['builder-custom-provider', 'advanced-inherited-provider'], true);
         $provider = $useProvider ? new StubContextProvider(static fn() => 'ctx-d78') : null;
         $store = $this->store();
@@ -1037,6 +1063,14 @@ final class OwnershipCrossingsRedisTest extends TestCase
         $seedRuntime = $seedBuilder->build();
         $seedRuntime->limit($context, RateLimitCommand::recordFailure('login_protection'));
 
+        // Capture exact seeded raw Redis state (DUMP + absolute PEXPIRETIME) BEFORE any operational read.
+        $seededRawState = $this->snapshotRawRedisState($raw);
+        self::assertNotEmpty($seededRawState, 'seeded Redis keys must be present');
+        $isolatedKey = 'd78-isolated-score';
+        $rawIsolatedKey = self::v1ScorePhysicalKey($isolatedKey);
+        self::assertArrayNotHasKey($rawIsolatedKey, $seededRawState);
+        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'disposable target physical key does not exist before attempts');
+
         // Clock armed strictly inside DecayCalculator::consumeNow() (never on ordinary reader hostNow()).
         $commandsRef = &$this->commands;
         $clock = new class ($commandsRef) implements ClockInterface {
@@ -1046,7 +1080,8 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
             public int $reachedAttempts = 0;
 
-            public int $commandsBeforeAttempt = 0;
+            /** @var list<array<mixed>> commands that reached the executor strictly inside the armed callback */
+            public array $nestedCommands = [];
 
             public ?\Closure $armedAction = null;
 
@@ -1070,9 +1105,15 @@ final class OwnershipCrossingsRedisTest extends TestCase
                 if ($insideDecayCalculator) {
                     $this->calculatorReads++;
                     if ($this->armedAction !== null) {
+                        $action = $this->armedAction;
+                        $this->armedAction = null;
                         $this->reachedAttempts++;
-                        $this->commandsBeforeAttempt = count($this->commands);
-                        ($this->armedAction)();
+                        $start = count($this->commands);
+                        try {
+                            $action();
+                        } finally {
+                            $this->nestedCommands = array_merge($this->nestedCommands, array_slice($this->commands, $start));
+                        }
                     }
                 }
 
@@ -1116,7 +1157,7 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
         self::assertSame($useProvider ? 'provider' : 'default', OwnershipRegistry::domainKind($store));
 
-        // Disarmed baseline read: proves live raw persisted score and real decay via DecayCalculator::consumeNow().
+        // Disarmed baseline read: proves live raw persisted score, actual decay, exact pre-fix clock read parity, and zero mutation.
         $this->commands = [];
         $baseline = $read();
         self::assertNotNull($baseline->scopes->k1->score, 'seeded IP score must exist in Redis');
@@ -1126,66 +1167,48 @@ final class OwnershipCrossingsRedisTest extends TestCase
             $baseline->scopes->k1->effectiveScore,
             'disarmed read observed actual elapsed decay from DecayCalculator',
         );
-        self::assertGreaterThan(0, $clock->calculatorReads, 'DecayCalculator::consumeNow() was actually reached');
-        $baselineTotalReads = $clock->totalReads;
-        $baselineCalculatorReads = $clock->calculatorReads;
+        self::assertSame(self::D78_PRE_FIX_TOTAL_CLOCK_READS, $clock->totalReads, 'ordinary baseline read retains exact pre-fix total clock read count');
+        self::assertSame(self::D78_PRE_FIX_CALCULATOR_CLOCK_READS, $clock->calculatorReads, 'ordinary baseline read retains exact pre-fix calculator clock read count');
+        self::assertSame($seededRawState, $this->snapshotRawRedisState($raw), 'ordinary baseline read left raw Redis state and absolute expiries untouched');
 
-        // Snapshot raw Redis keys, values, and relative PTTLs before armed attempts.
-        $raw = new RespRedisCommandExecutor($this->host, $this->port);
-        $baselineRawState = $this->snapshotRawRedisState($raw);
-        self::assertNotEmpty($baselineRawState, 'seeded Redis keys must be present');
-        $isolatedKey = 'd78-isolated-score';
-        $rawIsolatedKey = 'crossing-260:score:' . $isolatedKey;
-        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'disposable target key does not exist before attempts');
-
-        // Armed Attempt 1: direct PING from DecayCalculator::consumeNow().
+        // Armed attempt (PING or direct score mutation) strictly inside DecayCalculator::consumeNow().
         $clock->reachedAttempts = 0;
-        $clock->commandsBeforeAttempt = 0;
+        $clock->nestedCommands = [];
         $this->commands = [];
-        $clock->armedAction = static fn() => $store->isHealthy();
-        self::assertSame(self::REFUSAL, $this->refusalOf($read), 'direct PING from DecayCalculator clock must be refused');
+        $clock->armedAction = match ($attempt) {
+            'ping' => static fn() => $store->isHealthy(),
+            'set' => static fn() => $store->set($isolatedKey, 99, 600),
+            default => throw new \InvalidArgumentException('Unsupported attempt: ' . $attempt),
+        };
+
+        $refusal = $this->refusalOf($read);
         self::assertSame(1, $clock->reachedAttempts, 'armed detector reached DecayCalculator::consumeNow() once');
-        self::assertSame([], array_slice($this->commands, $clock->commandsBeforeAttempt), 'zero nested executor commands before PING refusal');
-        self::assertFalse(OwnershipRegistry::isOccupied($store), 'resources released after PING refusal');
+        self::assertSame([], $clock->nestedCommands, 'zero nested executor commands before refusal');
+        self::assertSame(self::REFUSAL, $refusal, 'nested store call from DecayCalculator clock must be refused');
+        self::assertFalse(OwnershipRegistry::isOccupied($store), 'resources released after refusal');
+        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'refused attempt wrote nothing to disposable physical key');
+        self::assertSame($seededRawState, $this->snapshotRawRedisState($raw), 'refused attempt left raw Redis state and absolute expiries untouched');
 
-        // Armed Attempt 2: direct score mutation ($store->set) from DecayCalculator::consumeNow().
-        $clock->reachedAttempts = 0;
-        $clock->commandsBeforeAttempt = 0;
-        $this->commands = [];
-        $clock->armedAction = static fn() => $store->set($isolatedKey, 99, 600);
-        self::assertSame(self::REFUSAL, $this->refusalOf($read), 'direct score mutation from DecayCalculator clock must be refused');
-        self::assertSame(1, $clock->reachedAttempts, 'armed detector reached DecayCalculator::consumeNow() once');
-        self::assertSame([], array_slice($this->commands, $clock->commandsBeforeAttempt), 'zero nested executor commands before mutation refusal');
-        self::assertFalse(OwnershipRegistry::isOccupied($store), 'resources released after mutation refusal');
-
-        // Verify raw Redis state: zero write to disposable key, zero mutation or TTL refresh to seeded state.
-        self::assertSame(0, $raw->execute(['EXISTS', $rawIsolatedKey]), 'refused mutation wrote nothing to disposable key');
-        $afterRawState = $this->snapshotRawRedisState($raw);
-        self::assertSame(array_keys($baselineRawState), array_keys($afterRawState), 'no keys added or removed');
-        foreach ($baselineRawState as $redisKey => $beforeEntry) {
-            $afterEntry = $afterRawState[$redisKey];
-            self::assertSame($beforeEntry['type'], $afterEntry['type'], "key type unchanged for $redisKey");
-            self::assertSame($beforeEntry['value'], $afterEntry['value'], "raw Redis value unchanged for $redisKey");
-            if ($beforeEntry['pttl'] > 0) {
-                self::assertGreaterThan(0, $afterEntry['pttl'], "TTL still active for $redisKey");
-                self::assertLessThanOrEqual($beforeEntry['pttl'], $afterEntry['pttl'], "relative TTL was not refreshed for $redisKey");
-            }
-        }
-
-        // Clean subsequent disarmed read retains exact pre-fix clock read count and observed score state.
+        // Clean subsequent disarmed read retains exact pre-fix clock read count, observed score state, and untouched raw Redis state.
         $clock->armedAction = null;
         $clock->totalReads = 0;
         $clock->calculatorReads = 0;
         $after = $read();
         self::assertSame($baseline->scopes->k1->score->value, $after->scopes->k1->score?->value);
         self::assertSame($baseline->scopes->k1->effectiveScore, $after->scopes->k1->effectiveScore);
-        self::assertSame($baselineTotalReads, $clock->totalReads, 'ordinary read retains exact clock read count with no duplicate wrapper');
-        self::assertSame($baselineCalculatorReads, $clock->calculatorReads);
+        self::assertSame(self::D78_PRE_FIX_TOTAL_CLOCK_READS, $clock->totalReads, 'subsequent ordinary read retains exact pre-fix total clock read count');
+        self::assertSame(self::D78_PRE_FIX_CALCULATOR_CLOCK_READS, $clock->calculatorReads, 'subsequent ordinary read retains exact pre-fix calculator clock read count');
+        self::assertSame($seededRawState, $this->snapshotRawRedisState($raw), 'subsequent ordinary read left raw Redis state and absolute expiries untouched');
         self::assertFalse(OwnershipRegistry::isOccupied($store));
     }
 
+    private static function v1ScorePhysicalKey(string $logical): string
+    {
+        return 'maatify:rate-limiter:v1:' . hash('sha256', 'crossing-260') . ':score:' . hash('sha256', $logical);
+    }
+
     /**
-     * @return array<string, array{type: string, value: mixed, pttl: int}>
+     * @return array<string, string> key => exact DUMP hex + '@' + absolute PEXPIRETIME (int|string, PHP32-safe)
      */
     private function snapshotRawRedisState(RespRedisCommandExecutor $raw): array
     {
@@ -1197,19 +1220,11 @@ final class OwnershipCrossingsRedisTest extends TestCase
 
         $state = [];
         foreach ($sorted as $key) {
-            $type = $raw->execute(['TYPE', $key]);
-            self::assertIsString($type);
-            $value = match ($type) {
-                'string' => $raw->execute(['GET', $key]),
-                'hash' => $raw->execute(['HGETALL', $key]),
-                'zset' => $raw->execute(['ZRANGE', $key, '0', '-1', 'WITHSCORES']),
-                'set' => $raw->execute(['SMEMBERS', $key]),
-                'list' => $raw->execute(['LRANGE', $key, '0', '-1']),
-                default => null,
-            };
-            $pttl = $raw->execute(['PTTL', $key]);
-            self::assertIsInt($pttl);
-            $state[$key] = ['type' => $type, 'value' => $value, 'pttl' => $pttl];
+            $dump = $raw->execute(['DUMP', $key]);
+            self::assertIsString($dump);
+            $expiry = $raw->execute(['PEXPIRETIME', $key]);
+            self::assertTrue(is_int($expiry) || is_string($expiry));
+            $state[$key] = bin2hex($dump) . '@' . $expiry;
         }
 
         return $state;

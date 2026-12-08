@@ -53,7 +53,9 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * @param DeviceIdentityResolverInterface $deviceResolver Device identity resolver.
      * @param RateLimitStoreInterface $store Score, block, budget, and health store.
      * @param CircuitBreakerStoreInterface $circuitBreakerStore Circuit state store.
-     * @param DecayCalculator $decayCalculator Score decay service.
+     * @param DecayCalculator $decayCalculator Score decay service; its owned `HostClock` crossing is included in
+     *     this reader's adopted and acquired resource set alongside the stores and `$clock` (DEC-041), for both
+     *     Builder-composed and directly constructed readers.
      * @param ClockInterface $clock Source of observation timestamps.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is

@@ -226,6 +226,16 @@ final class RateLimiterBuilder
         return $this->composeRuntime();
     }
 
+    /**
+     * Compose the runtime graph with failure-atomic domain binding (DEC-041).
+     *
+     * Binds the runtime resource union before constructing entry classes and marks completion only after
+     * `CompositeRateLimiterRuntime` is constructed. On any incomplete unwind — including a thrown `Throwable`
+     * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by entry
+     * classes constructed by this call and then rolls back only this call's binding ledger. Pre-existing
+     * bindings and other live holders remain intact, and rollback for an active direct call is deferred until
+     * its last release.
+     */
     private function composeRuntime(): CompositeRateLimiterRuntimeInterface
     {
         $this->assertCapabilitiesSatisfied();
@@ -333,6 +343,17 @@ final class RateLimiterBuilder
         return $this->composeReader();
     }
 
+    /**
+     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock crossings (DEC-041).
+     *
+     * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its `HostClock` crossing is bound in
+     * the same resource union as the root store, E1 account view, and circuit-breaker store, then passes that exact
+     * pre-bound instance into `composeOperationalReader()`. Completion is marked only after
+     * `CompositeRateLimitOperationalReader` is constructed. On any incomplete unwind — including a thrown `Throwable`
+     * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by readers
+     * constructed by this call and then rolls back only this call's binding ledger. Pre-existing bindings and other
+     * live holders remain intact, and rollback for an active direct call is deferred until its last release.
+     */
     private function composeReader(): CompositeRateLimitOperationalReaderInterface
     {
         if (! $this->rateLimitStore instanceof OperationalReadOnlyStoreInterface) {
@@ -374,7 +395,14 @@ final class RateLimiterBuilder
     }
 
     /**
-     * @param list<object> $built the readers this build constructed, filled as each one is constructed
+     * Assemble the score and simple operational readers over the pre-bound graph resources.
+     *
+     * Reuses the `$decayCalculator` instance already bound by `composeReader()` so `RateLimitOperationalReader`
+     * adopts and acquires the exact same `HostClock` crossing included in the graph binding union.
+     *
+     * @param DecayCalculator $decayCalculator Pre-bound calculator instance created before `bindGraph()`.
+     * @param list<object> $built Readers constructed by this build, appended as each entry is instantiated so an
+     *     incomplete unwind releases only this call's adoptions.
      */
     private function composeOperationalReader(DeviceIdentityResolverInterface $deviceIdentityResolver, ClockInterface $clock, DecayCalculator $decayCalculator, array &$built, E1StoreBinding $accountBinding): CompositeRateLimitOperationalReaderInterface
     {
