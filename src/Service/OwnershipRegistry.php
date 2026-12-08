@@ -49,9 +49,11 @@ final class OwnershipRegistry
     }
 
     /**
-     * Deduplicated resources: stores and the other objects of a graph, by object identity. A clock is a resource only when it is the
-     * request clock (a package class that reports itself); a raw Host clock holds no per-call state and is left out by its ROLE (the
-     * `$clocks` argument), never by its type: an object passed as a store stays protected even if it also implements the clock interface.
+     * Deduplicated resources: stores and the other objects of a graph, by object identity. A clock passed in `$clocks` is expanded
+     * as a resource when it is a package-owned clock class that reports its own resources (such as `RequestScopedClock` or
+     * `HostClock`, listed in `PACKAGE_OWNED`); a raw Host clock holds no per-call state and is left out by its ROLE (the `$clocks`
+     * argument), never by its type: an object passed as a store or other collaborator stays protected even if it also implements
+     * the clock interface.
      *
      * @param array<int, object|null> $objects collaborators and stores: a package class is expanded through its own `ownedResources()`, any other object is a resource by identity
      * @param array<int, object> $selves the caller's own objects, taken as they are (never expanded, so a class cannot recurse into itself)

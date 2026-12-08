@@ -53,7 +53,13 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * @param DeviceIdentityResolverInterface $deviceResolver Device identity resolver.
      * @param RateLimitStoreInterface $store Score, block, budget, and health store.
      * @param CircuitBreakerStoreInterface $circuitBreakerStore Circuit state store.
-     * @param DecayCalculator $decayCalculator Score decay service.
+     * @param DecayCalculator $decayCalculator Score decay service; its reported package-owned clock resource(s) (such as
+     *     the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource) join this reader's
+     *     adopted and acquired resource set alongside the stores (DEC-041), for both Builder-composed and directly
+     *     constructed readers. A raw Host observation clock is not added to the resource set merely by being passed as
+     *     `$clock` (by clock role alone, never by object type or identity across other roles); an object also supplied
+     *     as a store or otherwise reported as an owned resource remains protected in that role. Direct observation
+     *     reads are marked against the owned store, while an already package-owned `$clock` is included.
      * @param ClockInterface $clock Source of observation timestamps.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is
@@ -64,8 +70,20 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *     empty or whitespace-only, and is likewise never trimmed or normalized.
      * @param ?E1StoreBinding $binding Internal Builder handoff of a closed, already validated root/view pair; never a Host option.
      * @throws RateLimiterException When $keySecret or $envScope is empty or
-     *     whitespace-only, or when a non-null $previousKeySecret is empty or
-     *     whitespace-only.
+     *     whitespace-only, when a non-null $previousKeySecret is empty or
+     *     whitespace-only, when direct construction's E1 capture on `$store`
+     *     fails (`E1KeyspaceStoreInterface` requiring a distinct, stable,
+     *     idempotent account view preserving root interfaces, or an invalid
+     *     internal `$binding` handoff that does not match `$store` or preserve
+     *     `RateLimitStoreInterface`), or when DEC-041 domain adoption fails.
+     *     Direct adoption inherits an existing compatible live domain from the
+     *     reader's resource set (stores, `$decayCalculator`'s reported
+     *     package-owned clock resources, and any already package-owned `$clock`)
+     *     or binds the default Fiber domain when none is bound, and rejects
+     *     mixed/incompatible live domains across resources or an active vacated
+     *     binding. When `$store` does not implement
+     *     `OperationalReadOnlyStoreInterface`, direct construction retains the
+     *     legacy `checkBlock()`/`getBudget()` fallback (DEC-012).
      */
     public function __construct(
         private readonly DeviceIdentityResolverInterface $deviceResolver,
@@ -97,7 +115,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
             throw new RateLimiterException('The account view must preserve the rate-limit storage role.');
         }
         $this->accountStore = $accountStore;
-        $this->resources = OwnershipRegistry::collect([$this->store, $this->accountStore, $this->circuitBreakerStore], [], [$this->clock]);
+        $this->resources = OwnershipRegistry::collect([$this->store, $this->accountStore, $this->circuitBreakerStore, $this->decayCalculator], [], [$this->clock]);
         $this->domain = OwnershipRegistry::adopt($this->resources, $this);
     }
 
@@ -112,6 +130,21 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * public `RateLimitOperationalReaderInterface` is unchanged, and this
      * concrete method does not itself enforce the pipeline's admission
      * capability guard.
+     *
+     * Exclusive ownership (DEC-041): two-phase acquisition over this reader's
+     * adopted resource set (stores, `$decayCalculator`'s reported package-owned
+     * clock resources, and any already package-owned observation-clock
+     * resources) — first a provider-free all-or-none reservation, then
+     * execution-context lookup under that reservation, then the owned read
+     * (before device resolver, policy getters, clock reads, or storage work),
+     * releasing ownership on unwind.
+     *
+     * @throws \Maatify\RateLimiter\Exception\OverlappingRequestException When
+     *     another call is already in flight on any resource shared with this
+     *     reader, refused before provider lookup or backend work (DEC-041).
+     * @throws RateLimiterException When the configured execution-context
+     *     provider throws during lookup (reservations are released and the
+     *     provider's `Throwable` is retained as previous).
      */
     public function read(
         RateLimitContextDTO $context,

@@ -128,8 +128,15 @@ final class RateLimiterBuilder
     /**
      * Use a Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler whose contexts
      * are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store of that scheduler:
-     * a store, clock or breaker is bound to one context domain, and building a graph over a resource already bound to another
-     * provider (or to the default domain) fails with a configuration error before anything is owned or called.
+     * a store, package-owned clock or breaker is bound to one context domain. During composition, pre-bind capability preflight (in
+     * `build()`) and E1 account-view capture (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root
+     * interfaces, with no backend I/O by a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in
+     * `build()` and on the rate-limit root in `buildOperationalReader()` — while `build()`'s conditional
+     * `SharedAdmissionConfigStoreInterface` check (when a proven pending permit limit is set on an active admission policy, DEC-049)
+     * runs in `admissionRuntime()` after `bindGraph()` and before returning the composite, rolling back this build's adoptions and
+     * binding ledger on failure. Binding validation itself is failure-atomic, so building a graph over a resource already bound to
+     * another provider (or to the default domain) fails with a `RateLimiterException` without binding any resource or running any
+     * protected operation.
      */
     public function withExecutionContextProvider(ExecutionContextProviderInterface $provider): self
     {
@@ -171,6 +178,12 @@ final class RateLimiterBuilder
      * package supplies no default value; the choice is the Host's and trades legitimate concurrency behind one source
      * (an office or carrier-grade NAT) against the number of simultaneous attempts one source may hold open.
      * Applies only when a registered policy declares the admission capability.
+     * When enabled alongside an active admission policy, `build()` additionally requires the rate-limit store to
+     * implement `SharedAdmissionConfigStoreInterface` (DEC-049); that conditional check runs inside
+     * `admissionRuntime()` after `bindGraph()` and before returning the composite, rejecting the build with
+     * `AdmissionConfigurationException` (a `RateLimiterException`) and rolling back this build's adoptions and
+     * binding ledger. When this limit is not configured (or no admission policy is registered),
+     * `SharedAdmissionConfigStoreInterface` is not required.
      *
      * The supported range is 1 to 9007199254740991 (`AdmissionBudgetsDTO::PROVEN_PENDING_PERMIT_LIMIT_MAX_DECIMAL`, the largest
      * integer Lua and Redis represent exactly). On 32-bit PHP the largest value an `int` can carry is `PHP_INT_MAX`, so the range
@@ -214,18 +227,46 @@ final class RateLimiterBuilder
     /**
      * Build one coherent runtime graph and return its composite public API.
      *
-     * The registered policy graph and configured generations are validated
-     * against the storage/runtime capabilities they semantically require
-     * before any runtime object is constructed (DEC-010 fail-fast).
+     * Pre-bind capability preflight (`assertCapabilitiesSatisfied()`, DEC-010)
+     * runs before `EvaluationPipeline`/`CircuitBreaker` creation and
+     * `bindGraph()`. Score composition then captures E1 account views
+     * (`E1KeyspaceStoreInterface`, requiring a distinct, stable, idempotent
+     * view preserving root interfaces with no backend I/O by a conforming
+     * view) on both the rate-limit and correlation roots before `bindGraph()`
+     * (DEC-046). After `bindGraph()` and before returning the composite,
+     * `admissionRuntime()` enforces the conditional
+     * `SharedAdmissionConfigStoreInterface` requirement when both an admission
+     * policy is active and a proven pending permit limit is configured
+     * (DEC-049; not required when off), rejecting the build with
+     * `AdmissionConfigurationException` and rolling back this build's
+     * adoptions and binding ledger. Domain binding (DEC-041) is
+     * failure-atomic: any incomplete unwind (including destruction of a
+     * suspended Fiber) releases only this build's constructed entry adoptions
+     * and rolls back only its own binding ledger.
      *
-     * @throws RateLimiterException when the configured stores lack a
-     *     capability the registered policy graph requires.
+     * @throws RateLimiterException when pre-bind capability preflight fails,
+     *     when E1 account-view capture fails, when any graph resource is
+     *     already bound to an incompatible context domain or an active vacated
+     *     binding (DEC-041), or when an active admission policy with a
+     *     configured proven pending permit limit lacks
+     *     `SharedAdmissionConfigStoreInterface` (`AdmissionConfigurationException`,
+     *     DEC-049).
      */
     public function build(): CompositeRateLimiterRuntimeInterface
     {
         return $this->composeRuntime();
     }
 
+    /**
+     * Compose the runtime graph with failure-atomic domain binding (DEC-041).
+     *
+     * Binds the runtime resource union before constructing entry classes and marks completion only after
+     * `CompositeRateLimiterRuntime` is constructed. On any incomplete unwind — including a thrown `Throwable`
+     * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by entry
+     * classes constructed by this call and then rolls back only this call's binding ledger. Pre-existing
+     * bindings and other live holders remain intact, and rollback for an active direct call is deferred until
+     * its last release.
+     */
     private function composeRuntime(): CompositeRateLimiterRuntimeInterface
     {
         $this->assertCapabilitiesSatisfied();
@@ -259,9 +300,11 @@ final class RateLimiterBuilder
             $this->contextProvider,
         );
 
-        // The entry classes this build constructed itself: when it fails, it releases what they adopted and only that.
-        /** @var list<object> $built filled as each entry class is constructed (the catch below runs after any of them) */
+        // The entry classes this build constructed itself: when it fails or unwinds without completing (including
+        // destruction of a suspended Fiber), it releases what they adopted and only that, then rolls back its binding.
+        /** @var list<object> $built filled as each entry class is constructed */
         $built = [];
+        $completed = false;
         try {
             $scoreRuntime = new RateLimiterEngine(
                 $deviceIdentityResolver,
@@ -285,15 +328,20 @@ final class RateLimiterBuilder
             );
             $built[] = $simpleRuntime;
 
-            return new CompositeRateLimiterRuntime($scoreRuntime, $simpleRuntime);
-        } catch (\Throwable $failure) {
-            // A build that fails after its resources were bound leaves no binding of its own behind: the holds of its own entry
-            // classes are released first, then its own binding is rolled back (undone only when nobody else stands on it).
-            foreach ($built as $entry) {
-                OwnershipRegistry::releaseAdoptions($entry);
+            $runtime = new CompositeRateLimiterRuntime($scoreRuntime, $simpleRuntime);
+            $completed = true;
+
+            return $runtime;
+        } finally {
+            if (! $completed) {
+                // A build that does not complete after its resources were bound leaves no binding of its own behind: the
+                // holds of its own entry classes are released first, then its own binding is rolled back (undone only
+                // when nobody else stands on it).
+                foreach ($built as $entry) {
+                    OwnershipRegistry::releaseAdoptions($entry);
+                }
+                OwnershipRegistry::rollback($binding);
             }
-            OwnershipRegistry::rollback($binding);
-            throw $failure;
         }
     }
 
@@ -312,20 +360,46 @@ final class RateLimiterBuilder
      * never uses. It also does not weaken or change build() or any of its
      * fail-fast behavior.
      *
-     * It does require the one capability Operational Read uses: the read-only
-     * block and budget reads of OperationalReadOnlyStoreInterface, which leave an
-     * expired key where it is (#185, F-185-26, DEC-032). A store without it fails
-     * here, with a message that names the interface; there is no fallback to
-     * checkBlock()/getBudget(), which delete an expired key as they read it.
+     * It requires `E1KeyspaceStoreInterface` on the rate-limit root (yielding a
+     * distinct, stable, idempotent E1 account view preserving root interfaces,
+     * with no backend I/O by a conforming view; DEC-046) and the read-only
+     * block and budget reads of `OperationalReadOnlyStoreInterface` on both the
+     * rate-limit root and its captured E1 account view, which leave an expired
+     * key where it is (#185, F-185-26, DEC-032). Invalid E1 capture or a root
+     * or captured view lacking `OperationalReadOnlyStoreInterface` fails here;
+     * there is no fallback to checkBlock()/getBudget(), which delete an expired
+     * key as they read it. Domain binding (DEC-041) is failure-atomic: any
+     * incomplete unwind (including destruction of a suspended Fiber) releases
+     * only this build's constructed reader adoptions and rolls back only its
+     * own binding ledger.
      *
-     * @throws RateLimiterException When the rate-limit store does not implement
-     *     OperationalReadOnlyStoreInterface.
+     * @throws RateLimiterException When the rate-limit store or its captured
+     *     E1 account view fails E1 capture (`E1KeyspaceStoreInterface`) or does
+     *     not implement `OperationalReadOnlyStoreInterface`, or when any reader
+     *     graph resource (including the decay calculator's reported
+     *     package-owned clock resource) is already bound to an incompatible
+     *     context domain or an active vacated binding (DEC-041).
      */
     public function buildOperationalReader(): CompositeRateLimitOperationalReaderInterface
     {
         return $this->composeReader();
     }
 
+    /**
+     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock resources (DEC-041).
+     *
+     * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its reported package-owned clock
+     * resource(s) (such as the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource)
+     * are bound in the same resource union as the root store, E1 account view, and circuit-breaker store — while a
+     * raw Host observation clock is not added merely by being passed in the clock role (by clock role alone; an
+     * object also supplied as a store or otherwise reported as an owned resource remains protected in that role, and
+     * an already package-owned clock is included) — and passes that same `DecayCalculator` instance into
+     * `composeOperationalReader()`. Completion is marked only after
+     * `CompositeRateLimitOperationalReader` is constructed. On any incomplete unwind — including a thrown `Throwable`
+     * or destruction of a suspended `Fiber` — the `finally` block releases only the adoptions held by readers
+     * constructed by this call and then rolls back only this call's binding ledger. Pre-existing bindings and other
+     * live holders remain intact, and rollback for an active direct call is deferred until its last release.
+     */
     private function composeReader(): CompositeRateLimitOperationalReaderInterface
     {
         if (! $this->rateLimitStore instanceof OperationalReadOnlyStoreInterface) {
@@ -334,38 +408,55 @@ final class RateLimiterBuilder
 
         $clock = $this->clock ?? new SystemClock(new DateTimeZone('UTC'));
         $deviceIdentityResolver = $this->deviceIdentityResolver ?? $this->defaultDeviceIdentityResolver();
-        // DEC-041: the readers' resources are the rate-limit store and the circuit-breaker store; their clock is the Host clock as before.
+        // DEC-041: the readers' resources are the rate-limit store, its account view, the circuit-breaker store, and
+        // the decay calculator's reported package-owned clock resource(s); a raw Host clock is not added by clock role alone.
         $accountBinding = E1StoreBinding::capture($this->rateLimitStore);
         if (! $accountBinding->view instanceof OperationalReadOnlyStoreInterface) {
             throw new RateLimiterException('Operational Read requires an account view implementing OperationalReadOnlyStoreInterface.');
         }
-        $binding = OwnershipRegistry::bindGraph(OwnershipRegistry::collect([$this->rateLimitStore, $accountBinding->view, $this->circuitBreakerStore], [], [$clock]), $this->contextProvider);
+        $decayCalculator = new DecayCalculator($clock);
+        $binding = OwnershipRegistry::bindGraph(
+            OwnershipRegistry::collect([$this->rateLimitStore, $accountBinding->view, $this->circuitBreakerStore, $decayCalculator], [], [$clock]),
+            $this->contextProvider,
+        );
 
-        /** @var list<object> $built filled as each entry class is constructed (the catch below runs after any of them) */
+        /** @var list<object> $built filled as each entry class is constructed */
         $built = [];
+        $completed = false;
         try {
-            return $this->composeOperationalReader($deviceIdentityResolver, $clock, $built, $accountBinding);
-        } catch (\Throwable $failure) {
-            // A reader build that fails after its stores were bound leaves no binding of its own behind (a binding that existed stays):
-            // the holds of the readers it constructed itself are released first.
-            foreach ($built as $entry) {
-                OwnershipRegistry::releaseAdoptions($entry);
+            $reader = $this->composeOperationalReader($deviceIdentityResolver, $clock, $decayCalculator, $built, $accountBinding);
+            $completed = true;
+
+            return $reader;
+        } finally {
+            if (! $completed) {
+                // A reader build that does not complete after its resources were bound leaves no binding of its own
+                // behind (a binding that existed stays): the holds of the readers it constructed itself are released first.
+                foreach ($built as $entry) {
+                    OwnershipRegistry::releaseAdoptions($entry);
+                }
+                OwnershipRegistry::rollback($binding);
             }
-            OwnershipRegistry::rollback($binding);
-            throw $failure;
         }
     }
 
     /**
-     * @param list<object> $built the readers this build constructed, filled as each one is constructed
+     * Assemble the score and simple operational readers over the pre-bound graph resources.
+     *
+     * Reuses the `$decayCalculator` instance created by `composeReader()` so `RateLimitOperationalReader` adopts and
+     * acquires the exact same package-owned clock resource(s) reported by that calculator and bound in the graph union.
+     *
+     * @param DecayCalculator $decayCalculator Calculator instance whose reported clock resource(s) were included in `bindGraph()`.
+     * @param list<object> $built Readers constructed by this build, appended as each entry is instantiated so an
+     *     incomplete unwind releases only this call's adoptions.
      */
-    private function composeOperationalReader(DeviceIdentityResolverInterface $deviceIdentityResolver, ClockInterface $clock, array &$built, E1StoreBinding $accountBinding): CompositeRateLimitOperationalReaderInterface
+    private function composeOperationalReader(DeviceIdentityResolverInterface $deviceIdentityResolver, ClockInterface $clock, DecayCalculator $decayCalculator, array &$built, E1StoreBinding $accountBinding): CompositeRateLimitOperationalReaderInterface
     {
         $scoreReader = new RateLimitOperationalReader(
             $deviceIdentityResolver,
             $this->rateLimitStore,
             $this->circuitBreakerStore,
-            new DecayCalculator($clock),
+            $decayCalculator,
             $clock,
             $this->config->keySecret(),
             $this->config->environmentScope(),
@@ -402,12 +493,15 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Reject an incompatible production graph before any runtime object is
-     * constructed (DEC-010). Each check is a semantic requirement derived
-     * from the registered policies and configured generations, never from a
-     * preset name or backend identity.
+     * Run pre-bind capability preflight before `EvaluationPipeline`/`CircuitBreaker`
+     * construction and `bindGraph()` (DEC-010). Each check is a semantic
+     * requirement derived from the registered policies and configured
+     * generations, never from a preset name or backend identity. The
+     * conditional `SharedAdmissionConfigStoreInterface` check for an active
+     * proven pending permit limit (DEC-049) runs later in `admissionRuntime()`
+     * before returning the composite, with rollback on failure.
      *
-     * @throws RateLimiterException when a required typed capability is absent.
+     * @throws RateLimiterException when a required pre-bind typed capability is absent.
      */
     private function assertCapabilitiesSatisfied(): void
     {
@@ -484,10 +578,18 @@ final class RateLimiterBuilder
     }
 
     /**
-     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-048, DEC-049): constructed only when a registered
-     * policy declares `PolicyCapabilityEnum::ADMISSION_RESERVATION`, with the package constants, the configured outer key
-     * secret, binding key secret, and explicit trust domain + state secret. Any other composition has no admission runtime
-     * and behaves exactly as before. The capability assertion has already required the permit store and admission config.
+     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-048, DEC-049): constructed inside
+     * `composeRuntime()`'s rollback-guarded `try`/`finally` (after `bindGraph()` and before returning the composite)
+     * only when a registered policy declares `PolicyCapabilityEnum::ADMISSION_RESERVATION`, with the package constants,
+     * the configured outer key secret, binding key secret, and explicit trust domain + state secret. Any other
+     * composition has no admission runtime and behaves exactly as before. Pre-bind capability preflight has already
+     * required the permit store and admission config; when `$this->provenPendingPermitLimit !== null`, this method
+     * enforces `SharedAdmissionConfigStoreInterface` (not required when the limit is off) and throws
+     * `AdmissionConfigurationException` on failure so `composeRuntime()` rolls back this build's adoptions and
+     * binding ledger before returning.
+     *
+     * @throws AdmissionConfigurationException when an active admission policy has a configured proven pending permit
+     *     limit and the rate-limit store does not implement `SharedAdmissionConfigStoreInterface` (DEC-049).
      */
     private function admissionRuntime(ClockInterface $clock): ?AdmissionRuntime
     {

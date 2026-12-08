@@ -17,8 +17,8 @@ final class OverlappingRequestException extends RateLimiterException
     public function __construct(public readonly string $entry, ?\Throwable $previous = null)
     {
         parent::__construct(
-            "Overlapping call refused at '{$entry}': another call is in flight on this runtime graph or on a store it shares. "
-            . 'Use one runtime graph (with its own store object) per concurrent execution context, or wait for the call in flight to finish.',
+            "Overlapping call refused at '{$entry}': another call is in flight on this runtime graph or on a shared owned resource (such as a store or package-owned clock resource). "
+            . 'Use one graph with its own store and package-owned resources per concurrent execution context, or wait for the call in flight to finish.',
             0,
             $previous,
         );
