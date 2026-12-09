@@ -4167,8 +4167,9 @@ LUA;
      * The outer reply must be an exact 2-element list `[deltaJson, innerResult]` (D68); `deltaJson` is decoded with
      * `$associative = false` so non-empty JSON objects (including sequential numeric keys) and object-shaped pairs are
      * rejected while empty `{}`/`[]` deltas remain valid, every pair key must be declared in `$keys` and unique within
-     * the delta, and an internal `{"incomplete":true}` marker from a `pcall`-wrapped live-load failure (D67) is raised
-     * as a failure without importing any delta. Dispatch or import failures retain the same first Throwable for this
+     * the delta, and an internal `{"incomplete":true}` marker from a `pcall`-wrapped live-load failure (D67) raises an
+     * adapter-constructed non-backend `RateLimiterException` without importing any delta (distinct from an executor-thrown
+     * exception, which propagates unchanged per DEC-018). Dispatch or import failures retain the same first Throwable for this
      * outer attempt (DEC-051); pre-dispatch serialization is outside that boundary. Backend failure keeps its separate
      * first-backend precedence.
      *

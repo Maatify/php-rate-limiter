@@ -275,24 +275,25 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
             return [$r1->count, $r2->count, $r2->members, $r3->count, $r3->accepted];
         });
 
-        // 5. Subsequent rejection after staging binary held writes inside transactRequest() must leave no partial held save.
-        $abortBefore = $this->executor->execute(['KEYS', '*d104-abort*']);
+        // 5. Subsequent rejection after staging binary held writes inside transactRequest() must leave no partial held save
+        // across the entire overlay namespace (data keys, metadata keys, and expiries).
+        $beforeAbort = $this->state('diff-overlay');
+        $stagedDistinctCount = null;
+        $stagedSnapshotCount = null;
         $caughtAbort = null;
         try {
-            $this->overlay->transactRequest(function () use ($now): void {
-                $this->overlay->addDistinctAt('d104-abort', "\xff\xee", 600, $now);
-                $this->overlay->addDistinctBoundedWithSnapshotAt('d104-abort-snap', "\xc3\x28", 600, 4, $now);
+            $this->overlay->transactRequest(function () use ($now, &$stagedDistinctCount, &$stagedSnapshotCount): void {
+                $stagedDistinctCount = $this->overlay->addDistinctAt('d104-abort', "\xff\xee", 600, $now);
+                $stagedSnapshotCount = $this->overlay->addDistinctBoundedWithSnapshotAt('d104-abort-snap', "\xc3\x28", 600, 4, $now)->count;
                 throw new \RuntimeException('abort after binary held writes');
             });
         } catch (\RuntimeException $e) {
             $caughtAbort = $e;
         }
+        self::assertSame(1, $stagedDistinctCount);
+        self::assertSame(1, $stagedSnapshotCount);
         self::assertSame('abort after binary held writes', $caughtAbort->getMessage());
-        self::assertSame($abortBefore, $this->executor->execute(['KEYS', '*d104-abort*']));
-        $abortKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'diff-overlay') . ':distinct:' . hash('sha256', 'd104-abort');
-        $abortSnapKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'diff-overlay') . ':distinct:' . hash('sha256', 'd104-abort-snap');
-        self::assertSame(0, $this->executor->execute(['EXISTS', $abortKey]));
-        self::assertSame(0, $this->executor->execute(['EXISTS', $abortSnapKey]));
+        self::assertSame($beforeAbort, $this->state('diff-overlay'));
     }
 
     public function testHardBlocksLifecycleAndGenerationScoresBehaveAsTheScripts(): void

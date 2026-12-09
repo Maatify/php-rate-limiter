@@ -561,7 +561,9 @@ The operational reader derives only the real enforcement keys for the supplied c
 ### Request read-set completeness and error identity (DEC-051)
 
 A caught failed step does not authorize saving when its required reads cannot be proved. The official Redis adapter
-records the first unchanged non-backend error from overlay dispatch or reply/delta import, stages the entire delta
+records the first non-backend error from overlay dispatch or reply/delta import (propagating executor-thrown exceptions
+unchanged per DEC-018, and raising an adapter-constructed non-backend `RateLimiterException` for malformed overlay
+envelopes/deltas or tagged incomplete live-load replies), validates and stages the entire delta
 before publishing it, and refuses a normal callback return with that first error without verify/retry/commit. An observed
 backend failure followed by normal return throws the first backend failure; with observed backend, a later callback
 Throwable is thrown unchanged without verify/retry (F-G4-07). Explicit backend/overlap also bypass verification.

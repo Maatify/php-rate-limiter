@@ -201,12 +201,10 @@ paths, the PHP decoder rejects it with an adapter-generated non-backend
 `RateLimiterException` (which cannot recover original server error text) rather
 than an ordinary miss or conflict; neither outcome proves storage rollback, and
 inside `transactRequest()` a bare `false` at the outer overlay envelope (or any
-malformed outer list, non-empty JSON object / invalid delta entry, undeclared or
-duplicate delta key, or an internal `{"incomplete":true}` live-load failure
-marker from a `pcall`-wrapped read) is an incomplete-overlay failure (DEC-051)
-rejected all-or-none before delta import, while a malformed semantic reply after
-a complete overlay delta follows DEC-051's outward failure/verification
-precedence. On reads, core score fields, `generation`, and `expiresAt` are
+malformed outer envelope/delta or incomplete live-load step) is an
+incomplete-overlay failure (DEC-051) rejected all-or-none before delta import,
+while a malformed semantic reply after a complete overlay delta follows
+DEC-051's outward failure/verification precedence. On reads, core score fields, `generation`, and `expiresAt` are
 validated on the selected source before logical expiry is judged, whereas
 lifecycle evidence is inspected only after the selected source passes physical
 liveness and logical expiry checks (a logically expired read returns `null`
@@ -420,8 +418,11 @@ A runtime graph, together with the store objects and package-owned resources it 
 Catching a step failure does not permit saving when that step did not supply a trustworthy read set. A custom store that
 can prove the reads need not adopt the official adapter's private mechanism.
 
-The bundled Redis store remembers the first non-backend error from overlay dispatch or reply/delta import, without
-wrapping or reclassifying it. Delta entries are validated and imported together; a malformed delta's valid prefix never
+The bundled Redis store remembers the first non-backend error from overlay dispatch or reply/delta import: an exception
+raised directly by the Host executor propagates unchanged (DEC-018), whereas a malformed overlay envelope/delta or a
+tagged incomplete live-load reply (such as a `pcall`-wrapped circuit read failing to load live state) raises an
+adapter-constructed non-backend `RateLimiterException`. Delta entries are validated (exact outer shape, declared unique
+keys, non-object entries) and imported together; a malformed delta's valid prefix never
 becomes trusted state. On normal callback return, an observed backend failure takes precedence (F-G4-07); otherwise the
 same first incomplete-step error is thrown without verify, retry or commit, even with no held writes. Root/E1/nested and
 admission overlay operations share this boundary; each outer attempt and root clone starts without transient failure.
