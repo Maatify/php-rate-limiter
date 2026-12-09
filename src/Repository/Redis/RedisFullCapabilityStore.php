@@ -4164,8 +4164,13 @@ LUA;
     /**
      * Run one store script against the request overlay: no write reaches Redis,
      * and the changed or newly read key states are published together after the complete delta validates.
-     * Dispatch or import failures retain the same first Throwable for this outer attempt (DEC-051); pre-dispatch
-     * serialization is outside that boundary. Backend failure keeps its separate first-backend precedence.
+     * The outer reply must be an exact 2-element list `[deltaJson, innerResult]` (D68); `deltaJson` is decoded with
+     * `$associative = false` so non-empty JSON objects (including sequential numeric keys) and object-shaped pairs are
+     * rejected while empty `{}`/`[]` deltas remain valid, every pair key must be declared in `$keys` and unique within
+     * the delta, and an internal `{"incomplete":true}` marker from a `pcall`-wrapped live-load failure (D67) is raised
+     * as a failure without importing any delta. Dispatch or import failures retain the same first Throwable for this
+     * outer attempt (DEC-051); pre-dispatch serialization is outside that boundary. Backend failure keeps its separate
+     * first-backend precedence.
      *
      * @param list<string> $keys
      * @param list<int|string|float> $args
@@ -4187,24 +4192,50 @@ LUA;
         );
         try {
             $reply = $this->command($command);
-            if (! is_array($reply) || ! array_is_list($reply) || $reply === [] || ! is_string($reply[0])) {
+            if (! is_array($reply) || ! array_is_list($reply) || count($reply) !== 2 || ! is_string($reply[0])) {
                 throw new RateLimiterException('Malformed request overlay response.');
             }
-            $changes = json_decode($reply[0], true, 512, JSON_THROW_ON_ERROR);
-            if (! is_array($changes)) {
+            // Decode with associative=false to preserve JSON array vs JSON object distinction (D68).
+            $decoded = json_decode($reply[0], false, 512, JSON_THROW_ON_ERROR);
+            if ($decoded instanceof \stdClass) {
+                $props = get_object_vars($decoded);
+                if ($props === ['incomplete' => true]) {
+                    $inner = $reply[1];
+                    if (is_array($inner) && array_is_list($inner) && count($inner) === 2 && $inner[0] === 'error' && is_string($inner[1])) {
+                        throw new RateLimiterException($inner[1]);
+                    }
+                    throw new RateLimiterException('Incomplete request overlay read set.');
+                }
+                if ($props !== []) {
+                    throw new RateLimiterException('Malformed request overlay changes.');
+                }
+                $changes = [];
+            } elseif (is_array($decoded)) {
+                $changes = $decoded;
+            } else {
                 throw new RateLimiterException('Malformed request overlay changes.');
             }
             // Publish only a completely validated delta. Its valid prefix is not a trusted read set on failure.
+            $allowedKeys = array_flip($keys);
+            $seenKeys = [];
             $next = $this->heldRequestState();
             foreach ($changes as $change) {
-                if (! is_array($change) || ! isset($change[0], $change[1]) || ! is_string($change[0]) || ! is_string($change[1])) {
+                if (
+                    ! is_array($change)
+                    || count($change) !== 2
+                    || ! is_string($change[0] ?? null)
+                    || ! is_string($change[1] ?? null)
+                    || ! isset($allowedKeys[$change[0]])
+                    || isset($seenKeys[$change[0]])
+                ) {
                     throw new RateLimiterException('Malformed request overlay change.');
                 }
+                $seenKeys[$change[0]] = true;
                 $next[$change[0]] = $change[1];
             }
             $this->root()->requestState = $next;
 
-            return $reply[1] ?? null;
+            return $reply[1];
         } catch (BackendFailureException $exception) {
             $this->root()->requestBackendFailure ??= $exception;
 

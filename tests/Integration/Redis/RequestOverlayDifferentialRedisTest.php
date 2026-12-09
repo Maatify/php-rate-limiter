@@ -225,6 +225,76 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
         }));
     }
 
+    /** D104: direct/held parity for arbitrary opaque byte members including multi-step resume, rotation, snapshot, and abort. */
+    public function testRequestOverlayPreservesOpaqueByteMembersAcrossSingleStepMultiStepRotationAndAbort(): void
+    {
+        $now = self::NOW;
+
+        // 1. Single-step parity for non-UTF-8, duplicate, NUL, valid UTF-8, ASCII, and bounded snapshot.
+        $this->both('non-utf8 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
+        $this->both('non-utf8 0xc3 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3", 600, $now));
+        $this->both('duplicate 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
+        $this->both('nul byte member', fn($s) => $s->addDistinctAt('d104-distinct', "a\x00b", 600, $now));
+        $this->both('valid utf8 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3\xa9", 600, $now));
+        $this->both('ascii member', fn($s) => $s->addDistinctAt('d104-distinct', 'member', 600, $now));
+
+        $this->both('bounded snapshot 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+        $this->both('bounded snapshot 0xc3', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xc3", 600, 4, $now));
+        $this->both('bounded snapshot nul', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\x00", 600, 4, $now));
+        $this->both('bounded snapshot duplicate 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+
+        // 2. Direct seed of non-UTF-8 bytes followed by held read/mutation.
+        $this->direct->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
+        $this->overlay->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
+        $this->both('held read/mutate over direct non-utf8 seed', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xc3\x28", 600, 3, $now));
+
+        // 3. Multi-step resume inside ONE transaction: step 1 encodes binary state, step 2 & 3 decode/mutate/re-encode before commit.
+        $this->both('multi-step binary distinct and snapshot in one transaction', static function (RedisFullCapabilityStore $s) use ($now): array {
+            $c1 = $s->addDistinctAt('d104-multi', "\xff\x01", 600, $now);
+            $c2 = $s->addDistinctAt('d104-multi', "\xff\x02", 600, $now + 1);
+            $c3 = $s->addDistinctAt('d104-multi', "\xff\x01", 600, $now + 2);
+            $snap1 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xc3\x28", 600, 4, $now);
+            $snap2 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xff\x80", 600, 4, $now + 1);
+            $snap3 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xc3\x28", 600, 4, $now + 2);
+
+            return [$c1, $c2, $c3, $snap1->count, $snap2->count, $snap3->count, $snap3->members];
+        });
+
+        // 4. Multi-step binary rotation and snapshot across previous + current generations inside ONE transaction.
+        $this->surgery(function (\Closure $key): void {
+            $this->executor->execute(['SADD', $key('distinct', 'd104-rot-prev'), "\xff\xaa", "\xc3\xbb"]);
+            $this->executor->execute(['EXPIRE', $key('distinct', 'd104-rot-prev'), '500']);
+            $this->executor->execute(['HSET', $key('distinct-meta', 'd104-rot-prev'), 'expiresAt', (string) (self::NOW + 500)]);
+            $this->executor->execute(['EXPIRE', $key('distinct-meta', 'd104-rot-prev'), '500']);
+        });
+        $this->both('multi-step binary rotation and snapshot in one transaction', static function (RedisFullCapabilityStore $s): array {
+            $r1 = $s->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds('d104-rot-cur', 'd104-rot-bridge', 'd104-rot-prev', "\xfe\x01", "\xff\xaa", 600, 5, self::ms(1));
+            $r2 = $s->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds('d104-rot-cur', 'd104-rot-bridge', 'd104-rot-prev', "\xfe\x02", "\xfe\x99", 600, 5, self::ms(2));
+            $r3 = $s->addDistinctBoundedAcrossRotationAtMilliseconds('d104-rot2-cur', 'd104-rot2-bridge', 'd104-rot-prev', "\x80\x81", "\xc3\xbb", 600, 5, self::ms(3));
+
+            return [$r1->count, $r2->count, $r2->members, $r3->count, $r3->accepted];
+        });
+
+        // 5. Subsequent rejection after staging binary held writes inside transactRequest() must leave no partial held save.
+        $abortBefore = $this->executor->execute(['KEYS', '*d104-abort*']);
+        $caughtAbort = null;
+        try {
+            $this->overlay->transactRequest(function () use ($now): void {
+                $this->overlay->addDistinctAt('d104-abort', "\xff\xee", 600, $now);
+                $this->overlay->addDistinctBoundedWithSnapshotAt('d104-abort-snap', "\xc3\x28", 600, 4, $now);
+                throw new \RuntimeException('abort after binary held writes');
+            });
+        } catch (\RuntimeException $e) {
+            $caughtAbort = $e;
+        }
+        self::assertSame('abort after binary held writes', $caughtAbort->getMessage());
+        self::assertSame($abortBefore, $this->executor->execute(['KEYS', '*d104-abort*']));
+        $abortKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'diff-overlay') . ':distinct:' . hash('sha256', 'd104-abort');
+        $abortSnapKey = 'maatify:rate-limiter:v1:' . hash('sha256', 'diff-overlay') . ':distinct:' . hash('sha256', 'd104-abort-snap');
+        self::assertSame(0, $this->executor->execute(['EXISTS', $abortKey]));
+        self::assertSame(0, $this->executor->execute(['EXISTS', $abortSnapKey]));
+    }
+
     public function testHardBlocksLifecycleAndGenerationScoresBehaveAsTheScripts(): void
     {
         $now = self::NOW;

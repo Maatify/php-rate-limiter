@@ -200,9 +200,13 @@ throwing) or any other malformed raw command reply on these command-specific
 paths, the PHP decoder rejects it with an adapter-generated non-backend
 `RateLimiterException` (which cannot recover original server error text) rather
 than an ordinary miss or conflict; neither outcome proves storage rollback, and
-inside `transactRequest()` a bare `false` at the outer overlay envelope is an
-incomplete-overlay failure while a malformed semantic reply after a complete
-overlay delta follows DEC-051's outward failure/verification precedence. On reads, core score fields, `generation`, and `expiresAt` are
+inside `transactRequest()` a bare `false` at the outer overlay envelope (or any
+malformed outer list, non-empty JSON object / invalid delta entry, undeclared or
+duplicate delta key, or an internal `{"incomplete":true}` live-load failure
+marker from a `pcall`-wrapped read) is an incomplete-overlay failure (DEC-051)
+rejected all-or-none before delta import, while a malformed semantic reply after
+a complete overlay delta follows DEC-051's outward failure/verification
+precedence. On reads, core score fields, `generation`, and `expiresAt` are
 validated on the selected source before logical expiry is judged, whereas
 lifecycle evidence is inspected only after the selected source passes physical
 liveness and logical expiry checks (a logically expired read returns `null`
