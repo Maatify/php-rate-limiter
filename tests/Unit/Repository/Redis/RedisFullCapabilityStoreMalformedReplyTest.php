@@ -521,6 +521,41 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
                 $this->storeReturning(['0'])
                     ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 9_007_199_254_740_991 - self::NOW, 3600, 2, 600, 86400, self::NOW)->applied,
             );
+
+            // R14 (D41): when applied publication declares newCycle=true, HARD_BLOCK guarantees latestCycle >= now and
+            // enforces latestCycle + cycleWindowSeconds <= 9007199254740991 before write; exact boundary is accepted,
+            // first value above boundary is rejected, while ordinary [0]/['0'] conflict and applied retained-block
+            // newCycle=false remain valid.
+            $cycleWindowAtMax = 9_007_199_254_740_991 - self::NOW;
+            $cycleWindowAboveMax = $cycleWindowAtMax + 1;
+
+            $newCycleAtMax = $this->storeReturning([1, 1, 0, 0, self::NOW + 60, 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 2])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, $cycleWindowAtMax, 2, 600, 86400, self::NOW);
+            self::assertTrue($newCycleAtMax->applied);
+            self::assertTrue($newCycleAtMax->cycle?->newCycle);
+
+            try {
+                $this->storeReturning([1, 1, 0, 0, self::NOW + 60, 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 2])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, $cycleWindowAboveMax, 2, 600, 86400, self::NOW);
+                self::fail('Expected RateLimiterException when newCycle=true and now + cycleWindowSeconds exceeds 2^53 - 1.');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+
+            self::assertFalse(
+                $this->storeReturning([0])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, $cycleWindowAboveMax, 2, 600, 86400, self::NOW)->applied,
+            );
+            self::assertFalse(
+                $this->storeReturning(['0'])
+                    ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, $cycleWindowAboveMax, 2, 600, 86400, self::NOW)->applied,
+            );
+
+            $retainedNoNewCycleAboveWindow = $this->storeReturning([0, 1, 0, 0, self::NOW + 30, 1, self::LIFECYCLE_ID, self::NOW + 3600, 1, 3])
+                ->blockWithPunishmentLifecycleTrackingAt('k', null, 1, self::LIFECYCLE_ID, 2, 60, $cycleWindowAboveMax, 2, 600, 86400, self::NOW);
+            self::assertTrue($retainedNoNewCycleAboveWindow->applied);
+            self::assertFalse($retainedNoNewCycleAboveWindow->cycle?->newCycle);
+            self::assertSame(3, $retainedNoNewCycleAboveWindow->block?->level);
         }
     }
 

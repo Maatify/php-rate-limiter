@@ -3407,7 +3407,12 @@ LUA;
             || $blockLevel < $level
             || $blockLevel > 6
             || ($blockLevel === $level && ($requestedBlockExpiry === null || $blockExpiry < $requestedBlockExpiry))
-            || ($newCycle && ($blockLevel !== $level || $requestedBlockExpiry === null || $blockExpiry !== $requestedBlockExpiry))
+            || ($newCycle && (
+                $blockLevel !== $level
+                || $requestedBlockExpiry === null
+                || $blockExpiry !== $requestedBlockExpiry
+                || $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $cycleWindowSeconds), CallerTimeMilliseconds::MAXIMUM) > 0
+            ))
         ) {
             throw new RateLimiterException('Malformed punishment lifecycle transition state.');
         }
