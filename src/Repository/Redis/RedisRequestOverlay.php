@@ -13,15 +13,18 @@ namespace Maatify\RateLimiter\Repository\Redis;
  * live state once per key, keeps every later read and write in the overlay,
  * and never issues a write command. If a live-state load fails inside a
  * `redis.pcall`-wrapped call (such as `CIRCUIT_READ` hitting an unsupported
- * key type), the overlay emits an explicit `{"incomplete":true}` marker
- * instead of a partial delta so PHP records an incomplete-overlay failure
- * (DEC-051, D67). Serialized entries containing non-UTF-8 raw bytes are
- * transported inside an ASCII hex envelope carrying the dirty flag `d`, and
- * decoded back to exact bytes on subsequent steps and at commit (D104). Each
- * evaluation returns a 2-element `[deltaJson, result]` reply; when the whole
- * request has been evaluated, one commit script compares every key it read
- * with the state it was built on, and only if all of them still match applies
- * every change in one batch.
+ * key type or ACL refusal) and the script returns a tagged result, the overlay
+ * emits an explicit `{"incomplete":true}` marker inside the normal 2-element
+ * `[deltaJson, result]` envelope instead of a partial delta so PHP records an
+ * incomplete-overlay failure (DEC-051, D67); an uncaught script/live-load
+ * error or top-level Redis error table exits directly as a Redis error reply
+ * instead of an envelope. Serialized entries containing non-UTF-8 raw bytes
+ * are transported inside an ASCII hex envelope carrying the dirty flag `d`,
+ * and decoded back to exact bytes on subsequent steps and at commit (D104).
+ * When the whole request has been evaluated and at least one held entry is
+ * dirty, one commit script compares every key the request read with the state
+ * it was built on, and only if all of them still match applies every change in
+ * one batch.
  *
  * @internal
  */

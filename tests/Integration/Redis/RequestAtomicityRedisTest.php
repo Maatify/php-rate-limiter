@@ -1732,7 +1732,7 @@ final class RequestAtomicityRedisTest extends TestCase
         yield 'valid prefix followed by malformed suffix' => ['malformed-suffix'];
     }
 
-    /** D68: reject malformed overlay envelopes/deltas atomically before publishing any prefix, preserving prior trusted state. */
+    /** D68: reject malformed overlay envelopes/deltas, preserve prior trusted state, and block verify/commit. */
     #[DataProvider('malformedOverlayEnvelopeCases')]
     public function testMalformedOverlayEnvelopeIsRejectedBeforeImportAndBlocksCommit(string $case): void
     {
@@ -1790,7 +1790,7 @@ final class RequestAtomicityRedisTest extends TestCase
                     $first ??= $error;
                 }
                 // Prior trusted state from step 1 remains intact while step 2 failed and commit is blocked.
-                // (Non-insertion of a rejected step's valid prefix into verifyKeys is proved by testPartialDeltaPrefixNeverEntersVerifyOrCommit above.)
+                // (Non-insertion of a rejected step's valid prefix into verifyKeys is proved by testMalformedOverlayResponseIsIncompleteAndDeltaImportIsAllOrNone case 'prefix-throw'.)
                 $priorReadAfterFailure = $store->get('d68-prior')?->value;
 
                 return 'normal return';
