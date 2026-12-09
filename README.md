@@ -75,10 +75,22 @@ for a complete in-memory assembly.
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
+// Non-standalone integration excerpt: Host supplies secrets, store, and emitter.
+// The store must satisfy build() preflight and E1KeyspaceStoreInterface
+// (RedisFullCapabilityStore does; a custom store implementing only
+// FullCapabilityStoreInterface must also implement E1KeyspaceStoreInterface,
+// SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, and
+// CircuitBreakerStateCasStoreInterface).
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var BlockPolicyInterface|null $customPolicy */
 
 $config = new RateLimiterConfig(
     keySecret: $activeKeySecret,
@@ -86,13 +98,15 @@ $config = new RateLimiterConfig(
     environmentScope: 'production',
 );
 
-$limiter = RateLimiterBuilder::fromFullCapabilityStore(
+$builder = RateLimiterBuilder::fromFullCapabilityStore(
     $config,
     $fullCapabilityStore,
     $failureSignalEmitter,
-)
-    ->withPolicy($customPolicy) // Optional typed policy extension.
-    ->build();
+);
+if ($customPolicy !== null) {
+    $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
+}
+$limiter = $builder->build();
 ```
 
 For the official Redis adapter, construct `RedisFullCapabilityStore` with the
@@ -108,12 +122,23 @@ lower-level multi-store constructor:
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Command\RateLimitCommand;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
+// Non-standalone integration excerpt: Host supplies secrets, stores, and emitter.
+// The constructor parameter types are the base interfaces, which are not sufficient
+// alone for build(): the supplied stores must also satisfy E1KeyspaceStoreInterface
+// and the Builder capability preflight for the active policy graph (see
+// RATE_LIMITER_PACKAGE_REFERENCE.md#build-time-capability-preflight-dec-010).
 /** @var RateLimitStoreInterface $rateLimitStore */
 /** @var CorrelationStoreInterface $correlationStore */
 /** @var CircuitBreakerStoreInterface $circuitBreakerStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig($activeKeySecret, $activeFingerprintSecret, 'production'),

@@ -16,7 +16,7 @@ only the current `/64` K1 or `/64 + UA` K2 state.
 ## Requirements
 
 - PHP <code>^8.4</code>.
-- PHP extensions <code>filter</code>, <code>hash</code>, <code>json</code>, and <code>pcre</code>.
+- PHP extensions <code>date</code>, <code>filter</code>, <code>hash</code>, <code>json</code>, <code>pcre</code>, and <code>random</code>.
 - <code>maatify/exceptions</code> <code>^1.0</code>.
 - <code>maatify/shared-common</code> <code>^1.0</code>.
 - A Host-provided `FailureSignalEmitterInterface` and either the optional official Redis store with a Host-supplied command executor/client lifecycle or Host implementations of the storage contracts listed in [Integration Boundaries](#integration-boundaries).
@@ -39,10 +39,24 @@ identity resolver, and three policy presets.
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
+// Non-standalone integration excerpt: Host supplies secrets, store, and emitter.
+// FullCapabilityStoreInterface alone is not sufficient for build(): the concrete
+// store must also implement E1KeyspaceStoreInterface,
+// SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, and
+// CircuitBreakerStateCasStoreInterface (RedisFullCapabilityStore implements all
+// of them; see Build-time capability preflight in RATE_LIMITER_PACKAGE_REFERENCE.md).
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var string|null $previousKeySecret */
+/** @var string|null $previousFingerprintSecret */
+/** @var BlockPolicyInterface|null $customPolicy */
 
 $config = new RateLimiterConfig(
     keySecret: $activeKeySecret,
@@ -52,13 +66,15 @@ $config = new RateLimiterConfig(
     previousFingerprintSecret: $previousFingerprintSecret,
 );
 
-$limiter = RateLimiterBuilder::fromFullCapabilityStore(
+$builder = RateLimiterBuilder::fromFullCapabilityStore(
     $config,
     $fullCapabilityStore,
     $failureSignalEmitter,
-)
-    ->withPolicy($customPolicy) // Optional typed policy extension.
-    ->build();
+);
+if ($customPolicy !== null) {
+    $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
+}
+$limiter = $builder->build();
 ```
 
 For the official Redis adapter, construct `RedisFullCapabilityStore` with the
@@ -82,11 +98,24 @@ lower-level multi-store constructor:
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
+// Non-standalone integration excerpt: Host supplies secrets, stores, and emitter.
+// The base store interfaces in the constructor signature are not sufficient alone
+// for build(): the concrete stores must also satisfy E1KeyspaceStoreInterface and
+// the Builder capability preflight (including rotation and BudgetSeedStoreInterface
+// capabilities whenever previousKeySecret or previousFingerprintSecret is non-null).
 /** @var RateLimitStoreInterface $rateLimitStore */
 /** @var CorrelationStoreInterface $correlationStore */
 /** @var CircuitBreakerStoreInterface $circuitBreakerStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var string|null $previousKeySecret */
+/** @var string|null $previousFingerprintSecret */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig(
@@ -159,12 +188,33 @@ separately designed and approved migration contract before implementation.
 Beside the score-based model above, the package owns a first-class generic/simple fixed-window throttling capability (see `docs/SIMPLE_THROTTLING.md` for the complete contract). It answers a common, narrower requirement — allow up to N events in an interval, then deny until that interval ends — without translating the request into score thresholds, decay, or the progressive penalty ladder.
 
 ```php
+use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\FixedWindowThrottlePolicy;
+use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
+
+// Non-standalone integration excerpt: Host supplies config, stores satisfying
+// build() preflight and E1KeyspaceStoreInterface (not base interfaces alone),
+// emitter, and non-blank customer subject.
+/** @var RateLimiterConfig $config */
+/** @var RateLimitStoreInterface $rateLimitStore */
+/** @var CorrelationStoreInterface $correlationStore */
+/** @var CircuitBreakerStoreInterface $circuitBreakerStore */
+/** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $customerId */
 
 $limiter = (new RateLimiterBuilder($config, $rateLimitStore, $correlationStore, $circuitBreakerStore, $failureSignalEmitter))
     ->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy(
         name: 'checkout_attempts',
         limit: 3,
+        intervalSeconds: 60,
+    ))
+    ->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy(
+        name: 'api_cost',
+        limit: 10,
         intervalSeconds: 60,
     ))
     ->build();
@@ -173,7 +223,7 @@ $result = $limiter->consume('checkout_attempts', $customerId);
 $weightedResult = $limiter->consume('api_cost', $customerId, 5);
 ```
 
-`$limiter->consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO` is the one atomic enforcement operation exposed by the current simple-throttling contract. The cost must be positive, defaults to `1`, is supplied per consume, and is not part of state identity; passing `5` consumes five units from the same fixed window. There is no default simple policy: a Host opts in explicitly, and registering none leaves the score-based runtime unchanged. `SimpleRateLimitResultDTO` exposes `allowed`, `limit`, `remaining`, `retryAfter`, `resetAt`, and `failureMode` (`NORMAL` or `FAIL_CLOSED`); it is a dedicated result contract, separate from `RateLimitResultDTO`. Simple throttling is FAIL_CLOSED only: it does not use score-model semantics or create authentication-budget or correlation semantics, but it persists its own fixed-window state by reusing the existing budget-epoch persistence primitives under a separate namespace. It raises `RateLimiterException` for an unregistered policy name, a blank subject, an invalid cost, a required key-rotation migration whose store lacks `BudgetSeedStoreInterface`, or malformed persisted fixed-window state the store reports. `FAIL_CLOSED` answers an operational backend failure only, a store call that raises `BackendFailureException`; any other throwable from the store propagates unchanged, as in the score runtime (#185, F-185-21). See `examples/simple-fixed-window.php` for a complete runnable example.
+`$limiter->consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO` is the one atomic enforcement operation exposed by the current simple-throttling contract. The cost must be positive, defaults to `1`, is supplied per consume, and is not part of state identity; in the example above, each policy is registered explicitly first — on a fresh window, `$result` consumes `1` of `3` units (`allowed: true`, `remaining: 2`, `failureMode: 'NORMAL'`) and `$weightedResult` consumes `5` of `10` units (`allowed: true`, `remaining: 5`, `failureMode: 'NORMAL'`), while a subsequent weighted call exceeding the remaining quota returns `allowed: false` (`failureMode: 'NORMAL'`). There is no default simple policy: a Host opts in explicitly, and registering none leaves the score-based runtime unchanged. `SimpleRateLimitResultDTO` exposes `allowed`, `limit`, `remaining`, `retryAfter`, `resetAt`, and `failureMode` (`NORMAL` or `FAIL_CLOSED`); it is a dedicated result contract, separate from `RateLimitResultDTO`. Simple throttling is FAIL_CLOSED only: it does not use score-model semantics or create authentication-budget or correlation semantics, but it persists its own fixed-window state by reusing the existing budget-epoch persistence primitives under a separate namespace. It raises `RateLimiterException` for an unregistered policy name, a blank subject, an invalid cost, a required key-rotation migration whose store lacks `BudgetSeedStoreInterface`, or malformed persisted fixed-window state the store reports. `FAIL_CLOSED` answers an operational backend failure only, a store call that raises `BackendFailureException`; any other throwable from the store propagates unchanged, as in the score runtime (#185, F-185-21). See `examples/simple-fixed-window.php` for a complete runnable example.
 
 ## Primary Public Calls
 
@@ -276,7 +326,7 @@ This is Host code, not a package class, and it is not a complete logging policy:
 The package supplies the optional official `RedisFullCapabilityStore` for one logical
 non-clustered Redis server running **Redis 7.0 or newer**. Request-atomic storage
 uses `PEXPIRETIME`, Redis `TIME` for physical key expiry, and `redis.acl_check_cmd`
-before applying the write plan. See [Redis account permissions](../FAILURE_SEMANTICS.md#27-request-save-and-the-redis-acl).
+before applying the write plan. See [Redis account permissions](../FAILURE_SEMANTICS.md#27-request-save-and-the-redis-acl-dec-042).
 Consumers selecting that store provide a
 `RedisCommandExecutorInterface` implementation, such as
 `CallableRedisCommandExecutor`, backed by a Host-owned Redis client and connection
