@@ -3333,8 +3333,17 @@ LUA;
      * exception the Host `RedisCommandExecutorInterface` raises for server error replies (for example
      * `RateLimiterException` from `RespRedisCommandExecutor`, or the client's native exception from a native bridge).
      * A valid stored state with different raw bytes, or a key that disappeared after reading a non-empty version,
-     * returns `false` without mutating value or expiry. Only `1`/`'1'` (written) and `0`/`'0'` (mismatch) are valid
-     * replies; any other raw reply (including bare `false`) raises `RateLimiterException` (D41).
+     * returns `false` without mutating value or expiry.
+     *
+     * Reply handling depends on the call path (D41, DEC-051): on a direct call, `binaryFlag()` accepts only `1`/`'1'`
+     * (written) and `0`/`'0'` (mismatch), rejecting any other raw reply (including bare `false`) with
+     * `RateLimiterException`. Inside `transactRequest()`, a bare `false` returned by the executor in place of the outer
+     * overlay envelope is rejected by `evalInRequest()` before `binaryFlag()` is reached and marks an incomplete
+     * overlay step (preventing commit if caught and the callback returns normally); when a valid overlay envelope with
+     * a complete read/delta set carries an invalid inner CAS reply, the delta is imported first and `binaryFlag()` then
+     * rejects that inner semantic reply (which alone does not prevent conditional commit if caught), while a positive
+     * `1`/`'1'` inside an open request means the write was accepted into the deferred held changes until request
+     * verification and commit.
      */
     public function saveIfVersion(string $policyName, string $expectedVersion, CircuitBreakerStateDTO $state): bool
     {

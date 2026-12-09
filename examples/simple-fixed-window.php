@@ -406,6 +406,12 @@ final class SimpleThrottleExampleCircuitBreakerStore implements CircuitBreakerPr
         return $this->states[$policyName] ?? null;
     }
 
+    /**
+     * Demo store assumes a valid CircuitBreakerStateDTO. A production Host
+     * adapter must validate the incoming state domain (`status` in
+     * CLOSED/OPEN/HALF_OPEN and non-negative native `int` scalar/history
+     * timestamps, DEC-017) and reject invalid input before mutating storage.
+     */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void
     {
         $this->states[$policyName] = $state;
@@ -428,7 +434,14 @@ final class SimpleThrottleExampleCircuitBreakerStore implements CircuitBreakerPr
         return [$state, $state === null ? '' : (string) ($this->versions[$policyName] ?? 0)];
     }
 
-    /** Save only while the stored version is still the expected one, atomically in a real store. */
+    /**
+     * Save only while the stored version is still the expected one, atomically
+     * in a real store. This demo assumes valid DTOs and compares only the
+     * in-memory counter; a production Host adapter must validate incoming state
+     * (DEC-017) and validate persisted state before version comparison so
+     * malformed stored state (including a persisted empty payload distinct from
+     * absence) fails explicitly even on a stale expected version (DEC-031).
+     */
     public function saveIfVersion(string $policyName, string $expectedVersion, CircuitBreakerStateDTO $state): bool
     {
         $current = isset($this->states[$policyName]) ? (string) ($this->versions[$policyName] ?? 0) : '';
