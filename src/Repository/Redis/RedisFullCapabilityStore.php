@@ -435,13 +435,346 @@ return previous
 LUA;
 
     /**
-     * #185 F-185-18 (DEC-031): the circuit-breaker save fenced by the stored text it was computed from. ARGV: the expected
-     * stored text ('' for none) and the new state. 1 = written, 0 = the stored state changed (nothing written).
+     * #185 F-185-18 (DEC-031, DEC-017): the circuit-breaker save fenced by the stored text it was computed from.
+     * ARGV: [1] expected stored text ('' for absent), [2] new JSON state, [3] native PHP_INT_MAX decimal string.
+     * Validates persisted JSON against the same value domain as {@see self::decodeCircuitState()} before comparing
+     * versions or overwriting. 1 = written, 0 = valid stored state changed (or disappeared after read; nothing written),
+     * error reply = malformed persisted state (nothing written).
      */
     private const CIRCUIT_SAVE_IF_VERSION = <<<'LUA'
+local maxInt = ARGV[3]
+if type(maxInt) ~= 'string' or string.match(maxInt, '^[1-9]%d*$') == nil then
+  return redis.error_reply('malformed circuit-breaker integer bound')
+end
+
+local function utf8Encode(cp)
+  if cp <= 0x7F then
+    return string.char(cp)
+  elseif cp <= 0x7FF then
+    return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+  elseif cp <= 0xFFFF then
+    return string.char(0xE0 + math.floor(cp / 4096), 0x80 + (math.floor(cp / 64) % 64), 0x80 + (cp % 64))
+  else
+    return string.char(
+      0xF0 + math.floor(cp / 262144),
+      0x80 + (math.floor(cp / 4096) % 64),
+      0x80 + (math.floor(cp / 64) % 64),
+      0x80 + (cp % 64)
+    )
+  end
+end
+
+local function validCircuitStateJson(raw)
+  local n = #raw
+  if n == 0 then return false end
+  local pos = 1
+
+  local function skipWs()
+    while pos <= n do
+      local b = string.byte(raw, pos)
+      if b == 32 or b == 9 or b == 10 or b == 13 then
+        pos = pos + 1
+      else
+        break
+      end
+    end
+  end
+
+  local function parseString(capture)
+    if string.byte(raw, pos) ~= 34 then return false, nil end
+    pos = pos + 1
+    local out = capture and {} or nil
+    while pos <= n do
+      local b = string.byte(raw, pos)
+      if b == 34 then
+        pos = pos + 1
+        return true, capture and table.concat(out) or nil
+      elseif b == 92 then
+        pos = pos + 1
+        if pos > n then return false, nil end
+        local esc = string.byte(raw, pos)
+        if esc == 34 or esc == 92 or esc == 47 then
+          if capture then out[#out + 1] = string.char(esc) end
+          pos = pos + 1
+        elseif esc == 98 then
+          if capture then out[#out + 1] = '\8' end
+          pos = pos + 1
+        elseif esc == 102 then
+          if capture then out[#out + 1] = '\12' end
+          pos = pos + 1
+        elseif esc == 110 then
+          if capture then out[#out + 1] = '\n' end
+          pos = pos + 1
+        elseif esc == 114 then
+          if capture then out[#out + 1] = '\r' end
+          pos = pos + 1
+        elseif esc == 116 then
+          if capture then out[#out + 1] = '\t' end
+          pos = pos + 1
+        elseif esc == 117 then
+          local hex = string.sub(raw, pos + 1, pos + 4)
+          if #hex ~= 4 or string.match(hex, '^[0-9a-fA-F]+$') == nil then return false, nil end
+          local cp = tonumber(hex, 16)
+          pos = pos + 5
+          if cp >= 0xD800 and cp <= 0xDBFF then
+            if string.sub(raw, pos, pos + 1) ~= '\\u' then return false, nil end
+            local hex2 = string.sub(raw, pos + 2, pos + 5)
+            if #hex2 ~= 4 or string.match(hex2, '^[0-9a-fA-F]+$') == nil then return false, nil end
+            local cp2 = tonumber(hex2, 16)
+            if cp2 < 0xDC00 or cp2 > 0xDFFF then return false, nil end
+            cp = 0x10000 + (cp - 0xD800) * 1024 + (cp2 - 0xDC00)
+            pos = pos + 6
+          elseif cp >= 0xDC00 and cp <= 0xDFFF then
+            return false, nil
+          end
+          if capture then out[#out + 1] = utf8Encode(cp) end
+        else
+          return false, nil
+        end
+      elseif b < 32 then
+        return false, nil
+      elseif b < 128 then
+        if capture then out[#out + 1] = string.char(b) end
+        pos = pos + 1
+      elseif b >= 0xC2 and b <= 0xDF then
+        local b2 = string.byte(raw, pos + 1)
+        if not b2 or b2 < 0x80 or b2 > 0xBF then return false, nil end
+        if capture then out[#out + 1] = string.sub(raw, pos, pos + 1) end
+        pos = pos + 2
+      elseif b >= 0xE0 and b <= 0xEF then
+        local b2, b3 = string.byte(raw, pos + 1, pos + 2)
+        if not b2 or not b3 or b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then return false, nil end
+        if (b == 0xE0 and b2 < 0xA0) or (b == 0xED and b2 > 0x9F) then return false, nil end
+        if capture then out[#out + 1] = string.sub(raw, pos, pos + 2) end
+        pos = pos + 3
+      elseif b >= 0xF0 and b <= 0xF4 then
+        local b2, b3, b4 = string.byte(raw, pos + 1, pos + 3)
+        if not b2 or not b3 or not b4 or b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then return false, nil end
+        if (b == 0xF0 and b2 < 0x90) or (b == 0xF4 and b2 > 0x8F) then return false, nil end
+        if capture then out[#out + 1] = string.sub(raw, pos, pos + 3) end
+        pos = pos + 4
+      else
+        return false, nil
+      end
+    end
+    return false, nil
+  end
+
+  local function parseNumber()
+    local negative = false
+    if string.byte(raw, pos) == 45 then
+      negative = true
+      pos = pos + 1
+      if pos > n then return false, false end
+    end
+    local intStart = pos
+    local first = string.byte(raw, pos)
+    if first == 48 then
+      pos = pos + 1
+      local nextByte = string.byte(raw, pos)
+      if nextByte and nextByte >= 48 and nextByte <= 57 then return false, false end
+    elseif first and first >= 49 and first <= 57 then
+      pos = pos + 1
+      while pos <= n do
+        local d = string.byte(raw, pos)
+        if d >= 48 and d <= 57 then pos = pos + 1 else break end
+      end
+    else
+      return false, false
+    end
+    local intEnd = pos - 1
+    local hasFractionOrExponent = false
+    if string.byte(raw, pos) == 46 then
+      hasFractionOrExponent = true
+      pos = pos + 1
+      local fracStart = pos
+      while pos <= n do
+        local d = string.byte(raw, pos)
+        if d >= 48 and d <= 57 then pos = pos + 1 else break end
+      end
+      if pos == fracStart then return false, false end
+    end
+    local expByte = string.byte(raw, pos)
+    if expByte == 69 or expByte == 101 then
+      hasFractionOrExponent = true
+      pos = pos + 1
+      local signByte = string.byte(raw, pos)
+      if signByte == 43 or signByte == 45 then pos = pos + 1 end
+      local expStart = pos
+      while pos <= n do
+        local d = string.byte(raw, pos)
+        if d >= 48 and d <= 57 then pos = pos + 1 else break end
+      end
+      if pos == expStart then return false, false end
+    end
+    if hasFractionOrExponent then
+      return true, false
+    end
+    local digits = string.sub(raw, intStart, intEnd)
+    if negative then
+      return true, digits == '0'
+    end
+    local validNonNegNativeInt = #digits < #maxInt or (#digits == #maxInt and digits <= maxInt)
+    return true, validNonNegNativeInt
+  end
+
+  local parseValue
+  parseValue = function(depth, captureMode)
+    skipWs()
+    if pos > n then return false, nil, nil end
+    local b = string.byte(raw, pos)
+    if b == 34 then
+      local ok, str = parseString(captureMode == 'string')
+      if not ok then return false, nil, nil end
+      return true, 'string', str
+    elseif b == 45 or (b >= 48 and b <= 57) then
+      local ok, isValidInt = parseNumber()
+      if not ok then return false, nil, nil end
+      return true, 'number', isValidInt
+    elseif b == 123 then
+      if depth >= 511 then return false, nil, nil end
+      pos = pos + 1
+      skipWs()
+      local captureHistory = captureMode == 'history'
+      local historyMap = captureHistory and {} or nil
+      if string.byte(raw, pos) == 125 then
+        pos = pos + 1
+        return true, 'object', captureHistory and true or nil
+      end
+      while true do
+        skipWs()
+        local okKey, keyStr = parseString(captureHistory)
+        if not okKey then return false, nil, nil end
+        skipWs()
+        if string.byte(raw, pos) ~= 58 then return false, nil, nil end
+        pos = pos + 1
+        local okVal, valKind, valMeta = parseValue(depth + 1, nil)
+        if not okVal then return false, nil, nil end
+        if captureHistory then
+          historyMap[keyStr] = (valKind == 'number' and valMeta == true)
+        end
+        skipWs()
+        local sep = string.byte(raw, pos)
+        if sep == 44 then
+          pos = pos + 1
+        elseif sep == 125 then
+          pos = pos + 1
+          break
+        else
+          return false, nil, nil
+        end
+      end
+      if captureHistory then
+        for _, validEntry in pairs(historyMap) do
+          if not validEntry then return true, 'object', false end
+        end
+        return true, 'object', true
+      end
+      return true, 'object', nil
+    elseif b == 91 then
+      if depth >= 511 then return false, nil, nil end
+      pos = pos + 1
+      skipWs()
+      local captureHistory = captureMode == 'history'
+      local historyValid = true
+      if string.byte(raw, pos) == 93 then
+        pos = pos + 1
+        return true, 'array', captureHistory and true or nil
+      end
+      while true do
+        local okVal, valKind, valMeta = parseValue(depth + 1, nil)
+        if not okVal then return false, nil, nil end
+        if captureHistory and not (valKind == 'number' and valMeta == true) then
+          historyValid = false
+        end
+        skipWs()
+        local sep = string.byte(raw, pos)
+        if sep == 44 then
+          pos = pos + 1
+        elseif sep == 93 then
+          pos = pos + 1
+          break
+        else
+          return false, nil, nil
+        end
+      end
+      return true, 'array', captureHistory and historyValid or nil
+    elseif string.sub(raw, pos, pos + 3) == 'true' then
+      pos = pos + 4
+      return true, 'boolean', nil
+    elseif string.sub(raw, pos, pos + 4) == 'false' then
+      pos = pos + 5
+      return true, 'boolean', nil
+    elseif string.sub(raw, pos, pos + 3) == 'null' then
+      pos = pos + 4
+      return true, 'null', nil
+    else
+      return false, nil, nil
+    end
+  end
+
+  skipWs()
+  if string.byte(raw, pos) ~= 123 then return false end
+  pos = pos + 1
+  skipWs()
+  if string.byte(raw, pos) == 125 then return false end
+  local fields = {}
+  while true do
+    skipWs()
+    local okKey, keyStr = parseString(true)
+    if not okKey then return false end
+    skipWs()
+    if string.byte(raw, pos) ~= 58 then return false end
+    pos = pos + 1
+    local mode = nil
+    if keyStr == 'status' then
+      mode = 'string'
+    elseif keyStr == 'failures' or keyStr == 'reEntries' then
+      mode = 'history'
+    end
+    local okVal, valKind, valMeta = parseValue(1, mode)
+    if not okVal then return false end
+    if keyStr == 'status' then
+      fields.status = (valKind == 'string' and (valMeta == 'CLOSED' or valMeta == 'OPEN' or valMeta == 'HALF_OPEN'))
+    elseif keyStr == 'failures' then
+      fields.failures = ((valKind == 'array' or valKind == 'object') and valMeta == true)
+    elseif keyStr == 'reEntries' then
+      fields.reEntries = ((valKind == 'array' or valKind == 'object') and valMeta == true)
+    elseif keyStr == 'lastFailure' or keyStr == 'openSince' or keyStr == 'lastSuccess' or keyStr == 'failClosedUntil' then
+      fields[keyStr] = (valKind == 'number' and valMeta == true)
+    end
+    skipWs()
+    local sep = string.byte(raw, pos)
+    if sep == 44 then
+      pos = pos + 1
+    elseif sep == 125 then
+      pos = pos + 1
+      break
+    else
+      return false
+    end
+  end
+  skipWs()
+  if pos <= n then return false end
+  return fields.status == true
+    and fields.failures == true
+    and fields.reEntries == true
+    and fields.lastFailure == true
+    and fields.openSince == true
+    and fields.lastSuccess == true
+    and fields.failClosedUntil == true
+end
+
 local reply = redis.call('GET', KEYS[1])
-local current = reply or ''
-if current ~= ARGV[1] then return 0 end
+if reply == false then
+  if ARGV[1] ~= '' then return 0 end
+  redis.call('SET', KEYS[1], ARGV[2])
+  return 1
+end
+if type(reply) ~= 'string' or not validCircuitStateJson(reply) then
+  return redis.error_reply('malformed circuit-breaker state')
+end
+if reply ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2])
 return 1
 LUA;
@@ -2967,6 +3300,14 @@ LUA;
         return $this->loadWithVersion($policyName)[0];
     }
 
+    /**
+     * Loads the persisted circuit-breaker state together with its exact stored raw bytes as the opaque CAS version
+     * (`''` when the Redis key is absent).
+     *
+     * A present key whose value is empty or rejected by {@see self::decodeCircuitState()} fails explicitly with
+     * `RateLimiterException` (non-backend). Redis command errors returned via `CIRCUIT_READ` also raise
+     * `RateLimiterException`, while transport/backend outages propagate as `BackendFailureException` (DEC-018).
+     */
     public function loadWithVersion(string $policyName): array
     {
         $raw = $this->circuitReadResult(
@@ -2976,13 +3317,49 @@ LUA;
         return $raw === null ? [null, ''] : [$this->decodeCircuitState($raw), $raw];
     }
 
+    /**
+     * Atomically saves `$state` only while the Redis circuit key is absent (for `$expectedVersion === ''`) or holds
+     * valid persisted state whose exact raw bytes equal `$expectedVersion` (DEC-031, DEC-017).
+     *
+     * Ownership is admitted before input validation (DEC-041): an independent overlapping caller receives
+     * `OverlappingRequestException` before any validation or Redis command. Incoming `$state` is then validated locally
+     * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`),
+     * throwing `RateLimiterException` before any Redis command or deferred request mutation on violation.
+     *
+     * Inside Redis Lua (`CIRCUIT_SAVE_IF_VERSION`), key absence (`GET == false`) is distinguished from a persisted
+     * empty string (`""`), and any existing stored payload is validated against the reader's JSON/native-`int` domain
+     * before comparing raw version bytes or writing. Malformed persisted state (including `""`) produces a Redis server
+     * error reply even when `$expectedVersion` is stale; under DEC-018 that error propagates unchanged as whatever
+     * exception the Host `RedisCommandExecutorInterface` raises for server error replies (for example
+     * `RateLimiterException` from `RespRedisCommandExecutor`, or the client's native exception from a native bridge).
+     * A valid stored state with different raw bytes, or a key that disappeared after reading a non-empty version,
+     * returns `false` without mutating value or expiry.
+     *
+     * Reply handling depends on the call path (D41, DEC-051): on a direct call, `binaryFlag()` accepts only `1`/`'1'`
+     * (written) and `0`/`'0'` (mismatch), rejecting any other raw reply (including bare `false`) with
+     * `RateLimiterException`. Inside `transactRequest()`, a bare `false` returned by the executor in place of the outer
+     * overlay envelope is rejected by `evalInRequest()` before `binaryFlag()` is reached and marks an incomplete
+     * overlay step (preventing commit if caught and the callback returns normally); when a valid overlay envelope with
+     * a complete read/delta set carries an invalid inner CAS reply, the delta is imported first and `binaryFlag()` then
+     * rejects that inner semantic reply (which alone does not prevent conditional commit if caught), while a positive
+     * `1`/`'1'` inside an open request means the write was accepted into the deferred held changes until request
+     * verification and commit.
+     */
     public function saveIfVersion(string $policyName, string $expectedVersion, CircuitBreakerStateDTO $state): bool
     {
-        if (! $this->circuitTimestampsNonNegative($state)) {
-            throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
-        }
+        // DEC-041: admitted before validating or evaluating against held request state.
+        return $this->guarded('saveIfVersion', function () use ($policyName, $expectedVersion, $state): bool {
+            $this->validateCircuitStateForWrite($state);
 
-        return $this->binaryFlag($this->eval(self::CIRCUIT_SAVE_IF_VERSION, [$this->key('circuit', $policyName)], [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR)]), 'circuit-breaker save');
+            return $this->binaryFlag(
+                $this->eval(
+                    self::CIRCUIT_SAVE_IF_VERSION,
+                    [$this->key('circuit', $policyName)],
+                    [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR), (string) PHP_INT_MAX],
+                ),
+                'circuit-breaker save',
+            );
+        });
     }
 
     private function decodeCircuitState(string $raw): CircuitBreakerStateDTO
@@ -3017,13 +3394,16 @@ LUA;
         return $state;
     }
 
+    /**
+     * Persists `$state` after admitting request ownership (DEC-041) and validating the incoming state domain locally
+     * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`,
+     * DEC-017). Invalid input raises `RateLimiterException` before any Redis command or deferred request mutation.
+     */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void
     {
         // DEC-041: admitted before the held request state is read.
         $this->guarded('save', function () use ($policyName, $state): void {
-            if (! $this->circuitTimestampsNonNegative($state)) {
-                throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
-            }
+            $this->validateCircuitStateForWrite($state);
             $raw = json_encode($state, JSON_THROW_ON_ERROR);
             if ($this->root()->requestState !== null) {
                 // T-5: inside a request the write is held back and saved with it.
@@ -3981,6 +4361,36 @@ LUA;
     {
         if ($value <= 0) {
             throw new RateLimiterException($label . ' must be positive.');
+        }
+    }
+
+    /**
+     * D48 / DEC-017: enforce the same circuit-breaker state value domain on
+     * write paths as {@see self::decodeCircuitState()} enforces on load.
+     */
+    private function validateCircuitStateForWrite(CircuitBreakerStateDTO $state): void
+    {
+        if (! in_array($state->status, ['CLOSED', 'OPEN', 'HALF_OPEN'], true)) {
+            throw new RateLimiterException('Malformed circuit-breaker status.');
+        }
+        foreach ([$state->lastFailure, $state->openSince, $state->lastSuccess, $state->failClosedUntil] as $timestamp) {
+            if ($timestamp < 0) {
+                throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
+            }
+        }
+        $this->validateCircuitTimestampList($state->failures);
+        $this->validateCircuitTimestampList($state->reEntries);
+    }
+
+    /**
+     * @param array<mixed> $timestamps
+     */
+    private function validateCircuitTimestampList(array $timestamps): void
+    {
+        foreach ($timestamps as $timestamp) {
+            if (! is_int($timestamp) || $timestamp < 0) {
+                throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
+            }
         }
     }
 

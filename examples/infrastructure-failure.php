@@ -199,6 +199,12 @@ final class InfrastructureFailureCircuitBreakerStore implements CircuitBreakerPr
         return $this->states[$policyName] ?? null;
     }
 
+    /**
+     * Demo store assumes a valid CircuitBreakerStateDTO. A production Host
+     * adapter must validate the incoming state domain (`status` in
+     * CLOSED/OPEN/HALF_OPEN and non-negative native `int` scalar/history
+     * timestamps, DEC-017) and reject invalid input before mutating storage.
+     */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void
     {
         $this->states[$policyName] = $state;

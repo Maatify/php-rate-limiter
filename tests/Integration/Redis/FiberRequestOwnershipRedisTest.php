@@ -13,6 +13,7 @@ use Maatify\RateLimiter\DTO\AdmissionOutcomeDTO;
 use Maatify\RateLimiter\DTO\AdmissionPermitDTO;
 use Maatify\RateLimiter\DTO\AdmissionReservationRequestDTO;
 use Maatify\RateLimiter\DTO\AdmissionScopeDTO;
+use Maatify\RateLimiter\DTO\CircuitBreakerStateDTO;
 use Maatify\RateLimiter\DTO\FailureSignalDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\DTO\RateLimitResultDTO;
@@ -1222,5 +1223,71 @@ final class FiberRequestOwnershipRedisTest extends TestCase
         self::assertNull($viewCopy->get('e1.' . str_repeat('a', 64)));
         self::assertGreaterThan(0, $commands, 'Positive control: legitimate main call after root unwind must increment command counter');
         $this->hook = null;
+    }
+
+    public function testOverlappingSaveIfVersionAndSaveWithInvalidD48StateAreRefusedBeforeStateValidation(): void
+    {
+        $store = null;
+        $this->runtime(new FixedClock('@' . self::T0), new RecordingFailureSignalEmitter(), $store);
+        self::assertInstanceOf(RedisFullCapabilityStore::class, $store);
+
+        $ownerValid = new CircuitBreakerStateDTO('CLOSED', [self::T0], self::T0, 0, 0, [], 0);
+        $badStatus = new CircuitBreakerStateDTO('BROKEN', [], 0, 0, 0, [], 0);
+        /** @phpstan-ignore argument.type */
+        $badFloatFailure = new CircuitBreakerStateDTO('CLOSED', [1.5], 0, 0, 0, [], 0);
+
+        $ownerCaughtClass = null;
+        $a = new Fiber(static function () use ($store, $ownerValid, $badStatus, &$ownerCaughtClass): void {
+            $store->transactRequest(static function () use ($store, $ownerValid, $badStatus, &$ownerCaughtClass): void {
+                $store->save('owner-policy', $ownerValid);
+                // Legitimate re-entry by the same owner must reach D48 state validation (not overlap refusal).
+                try {
+                    $store->saveIfVersion('owner-bad', '', $badStatus);
+                    self::fail('Expected RateLimiterException for invalid status from owner context.');
+                } catch (\Throwable $e) {
+                    $ownerCaughtClass = $e::class;
+                }
+                Fiber::suspend('A holds its request');
+            });
+        });
+
+        $a->start();
+        self::assertTrue($a->isSuspended());
+        self::assertSame(RateLimiterException::class, $ownerCaughtClass);
+        $before = $this->snapshot();
+
+        // While A holds ownership, overlapping callers with D48-invalid state must fail with OverlappingRequestException.
+        $this->assertRefused(static fn() => $store->saveIfVersion('other-policy', '', $badStatus), 'Overlapping saveIfVersion() with unknown status must be refused by ownership first.');
+        $this->assertRefused(static fn() => $store->saveIfVersion('other-policy', '', $badFloatFailure), 'Overlapping saveIfVersion() with fractional failure must be refused by ownership first.');
+        $this->assertRefused(static fn() => $store->save('other-policy', $badStatus), 'Overlapping save() with unknown status must be refused by ownership first.');
+        self::assertSame($before, $this->snapshot(), 'Refused overlapping calls must send no writes to Redis.');
+
+        // Resuming A commits A's valid state cleanly with no trace of the refused calls.
+        $a->resume();
+        $loadedOwner = $store->load('owner-policy');
+        self::assertNotNull($loadedOwner);
+        self::assertSame($ownerValid->jsonSerialize(), $loadedOwner->jsonSerialize());
+        self::assertNull($store->load('owner-bad'));
+        self::assertNull($store->load('other-policy'));
+
+        // Once the store is available, the exact same invalid inputs raise ordinary RateLimiterException (not overlap refusal).
+        foreach ([$badStatus, $badFloatFailure] as $invalid) {
+            try {
+                $store->saveIfVersion('other-policy', '', $invalid);
+                self::fail('Expected RateLimiterException on available store for saveIfVersion().');
+            } catch (\Throwable $e) {
+                self::assertSame(RateLimiterException::class, $e::class);
+            }
+        }
+        try {
+            $store->save('other-policy', $badStatus);
+            self::fail('Expected RateLimiterException on available store for save().');
+        } catch (\Throwable $e) {
+            self::assertSame(RateLimiterException::class, $e::class);
+        }
+        self::assertNull($store->load('other-policy'));
+        $stillOwner = $store->load('owner-policy');
+        self::assertNotNull($stillOwner);
+        self::assertSame($ownerValid->jsonSerialize(), $stillOwner->jsonSerialize());
     }
 }
