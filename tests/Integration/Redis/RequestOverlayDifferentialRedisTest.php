@@ -143,6 +143,32 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
     }
 
     /**
+     * Positive-scenario counterpart to {@see self::both()}: requires both direct and held executions to succeed
+     * (no Throwable) in addition to asserting identical results, keys, bytes, and expiry within tolerance.
+     *
+     * @param callable(RedisFullCapabilityStore): mixed $operation
+     */
+    private function bothSucceed(string $name, callable $operation): mixed
+    {
+        $expected = $this->outcome(fn(): mixed => $operation($this->direct));
+        $actual = $this->outcome(fn(): mixed => $this->overlay->transactRequest(fn(): mixed => $operation($this->overlay)));
+        self::assertNull($expected[1], $name . ': direct execution must succeed, got ' . (string) $expected[1]);
+        self::assertNull($actual[1], $name . ': held execution must succeed, got ' . (string) $actual[1]);
+        self::assertEquals($expected, $actual, $name . ': result');
+
+        $directState = $this->state('diff-direct');
+        $overlayState = $this->state('diff-overlay');
+        self::assertSame(array_keys($directState), array_keys($overlayState), $name . ': keys');
+        foreach ($directState as $key => [$type, $content, $expiry]) {
+            self::assertSame($type, $overlayState[$key][0], $name . ': type of ' . $key);
+            self::assertSame($content, $overlayState[$key][1], $name . ': content of ' . $key);
+            self::assertEqualsWithDelta((float) $expiry, (float) $overlayState[$key][2], (float) self::EXPIRY_DELTA_MILLISECONDS, $name . ': expiry of ' . $key);
+        }
+
+        return $expected[0];
+    }
+
+    /**
      * Raw state surgery applied identically to both namespaces.
      *
      * @param callable(\Closure(string, string): string): void $mutate
@@ -230,35 +256,51 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
     {
         $now = self::NOW;
 
-        // 1. Single-step parity for non-UTF-8, duplicate, NUL, valid UTF-8, ASCII, and bounded snapshot.
-        $this->both('non-utf8 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
-        $this->both('non-utf8 0xc3 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3", 600, $now));
-        $this->both('duplicate 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now));
-        $this->both('nul byte member', fn($s) => $s->addDistinctAt('d104-distinct', "a\x00b", 600, $now));
-        $this->both('valid utf8 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3\xa9", 600, $now));
-        $this->both('ascii member', fn($s) => $s->addDistinctAt('d104-distinct', 'member', 600, $now));
+        // 1. Single-step parity for non-UTF-8, duplicate, NUL, valid UTF-8, ASCII, and bounded snapshot (all must succeed).
+        self::assertSame(1, $this->bothSucceed('non-utf8 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now)));
+        self::assertSame(2, $this->bothSucceed('non-utf8 0xc3 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3", 600, $now)));
+        self::assertSame(2, $this->bothSucceed('duplicate 0xff member', fn($s) => $s->addDistinctAt('d104-distinct', "\xff", 600, $now)));
+        self::assertSame(3, $this->bothSucceed('nul byte member', fn($s) => $s->addDistinctAt('d104-distinct', "a\x00b", 600, $now)));
+        self::assertSame(4, $this->bothSucceed('valid utf8 member', fn($s) => $s->addDistinctAt('d104-distinct', "\xc3\xa9", 600, $now)));
+        self::assertSame(5, $this->bothSucceed('ascii member', fn($s) => $s->addDistinctAt('d104-distinct', 'member', 600, $now)));
 
-        $this->both('bounded snapshot 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
-        $this->both('bounded snapshot 0xc3', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xc3", 600, 4, $now));
-        $this->both('bounded snapshot nul', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\x00", 600, 4, $now));
-        $this->both('bounded snapshot duplicate 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+        $b1 = $this->bothSucceed('bounded snapshot 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+        $b2 = $this->bothSucceed('bounded snapshot 0xc3', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xc3", 600, 4, $now));
+        $b3 = $this->bothSucceed('bounded snapshot nul', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\x00", 600, 4, $now));
+        $b4 = $this->bothSucceed('bounded snapshot duplicate 0xff', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-bounded', "\xff", 600, 4, $now));
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $b1);
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $b2);
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $b3);
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $b4);
+        self::assertSame([1, 2, 3, 3], [$b1->count, $b2->count, $b3->count, $b4->count]);
+        $b4Members = $b4->members;
+        sort($b4Members, SORT_STRING);
+        self::assertSame(["\x00", "\xc3", "\xff"], $b4Members);
 
         // 2. Direct seed of non-UTF-8 bytes followed by held read/mutation.
         $this->direct->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
         $this->overlay->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xff\xfe", 600, 3, $now);
-        $this->both('held read/mutate over direct non-utf8 seed', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xc3\x28", 600, 3, $now));
+        $seeded = $this->bothSucceed('held read/mutate over direct non-utf8 seed', fn($s) => $s->addDistinctBoundedWithSnapshotAt('d104-seeded', "\xc3\x28", 600, 3, $now));
+        self::assertInstanceOf(\Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO::class, $seeded);
+        self::assertSame(2, $seeded->count);
+        $seededMembers = $seeded->members;
+        sort($seededMembers, SORT_STRING);
+        self::assertSame(["\xc3\x28", "\xff\xfe"], $seededMembers);
 
         // 3. Multi-step resume inside ONE transaction: step 1 encodes binary state, step 2 & 3 decode/mutate/re-encode before commit.
-        $this->both('multi-step binary distinct and snapshot in one transaction', static function (RedisFullCapabilityStore $s) use ($now): array {
+        $multi = $this->bothSucceed('multi-step binary distinct and snapshot in one transaction', static function (RedisFullCapabilityStore $s) use ($now): array {
             $c1 = $s->addDistinctAt('d104-multi', "\xff\x01", 600, $now);
             $c2 = $s->addDistinctAt('d104-multi', "\xff\x02", 600, $now + 1);
             $c3 = $s->addDistinctAt('d104-multi', "\xff\x01", 600, $now + 2);
             $snap1 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xc3\x28", 600, 4, $now);
             $snap2 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xff\x80", 600, 4, $now + 1);
             $snap3 = $s->addDistinctBoundedWithSnapshotAt('d104-multi-snap', "\xc3\x28", 600, 4, $now + 2);
+            $members = $snap3->members;
+            sort($members, SORT_STRING);
 
-            return [$c1, $c2, $c3, $snap1->count, $snap2->count, $snap3->count, $snap3->members];
+            return [$c1, $c2, $c3, $snap1->count, $snap2->count, $snap3->count, $members];
         });
+        self::assertSame([1, 2, 2, 1, 2, 2, ["\xc3\x28", "\xff\x80"]], $multi);
 
         // 4. Multi-step binary rotation and snapshot across previous + current generations inside ONE transaction.
         $this->surgery(function (\Closure $key): void {
@@ -267,13 +309,16 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
             $this->executor->execute(['HSET', $key('distinct-meta', 'd104-rot-prev'), 'expiresAt', (string) (self::NOW + 500)]);
             $this->executor->execute(['EXPIRE', $key('distinct-meta', 'd104-rot-prev'), '500']);
         });
-        $this->both('multi-step binary rotation and snapshot in one transaction', static function (RedisFullCapabilityStore $s): array {
+        $rot = $this->bothSucceed('multi-step binary rotation and snapshot in one transaction', static function (RedisFullCapabilityStore $s): array {
             $r1 = $s->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds('d104-rot-cur', 'd104-rot-bridge', 'd104-rot-prev', "\xfe\x01", "\xff\xaa", 600, 5, self::ms(1));
             $r2 = $s->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds('d104-rot-cur', 'd104-rot-bridge', 'd104-rot-prev', "\xfe\x02", "\xfe\x99", 600, 5, self::ms(2));
             $r3 = $s->addDistinctBoundedAcrossRotationAtMilliseconds('d104-rot2-cur', 'd104-rot2-bridge', 'd104-rot-prev', "\x80\x81", "\xc3\xbb", 600, 5, self::ms(3));
+            $r2Members = $r2->members;
+            sort($r2Members, SORT_STRING);
 
-            return [$r1->count, $r2->count, $r2->members, $r3->count, $r3->accepted];
+            return [$r1->count, $r2->count, $r2Members, $r3->count, $r3->accepted];
         });
+        self::assertSame([2, 3, ["\xc3\xbb", "\xfe\x02", "\xff\xaa"], 2, true], $rot);
 
         // 5. Subsequent rejection after staging binary held writes inside transactRequest() must leave no partial held save
         // across the entire overlay namespace (data keys, metadata keys, and expiries).
