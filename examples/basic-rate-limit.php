@@ -221,12 +221,21 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
             $pauseHistoryRetentionSeconds,
         );
         $hadActiveHardBlock = false;
-        foreach (array_unique(array_filter([$currentKey, $previousKey])) as $key) {
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $key) {
             $block = $this->blocks[$key] ?? null;
             $hadActiveHardBlock = $hadActiveHardBlock || ($block !== null && $block['level'] >= 2 && $block['expiresAt'] > $now);
         }
 
-        $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+        // Simplified demo adapter (not a production Redis/storage implementation):
+        // retain a stronger or same-level-longer live Current block without downgrade.
+        $currentBlock = $this->blocks[$currentKey] ?? null;
+        $requestedExpires = $now + $durationSeconds;
+        $keepCurrent = $currentBlock !== null
+            && $currentBlock['expiresAt'] > $now
+            && ($currentBlock['level'] > $level || ($currentBlock['level'] === $level && $currentBlock['expiresAt'] >= $requestedExpires));
+        if (! $keepCurrent) {
+            $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $requestedExpires];
+        }
         $newCycle = ! $hadActiveHardBlock;
         if ($newCycle) {
             $state['cycles'][] = $now;
@@ -253,11 +262,15 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
             return null;
         }
         $generation = $this->generations[$key]['generation'] ?? null;
-        $activeBlock = $this->checkBlock($currentKey);
-        if ($activeBlock === null && $previousKey !== null) {
-            $activeBlock = $this->checkBlock($previousKey);
+        $activeHardBlock = false;
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $blockKey) {
+            $block = $this->checkBlock($blockKey);
+            if ($block !== null && $block->level >= 2) {
+                $activeHardBlock = true;
+                break;
+            }
         }
-        $lifecycle = $activeBlock === null && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
+        $lifecycle = ! $activeHardBlock && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
 
         return new GenerationBoundScoreStateDTO(
             $source,
@@ -353,10 +366,12 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
         $lifecycle = new PostPunishmentReentryStateDTO($lifecycleId, $state->expiresAt);
         $this->generations[$currentKey]['lifecycle'] = $lifecycle;
 
+        $persistedBlock = $this->blocks[$currentKey] ?? ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+
         return new PunishmentLifecycleTransitionDTO(
             true,
             $cycle,
-            new BlockStateDTO($level, $now + $durationSeconds),
+            new BlockStateDTO($persistedBlock['level'], $persistedBlock['expiresAt']),
             $lifecycle,
         );
     }

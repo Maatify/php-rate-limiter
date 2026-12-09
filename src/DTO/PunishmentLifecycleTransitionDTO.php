@@ -7,18 +7,24 @@ namespace Maatify\RateLimiter\DTO;
 /**
  * Result of an atomic hard-block, cycle, and K4 evidence transition.
  *
- * An applied transition always returns the block, cycle, and claimable
- * lifecycle state together. An unapplied transition is an expected generation
- * conflict and returns no partial state.
+ * An applied transition always carries the persisted block, cycle, and
+ * post-punishment lifecycle evidence together. An unapplied transition is an
+ * expected generation conflict and carries no partial state.
  */
 final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializable
 {
     /**
      * @param bool $applied Whether the expected generation was still current.
      * @param ?HardBlockCycleResultDTO $cycle Updated DEC-003 cycle/pause state.
-     * @param ?BlockStateDTO $block Persisted hard-block state.
-     * @param ?PostPunishmentReentryStateDTO $postPunishmentReentry Claimable
-     * evidence attached to the same atomic transition.
+     * @param ?BlockStateDTO $block Actual persisted hard-block state (including
+     * a stronger or same-level-longer retained live Current block).
+     * @param ?PostPunishmentReentryStateDTO $postPunishmentReentry Post-punishment
+     * lifecycle evidence attached to the same atomic transition; claimable
+     * through the public claim operation only after active hard blocks end.
+     *
+     * @throws \InvalidArgumentException When `$applied` is true and any result
+     * member is null, or when `$applied` is false and any result member is
+     * non-null.
      */
     public function __construct(
         public bool $applied,
@@ -26,15 +32,19 @@ final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializab
         public ?BlockStateDTO $block,
         public ?PostPunishmentReentryStateDTO $postPunishmentReentry,
     ) {
-        if ($applied !== ($cycle !== null && $block !== null && $postPunishmentReentry !== null)) {
-            throw new \InvalidArgumentException('Applied lifecycle transitions require all state results.');
+        $allPresent = $cycle !== null && $block !== null && $postPunishmentReentry !== null;
+        $allNull = $cycle === null && $block === null && $postPunishmentReentry === null;
+        if (($applied && ! $allPresent) || (! $applied && ! $allNull)) {
+            throw new \InvalidArgumentException('Applied lifecycle transitions require all state results, and unapplied transitions require none.');
         }
     }
 
     /**
      * Return the stable atomic transition shape; an unapplied conflict keeps
      * all resulting state members null, while an applied transition includes
-     * cycle, block, and claimable lifecycle state together.
+     * cycle, persisted block, and post-punishment lifecycle evidence together
+     * (claimable only after active hard blocks end and subject to expiry,
+     * generation, and one-shot claim checks).
      */
     public function jsonSerialize(): mixed
     {

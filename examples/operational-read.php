@@ -176,13 +176,23 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
             $pauseHistoryRetentionSeconds,
         );
         $hadActiveHardBlock = false;
-        foreach (array_unique(array_filter([$currentKey, $previousKey])) as $key) {
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $key) {
             $block = $this->blocks[$key] ?? null;
             $hadActiveHardBlock = $hadActiveHardBlock || ($block !== null && $block['level'] >= 2 && $block['expiresAt'] > $now);
         }
 
-        $this->writes++;
-        $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+        // Simplified demo adapter (not a production Redis/storage implementation):
+        // retain a stronger or same-level-longer live Current block without downgrade.
+        $previousCycleState = $this->hardBlockCycles[$currentKey] ?? null;
+        $currentBlock = $this->blocks[$currentKey] ?? null;
+        $requestedExpires = $now + $durationSeconds;
+        $keepCurrent = $currentBlock !== null
+            && $currentBlock['expiresAt'] > $now
+            && ($currentBlock['level'] > $level || ($currentBlock['level'] === $level && $currentBlock['expiresAt'] >= $requestedExpires));
+        if (! $keepCurrent) {
+            $this->writes++;
+            $this->blocks[$currentKey] = ['level' => $level, 'expiresAt' => $requestedExpires];
+        }
         $newCycle = ! $hadActiveHardBlock;
         if ($newCycle) {
             $state['cycles'][] = $now;
@@ -195,6 +205,9 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
             $pauseActivated = true;
         }
         $this->hardBlockCycles[$currentKey] = $state;
+        if ($state !== $previousCycleState) {
+            $this->writes++;
+        }
 
         return new HardBlockCycleResultDTO($newCycle, count($state['cycles']), $pauseActivated, $pauseUntil);
     }
@@ -306,6 +319,20 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
         return $this->writes;
     }
 
+    /** @return array<string, mixed> */
+    public function stateSnapshot(): array
+    {
+        return [
+            'counters' => $this->counters,
+            'blocks' => $this->blocks,
+            'budgets' => $this->budgets,
+            'hardBlockCycles' => $this->hardBlockCycles,
+            'generations' => $this->generations,
+            'claimMarkers' => $this->claimMarkers,
+            'accountView' => $this->accountView?->stateSnapshot(),
+        ];
+    }
+
     /** @param list<array{startedAt: int, until: int}> $pauses */
     private function activePauseUntil(array $pauses, int $now): int
     {
@@ -398,11 +425,15 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
             return null;
         }
         $generation = $this->generations[$key]['generation'] ?? null;
-        $activeBlock = $this->checkBlock($currentKey);
-        if ($activeBlock === null && $previousKey !== null) {
-            $activeBlock = $this->checkBlock($previousKey);
+        $activeHardBlock = false;
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $blockKey) {
+            $block = $this->checkBlock($blockKey);
+            if ($block !== null && $block->level >= 2) {
+                $activeHardBlock = true;
+                break;
+            }
         }
-        $lifecycle = $activeBlock === null && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
+        $lifecycle = ! $activeHardBlock && $generation !== null ? $this->generations[$key]['lifecycle'] : null;
         return new GenerationBoundScoreStateDTO($source, $this->counters[$key]['value'], $this->counters[$key]['updatedAt'], $this->counters[$key]['expiresAt'], $generation, $lifecycle);
     }
 
@@ -415,6 +446,7 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
         $now = $this->clock->now()->getTimestamp();
         $generation = $observed === null ? 1 : ($observed->generation ?? 0) + 1;
         $expiresAt = $observed === null ? $now + $ttlSeconds : $observed->expiresAt;
+        $this->writes++;
         $this->counters[$currentKey] = ['value' => $newValue, 'updatedAt' => $now, 'expiresAt' => $expiresAt];
         $this->generations[$currentKey] = ['generation' => $generation, 'lifecycle' => null];
         unset($this->claimMarkers[$currentKey]);
@@ -444,8 +476,12 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
             $lifecycleId = preg_match('/\A[a-f0-9]{32}\z/D', $proposedLifecycleId) === 1 ? $proposedLifecycleId : bin2hex(random_bytes(16));
         }
         $lifecycle = new PostPunishmentReentryStateDTO($lifecycleId, $state->expiresAt);
+        if ($existingLifecycle === null || $existingLifecycle->id !== $lifecycle->id || $existingLifecycle->validUntil !== $lifecycle->validUntil) {
+            $this->writes++;
+        }
         $this->generations[$currentKey]['lifecycle'] = $lifecycle;
-        return new PunishmentLifecycleTransitionDTO(true, $cycle, new BlockStateDTO($level, $now + $durationSeconds), $lifecycle);
+        $persistedBlock = $this->blocks[$currentKey] ?? ['level' => $level, 'expiresAt' => $now + $durationSeconds];
+        return new PunishmentLifecycleTransitionDTO(true, $cycle, new BlockStateDTO($persistedBlock['level'], $persistedBlock['expiresAt']), $lifecycle);
     }
 
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool
@@ -460,6 +496,7 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
         if ($state?->postPunishmentReentry?->id !== $lifecycleId || $state->postPunishmentReentry->validUntil <= $now || isset($this->claimMarkers[$currentKey])) {
             return false;
         }
+        $this->writes++;
         $this->claimMarkers[$currentKey] = $lifecycleId;
         return true;
     }
@@ -623,8 +660,9 @@ $reader = (new RateLimiterBuilder(
 ))->buildOperationalReader();
 
 $writesBeforeRead = $store->writeCount();
+$stateBeforeRead = $store->stateSnapshot();
 $snapshot = $reader->readScorePolicy($context, 'otp_protection');
-if ($writesBeforeRead !== $store->writeCount()) {
+if ($writesBeforeRead !== $store->writeCount() || $stateBeforeRead !== $store->stateSnapshot()) {
     throw new RuntimeException('Operational read changed rate-limit storage state.');
 }
 

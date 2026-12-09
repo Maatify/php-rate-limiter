@@ -11,43 +11,66 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
 /**
  * Atomic storage capability for the generation-bound authentication K4 lifecycle.
  *
- * Implementations resolve the current score first and use the previous score
- * only as a read-only rotation fallback. Legacy generation-less state remains
- * readable and is upgraded on its first real mutation without resetting its
- * score or remaining TTL. Generated state must carry authoritative expiry.
- * Mutation methods use optimistic state identity: a stale snapshot returns an
- * unapplied result, while malformed generated state raises the backend failure
- * path. Lifecycle publication atomically couples the hard block, cycle/pause
- * accounting, and generation evidence; the later public claim creates and
- * consumes an independent Current-only one-shot marker.
+ * Implementations select Current physically first and then apply logical
+ * expiry: reads and mutations consult Previous as a read-only fallback only
+ * when Current has no physically live record (absent or with no remaining
+ * physical lifetime), while a persistent Current missing its required physical
+ * deadline fails explicitly. Legacy state with an absent `generation` field
+ * remains readable and is upgraded on its first real mutation without
+ * resetting its score or remaining TTL; a present-empty or non-positive
+ * `generation` field is malformed persisted state, not legacy state. Generated
+ * state must carry authoritative expiry. Mutation methods use optimistic state
+ * identity: a stale snapshot returns an unapplied result, whereas structurally
+ * malformed persisted state raises an explicit non-backend failure (in the
+ * official Redis adapter, if the Host `RedisCommandExecutorInterface` throws a
+ * native exception for a Lua `redis.error_reply(...)`, that thrown exception
+ * propagates unchanged under DEC-018, whereas if the executor returns a bare
+ * `false` or any other malformed raw reply on these command-specific paths,
+ * the adapter decoder rejects it with a non-backend `RateLimiterException`)
+ * — both distinct from known operational `BackendFailureException` outages
+ * (neither proves storage rollback or that the original native server error
+ * text is available, and inside held-request transactions outward precedence
+ * follows DEC-051). Lifecycle publication atomically couples the hard block,
+ * cycle/pause accounting, and generation evidence; the later public claim
+ * creates/records an independent Current-only one-shot marker (not deleted on
+ * success).
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
     /**
      * Reads one coherent current/previous K4 snapshot without mutating state.
      *
-     * Resolution is Current-first: Current is read when it has live state,
-     * and Previous is consulted only as a read-only fallback when Current
-     * does not. The result is `null` only when neither logical source has
-     * live state; it is never used to signal a storage problem.
+     * Source selection is physical Current first, followed by logical expiry
+     * judgement on that selected source: Previous is consulted as a read-only
+     * fallback only when Current has no physically live record (absent or with
+     * no remaining physical lifetime; a persistent Current without a required
+     * physical deadline fails explicitly). If Current is physically live and
+     * structurally valid in its core/generation/expiry fields but logically
+     * expired, the read returns `null` without falling back to Previous. `null`
+     * represents absence of live state on the selected source; it is never used
+     * to signal a storage problem.
      *
      * A malformed core score field (an unparsable or non-integer `value` or
-     * `updatedAt`) is an explicit failure. A stored generation that is
-     * present but not a positive integer is an explicit failure; a
-     * generated score additionally requires an authoritative `expiresAt`,
-     * and a missing, non-integer, non-positive, or physically inconsistent
-     * expiry is an explicit failure. Lifecycle evidence must be either
-     * wholly absent or a complete, structurally valid tuple; a partial or
-     * otherwise malformed tuple is an explicit failure, and so is complete,
-     * structurally valid evidence attached to a generation-less (legacy)
-     * score — that combination is impossible persisted state, not hidden
-     * evidence. None of this is confused with an ordinary, structurally
-     * valid but stale, expired, mismatched, or block-suppressed evidence
-     * tuple, which is simply omitted from the returned snapshot rather than
-     * raising a failure.
+     * `updatedAt`) or a persisted record missing its required physical
+     * deadline is an explicit failure. A stored generation that is present
+     * but not a positive integer is an explicit failure; a generated score
+     * additionally requires an authoritative `expiresAt`, and a missing,
+     * non-integer, non-positive, or before-`updatedAt` expiry is an explicit
+     * failure (a difference between a live record's finite physical lifetime
+     * and its logical `expiresAt` is not itself corruption). Once the selected
+     * source passes physical liveness and logical expiry checks, lifecycle
+     * evidence is inspected and must be either wholly absent or a complete,
+     * structurally valid tuple; a partial or otherwise malformed tuple is an
+     * explicit failure, and so is complete, structurally valid evidence
+     * attached to a generation-less (legacy) score — that combination is
+     * impossible persisted state, not hidden evidence. None of this is
+     * confused with an ordinary, structurally valid but stale, expired,
+     * mismatched, or block-suppressed evidence tuple, which is simply omitted
+     * from the returned snapshot rather than raising a failure.
      *
-     * @return ?GenerationBoundScoreStateDTO Selecting current over previous,
-     * or null when neither logical source has live state.
+     * @return ?GenerationBoundScoreStateDTO Snapshot from physically live
+     * Current (or read-only Previous only when Current has no physically live
+     * record), or null when the selected source has no live state.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO;
 
@@ -59,8 +82,9 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * the generation, preserve legacy remaining TTL, and return the new state.
      *
      * The source is chosen as `readGenerationBoundScoreState()` chooses it
-     * (#185, F-185-09): Previous only when Current is physically absent, and a
-     * source only while its logical `expiresAt` is ahead of the caller's time.
+     * (#185, F-185-09): Previous only when Current has no physically live
+     * record (absent or with no remaining physical lifetime), and a source
+     * only while its logical `expiresAt` is ahead of the caller's time.
      * A structurally valid source that is logically expired is absent: a null
      * expected state then creates generation 1 on Current — over a Current
      * still physically present, without deleting it and without looking at
@@ -71,12 +95,14 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * matches `$expectedState` — is reported as `applied=false`, never an
      * exception. That is distinct from structurally malformed persisted
      * state, which always raises an exception regardless of whether it
-     * happens to also be stale: a malformed core field (`value`/`updatedAt`),
-     * a stored generation that is present but not a positive integer, a
-     * malformed, missing, or physically inconsistent generated-score expiry,
-     * a malformed lifecycle evidence tuple, and a generation-less (legacy)
-     * score carrying complete lifecycle evidence are all explicit failures,
-     * not conflicts.
+     * happens to also be stale: a persisted record missing its required
+     * physical deadline, a malformed core field (`value`/`updatedAt`), a
+     * stored generation that is present but not a positive integer, a
+     * malformed, missing, or before-`updatedAt` generated-score expiry (a
+     * difference between a live record's finite physical lifetime and its
+     * logical `expiresAt` is not itself corruption), a malformed lifecycle
+     * evidence tuple, and a generation-less (legacy) score carrying complete
+     * lifecycle evidence are all explicit failures, not conflicts.
      *
      * @return GenerationBoundScoreMutationDTO Applied state or an optimistic
      * concurrency miss; structurally malformed persisted state raises an
@@ -113,26 +139,35 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * history rather than a publishable source is not itself a programming
      * failure, and Previous is left untouched either way. Only structurally
      * malformed persisted state is an explicit failure rather than a
-     * conflict: a stored Current generation that is missing, non-integer, or
-     * not a positive integer; a malformed core score field; a malformed or
-     * physically inconsistent expiry; partial lifecycle evidence; a
-     * generation-less (legacy) score carrying complete lifecycle evidence;
-     * and, when Current is absent, a Previous that is itself persisted
-     * without a physical deadline. When Current is absent, Previous is
-     * classified by running this exact same structural validation —
-     * core fields, generation, authoritative expiry, physical-versus-
-     * authoritative expiry consistency, and lifecycle evidence structure
-     * and legacy-impossibility — before it can be treated as an ordinary
-     * conflict; a Previous that fails any of those checks is the same
-     * explicit failure as it would be anywhere else in the lifecycle
-     * contract, never silently downgraded to an ordinary conflict.
+     * conflict: a Current record persisted without a required physical
+     * deadline; a stored Current generation that is missing, non-integer, or
+     * not a positive integer; a malformed core score field; a malformed,
+     * non-positive, or before-`updatedAt` expiry (a difference between a live
+     * record's finite physical lifetime and its logical `expiresAt` is not
+     * itself corruption); partial lifecycle evidence; a generation-less
+     * (legacy) score carrying complete lifecycle evidence; and, when Current
+     * is physically absent, a Previous that is itself persisted without a
+     * physical deadline. When Current is physically absent, a physically live
+     * Previous is structurally validated (physical deadline presence, core
+     * fields, generation, `expiresAt` validity, and lifecycle evidence
+     * structure and legacy-impossibility; unlike publishable Current, a live
+     * Previous may be a structurally valid legacy score without `generation`
+     * or `expiresAt`) before returning an ordinary conflict; a Previous that
+     * fails any of those checks raises an explicit failure rather than being
+     * silently downgraded to an ordinary conflict, whereas a non-live Previous
+     * is not inspected further. (When Current is physically present,
+     * publication stays on the Current validation and expiry path rather than
+     * inspecting Previous.)
      *
      * Stable lifecycle identity: when the resolved Current source already
      * carries valid lifecycle evidence for this same exact generation (its
      * `validUntil` still equals the score's authoritative expiry), a
      * republication for that generation preserves the existing lifecycle
      * identity and does not adopt `$proposedLifecycleId`. A publication for
-     * a different (newer) generation always establishes a new identity.
+     * a different (newer) generation always establishes a new identity. When
+     * a stronger or same-level-longer live Current hard block is retained
+     * without downgrade, the applied transition's `block` reports that actual
+     * retained persisted block rather than the requested candidate.
      */
     public function blockWithPunishmentLifecycleTracking(
         string $currentKey,
@@ -148,11 +183,24 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
     ): PunishmentLifecycleTransitionDTO;
 
     /**
-     * Claims one published lifecycle identity exactly once.
+     * Claims one published lifecycle identity by recording a Current-only
+     * one-shot claim marker (created/recorded on success, not deleted).
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.
-     * Structural corruption raises the storage failure path.
+     * Structural corruption on inspected state raises an explicit non-backend
+     * failure (in the official Redis adapter, a native exception thrown by the
+     * Host `RedisCommandExecutorInterface` for a Lua `redis.error_reply(...)`
+     * is rethrown unchanged under DEC-018 — preserving that thrown object's own
+     * information without guaranteeing the original Redis server error text was
+     * supplied in it — whereas a bare `false` or any other malformed raw
+     * backend reply returned by the executor is rejected by the adapter decoder
+     * with a non-backend `RateLimiterException` that cannot recover original
+     * server error text; neither is `BackendFailureException` or an ordinary
+     * `false` miss, neither proves storage rollback, and inside
+     * `transactRequest()` a bare `false` at the outer overlay envelope is an
+     * incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

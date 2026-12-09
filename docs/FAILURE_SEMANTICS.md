@@ -184,18 +184,42 @@ lifecycle does not satisfy a claim and returns the operation's normal negative
 result (`false` for the public claim operation). It must not be treated as
 evidence.
 
-Malformed generated score or lifecycle state, including an invalid generation,
-missing authoritative `expiresAt`, malformed expiry, partial evidence, or
-structural corruption, is an explicit storage/contract failure. The operation
-raises the package exception path instead of silently treating corruption as
-missing evidence. Legacy generation-less state may use its backend TTL during
-compatibility reads and is upgraded on a real mutation. Each snapshot reads that
-TTL once: the expiry a compatibility read derives from it travels in the snapshot,
-and the first real mutation writes it as the logical `expiresAt`. The mutation
-fences a legacy source by its value, its `updatedAt` and the absence of a
-generation alone and never derives the expiry a second time (#160, DEC-016
-application note), so a change of a legacy key's TTL
-alone between the read and the mutation is not staleness. A malformed snapshot
+Malformed generated score or lifecycle state, including a present-empty or
+non-positive `generation`, missing authoritative `expiresAt`, malformed expiry,
+partial evidence, non-canonical `reentryGeneration`, or structural corruption,
+is an explicit non-backend structural failure (distinct from known operational
+`BackendFailureException` outages) raised before any write instead of silently
+treating corruption as legacy state, a conflict, or missing evidence; in the official Redis adapter, when a Lua `redis.error_reply(...)` occurs, a
+native exception thrown by the Host `RedisCommandExecutorInterface` for that
+Redis server error is rethrown unchanged (DEC-018, not wrapped into one
+exception class — preserving that thrown object's own information without
+guaranteeing the original Redis server error text was supplied in it), whereas
+if the executor returns a bare `false` (for example `\Redis::rawCommand()` or a
+forwarding callable returning `false` with client last-error text instead of
+throwing) or any other malformed raw command reply on these command-specific
+paths, the PHP decoder rejects it with an adapter-generated non-backend
+`RateLimiterException` (which cannot recover original server error text) rather
+than an ordinary miss or conflict; neither outcome proves storage rollback, and
+inside `transactRequest()` a bare `false` at the outer overlay envelope is an
+incomplete-overlay failure while a malformed semantic reply after a complete
+overlay delta follows DEC-051's outward failure/verification precedence. On reads, core score fields, `generation`, and `expiresAt` are
+validated on the selected source before logical expiry is judged, whereas
+lifecycle evidence is inspected only after the selected source passes physical
+liveness and logical expiry checks (a logically expired read returns `null`
+without inspecting evidence). Legacy state with both `generation` and
+`expiresAt` absent derives its compatibility-read expiry from its backend TTL
+(DEC-040), while generation-less state carrying a valid stored `expiresAt` uses
+that stored expiry; legacy state is upgraded on its first real mutation. For a
+legacy source without a stored `expiresAt`, the compatibility read derives that
+expiry once from the key's remaining lifetime and carries it forward in the
+snapshot, and the first real mutation writes it as the logical `expiresAt`.
+That mutation fences a legacy source without a stored `expiresAt` by its value,
+its `updatedAt`, and the absence of a generation alone and never derives the
+expiry a second time (#160, DEC-016 application note), so a change of that
+key's TTL alone between the read and the mutation is not staleness. Whenever a
+stored `expiresAt` exists on the observed source (generated or
+generation-less), mutation compares that observed `expiresAt` against the
+snapshot as well. A malformed snapshot
 expiry (not a canonical positive integer, or before the observed `updatedAt`) is
 an explicit contract failure before any write.
 
@@ -312,7 +336,9 @@ whole-plan ACL preflight.
 
 **Direct hard-block publication ACL refusal (F-G4-12).** On Redis 7+, `blockWithCycleTracking()` and
 `blockWithPunishmentLifecycleTrackingAt()` read and validate their required state, preserve optimistic-conflict and
-native-result-bound precedence, and derive one actual ordered write plan inside HARD_BLOCK. That same list of commands,
+native-result-bound precedence — checking native representability of the actual returned block (including a retained
+stronger or same-level-longer live Current block) before the first write on `blockWithPunishmentLifecycleTrackingAt()`
+without narrowing `blockWithCycleTracking()` — and derive one actual ordered write plan inside HARD_BLOCK. That same list of commands,
 keys and arguments is ACL-checked before its first write and then executed. A denial is native
 `NOPERM hard-block publication: the account may not run COMMAND (plan step n of m)` without key/value material; it leaves
 all state and physical deadlines unchanged and causes no retry or fallback. Only required branch operations are checked.
@@ -322,8 +348,8 @@ exclusive bound: the cutoff member and newer cycles survive, keeping the planned
 TTL planning includes the loss of a pause key's old TTL when pruning deletes its last
 member before reinsertion. Required reads finish before the first write; an unnecessary extension adds no EXPIRE.
 The request overlay omits direct ACL checking and DEC-042 governs its final save. Existing expiry pcall/created-key
-cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors and does not cover every
-direct primitive.
+cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors, does not prove no write
+occurred after a malformed raw reply, and does not cover every direct primitive.
 
 **WATCH identity (DEC-052 / F-G4-14).** Strictly identical logical Current/Previous WATCH keys
 use one ordinary WATCH increment at the same caller time, with its native result, validation,
@@ -915,15 +941,36 @@ Generation conflicts on the K4 score mutation retry at most three times; exhaust
 (before any K4 or K5 write of the request) returns the Login/OTP transient HARD failure
 with `RateLimitConcurrencyException` provenance, as before (DEC-029 leaves this site
 unchanged). Generation conflicts during L2+ publication make at most four publication
-calls and three snapshot reads; because the request's K4 mutation and K5 increment are
-committed by then (DEC-029), exhaustion does not throw: the request returns the decision
-of the state it wrote with the cause `k4_publication_deferred` (reason
-`k4_publication_deferred`, scope `k4`) and the block is left to the first later publisher
-that succeeds; a re-read K4 level below 2 drops the K4 contribution and the decision is
-recomputed without it (no block, no exception). No write is rolled back and none is
-recorded twice. A false one-shot claim is an
+calls and three snapshot reads; in the sequential/committed path, because the
+request's K4 mutation and K5 increment are already committed (DEC-029),
+concurrency exhaustion does not raise `RateLimitConcurrencyException`: a
+re-read yielding a generated snapshot with K4 level below 2 drops the K4
+contribution and recomputes the decision without it (no block, no concurrency
+exception), whereas a re-read yielding no usable generation (`null` or a legacy
+generation-less snapshot — ordinary absence/unusability, not swallowing a read
+error) or conflict exhaustion with K4 still at L2+ returns the decision of the
+state it wrote with the cause `k4_publication_deferred` (reason
+`k4_publication_deferred`, scope `k4`) and leaves the block to the first later
+publisher that succeeds. No committed write is rolled back and none is
+recorded twice. Inside `transactRequest()` (DEC-051), K4/K5 writes are held in
+the request overlay rather than committed before publication: an uncaught error
+terminating the callback triggers bounded re-evaluation only if verification
+proves a conflict in trusted held state and otherwise throws per DEC-051's
+callback/verification precedence (without committing held writes); a caught
+incomplete-overlay error or observed `BackendFailureException` records its
+attempt marker and blocks a normal-return save; and a caught pre-dispatch or
+post-complete-delta semantic PHP error (leaving no incomplete-overlay or
+backend-failure marker) does not by itself prevent a normal callback return
+from reaching commit. In either path, structurally malformed persisted state or
+a malformed publication reply fails explicitly without claiming rollback on a
+lost save reply or knowing storage state after a malformed reply. A false one-shot claim is an
 expected non-error result: it does not consume evidence, create a backend
 failure, or trip the circuit. Missing lifecycle capability, malformed state,
 and atomic Redis failures are explicit integration failures and must not fall
-back to non-atomic publication. Under DEC-037, a classified cycle-history error in the Redis request evaluation discards its held writes. An independent admission outcome claim already saved under DEC-036 is retained. Stores that do not support request atomicity retain their sequential behavior (F-185-40). Stale, mismatched, expired, or block-suppressed
+back to non-atomic publication. Under DEC-051 (superseding DEC-037), an
+uncaught non-conflict error or recorded incomplete-overlay / backend failure in
+the Redis request evaluation prevents held writes from being committed, whereas
+a verified conflict in trusted held state can trigger bounded re-evaluation and
+a caught pre-dispatch or post-complete-delta semantic error without an attempt
+marker does not by itself block commit. An independent admission outcome claim already saved under DEC-036 is retained. Stores that do not support request atomicity retain their sequential behavior (F-185-40). Stale, mismatched, expired, or block-suppressed
 evidence is treated as absent.

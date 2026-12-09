@@ -437,18 +437,22 @@ L2+ persistence attempt fails explicitly before any block write. The additive
 logical history, with Current writable and Previous read-only.
 
 `PunishmentLifecycleStoreInterface` is the DEC-007 capability for generation-bound
-authentication K4 state. Its Redis implementation uses one atomic lifecycle
+authentication K4 state. Its official Redis adapter uses one atomic lifecycle
 publication primitive for the score generation, L2+ block, and exact score-expiry
-evidence; coherent reads are judged at the request's time (the Host clock, read once per call) and suppress evidence while the
-selected K4 block is active. Public runtime consumers receive metadata only from
-an unblocked `checkOnly` ALLOW and claim it through an independent Current-only
-marker. A replay is an expected false result and does not consume evidence.
+evidence; coherent reads are judged at the request's time (the Host clock, read
+once per call) and suppress evidence while an active L2+ hard block exists on
+Current or Previous, whereas the official Redis adapter's claim primitive
+(called with its supplied Current/Previous keys) rejects persistent block keys,
+validates hash fields on physically live blocks, and suppresses while any live
+L1–L6 block exists on Current or Previous.
+Public runtime consumers receive metadata only from an unblocked `checkOnly`
+ALLOW and claim it through an independent Current-only marker. A replay is an
+expected false result and does not consume evidence.
 Generation conflicts on the K4 score mutation are retried at most three times before
 the transient HARD concurrency failure is returned (no K4 or K5 write of the request
 exists at that point). The publication of the L2+ block makes at most four calls and
-three reads and never throws after the request's K4 and K5 writes (DEC-029): when it
-is still not applied, the decision of the written state is returned with the cause
-`k4_publication_deferred` and the block is left to the next successful publisher. API Heavy does not opt in; custom policies must
+three reads and never raises `RateLimitConcurrencyException` after the request's K4 and K5 writes in the sequential/committed case (DEC-029): if a re-read yields a generated snapshot whose K4 level is below 2, the K4 contribution is dropped and the decision is recomputed without it; if a re-read yields no usable generation (`null` or a legacy generation-less snapshot — ordinary absence/unusability, not swallowing a read error) or if conflict exhaustion occurs with K4 still at L2+, the decision of the written state is returned with the cause
+`k4_publication_deferred` and the block is left to the next successful publisher. Inside `transactRequest()`, K4/K5 writes are held in the request overlay until atomic verification and commit (DEC-051): an uncaught error that terminates the callback triggers bounded re-evaluation only if verification proves a conflict in trusted held state and otherwise throws according to DEC-051's callback/verification precedence (without committing held writes); a caught incomplete-overlay error or observed `BackendFailureException` records its attempt marker and prevents a normal-return save; and a caught pre-dispatch or post-complete-delta semantic PHP error (which leaves no incomplete-overlay or backend-failure marker) does not by itself prevent a normal callback return from reaching commit. In either path, when the backend rejects structurally malformed persisted state via Lua `redis.error_reply(...)`, a native exception thrown by the Host `RedisCommandExecutorInterface` is rethrown unchanged under DEC-018 (preserving that thrown object's own information without guaranteeing the original Redis server error text was supplied in it), whereas a bare `false` or any other malformed publication reply returned by the executor is rejected by the adapter decoder with a non-backend `RateLimiterException` (which cannot recover original server error text; inside `transactRequest()`, a bare `false` at the outer overlay envelope is an incomplete-overlay failure while a malformed semantic reply after a complete overlay delta follows DEC-051); neither outcome proves storage rollback or whether storage was mutated. When an applied publication retains a stronger or same-level-longer live Current hard block without downgrade, the returned `PunishmentLifecycleTransitionDTO::$block` reports that actual retained persisted block while the request decision itself remains governed by DEC-029 P3. API Heavy does not opt in; custom policies must
 explicitly implement the validated opt-in marker.
 
 The public lifecycle workflow is:
@@ -460,10 +464,14 @@ The public lifecycle workflow is:
 
 Legacy generation-less Current or Previous state remains compatible for reads and
 is upgraded on its first real mutation without resetting score or remaining TTL.
-That mutation fixes the legacy expiry from the observed snapshot; it is never
-derived a second time (#160, DEC-016 application note).
-The read derives a legacy expiry as `ceil((callerNowMs + remainingPTTL) / 1000)`. A read
-that returns a validated expiry is exact when the remaining life the script sees is
+When both `generation` and `expiresAt` are absent, the read derives a legacy
+compatibility expiry as `ceil((callerNowMs + remainingPTTL) / 1000)` and the
+first real mutation writes that observed snapshot expiry without deriving it a
+second time (#160, DEC-016 application note). Generation-less state that already
+carries a valid stored `expiresAt` uses that stored expiry directly, and
+mutation fences it against that stored `expiresAt` as well.
+For the TTL-derived legacy branch (both `generation` and `expiresAt` absent), a
+read that returns a validated expiry is exact when the remaining life the script sees is
 positive and at most `2^53 − 1` milliseconds (with a valid caller clock and an accurate
 remaining life) and the lifetime was captured without loss; inside `transactRequest()` the
 overlay can round the absolute expiry before it subtracts, so a true remaining life below
@@ -476,14 +484,28 @@ existing validation (for a very large value, for example, the answer is formatte
 exponent notation and rejected as malformed even where a 64-bit `int` would hold the
 seconds). On a 32-bit build an expiry that does not fit the native `int` is refused with a
 classified `RateLimiterException`. There is no new cap or refusal; no guarantee that every
-legacy read succeeds or is exact, that bounded arithmetic yields valid state, or that the
-native `int` holds the result; the read writes nothing and does not apply to generated
-state. The default K4 lifetime never creates such lifetimes, but the read may meet legacy
+TTL-derived legacy read succeeds or is exact, that bounded arithmetic yields valid state, or that the
+native `int` holds the result; the read writes nothing, and this TTL derivation
+does not apply to generated state or to generation-less state with a stored
+`expiresAt`. The default K4 lifetime never creates such lifetimes, but the read may meet legacy
 state that already exists. Owner of the decision:
 [DEC-040](docs/decisions/DEC-040_LEGACY_LIFECYCLE_READ_EXPIRY_BEYOND_THE_EXACT_REPRESENTATION_RANGE.md).
-Generated state must carry authoritative `expiresAt`; malformed generated
-backend state raises the package failure path rather than becoming ordinary
-missing evidence. Previous-generation state is read-only for lifecycle claims.
+Generated state must carry authoritative `expiresAt`; a missing `generation`
+field is legacy state, whereas a present-empty or non-positive `generation`,
+malformed lifecycle evidence (inspected on `read`/`claim` after the selected
+source passes logical expiry, and on `mutate`/`publish` structurally before
+optimistic or expiry decisions on their respective inspected branches) raises
+an explicit non-backend structural failure (in the official Redis adapter, a
+native exception thrown by the Host `RedisCommandExecutorInterface` for a Lua
+`redis.error_reply(...)` propagates unchanged under DEC-018, whereas a bare
+`false` or any other malformed raw backend reply returned by the executor on
+these command-specific paths is rejected by the adapter decoder with a
+non-backend `RateLimiterException`; neither is `BackendFailureException` or
+ordinary missing evidence, neither proves storage rollback or that the original
+native server error text is available, and inside `transactRequest()` outward
+precedence follows DEC-051). Previous-generation state is read-only for
+lifecycle claims, and a successful claim creates/records a Current-only
+one-shot marker (it is not deleted on success).
 
 The independent operational path is:
 

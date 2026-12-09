@@ -528,16 +528,6 @@ local function validPositiveInteger(value)
 end
 local current = KEYS[1]; local previous = KEYS[2]
 local expectedSource = ARGV[1]
-local function validInteger(value, allowZero)
-  if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
-  local negative = string.sub(value, 1, 1) == '-'
-  local digits = negative and string.sub(value, 2) or value
-  if not allowZero and digits == '0' then return false end
-  local normalized = string.gsub(digits, '^0+', '')
-  if normalized == '' then normalized = '0' end
-  local maximum = negative and '9223372036854775808' or '9223372036854775807'
-  return string.len(normalized) < 19 or (string.len(normalized) == 19 and normalized <= maximum)
-end
 local function validPhpInteger(value)
   if type(value) ~= 'string' or string.match(value, '^%-?%d+$') == nil then return false end
   local negative = string.sub(value, 1, 1) == '-'
@@ -628,7 +618,7 @@ local function createCurrent(overwrite)
   if refused then return refused end
   return {1, ARGV[7], nowSeconds, expiry, 1}
 end
--- Source selection matches LIFECYCLE_READ: Previous is consulted only when Current is physically absent, and a source is
+-- Source selection matches LIFECYCLE_READ: Previous is consulted only when Current has no positive remaining PTTL (PTTL <= 0, absent or finite zero), and a source is
 -- live only while its logical `expiresAt` is ahead of the caller's time (checked below, after the structural validation).
 if source == '' then return createCurrent(false) end
 local observedGeneration = redis.call('HGET', source, 'generation')
@@ -655,7 +645,7 @@ if evidenceCount == 3 then
   local evidenceGeneration = redis.call('HGET', source, 'reentryGeneration')
   if not observedGeneration then return redis.error_reply('malformed lifecycle evidence generation') end
   if not evidenceId or string.len(evidenceId) ~= 32 or string.match(evidenceId, '^[a-f0-9]+$') == nil then return redis.error_reply('malformed lifecycle id') end
-  if not validNonNegativeInteger(evidenceUntil) or evidenceUntil == '0' or not validInteger(evidenceGeneration, false) then return redis.error_reply('malformed lifecycle evidence') end
+  if not validNonNegativeInteger(evidenceUntil) or evidenceUntil == '0' or not validPositiveInteger(evidenceGeneration) then return redis.error_reply('malformed lifecycle evidence') end
 end
 -- #185 F-185-09 (LT-P2-02): the logical deadline alone decides, as LIFECYCLE_READ decides it: a logically expired source
 -- is absent. It is judged after the structural validation above, so malformed state still fails (DEC-017) and is never
@@ -725,7 +715,7 @@ local function validNonNegativeInteger(value)
   return type(value) == 'string' and (value == '0' or (string.match(value, '^[1-9]%d*$') ~= nil and string.len(value) <= 19 and (string.len(value) < 19 or value <= '9223372036854775807')))
 end
 local function validBackendExpiry(value)
-  if type(value) ~= 'string' then return false end
+  if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
   if #value > 16 then return false end
   if #value == 16 and value > '9223372036854775' then return false end
@@ -748,8 +738,9 @@ if currentPttl <= 0 then
 end
 local value = redis.call('HGET', source, 'value'); local updated = redis.call('HGET', source, 'updatedAt')
 if not value or not updated or not validPhpInteger(value) or not validNonNegativeInteger(updated) then return redis.error_reply('malformed generation-bound score state') end
-local generation = redis.call('HGET', source, 'generation') or ''
-if generation ~= '' and (string.match(generation, '^[1-9]%d*$') == nil or string.len(generation) > 19 or (string.len(generation) == 19 and generation > '9223372036854775807')) then return redis.error_reply('malformed generation') end
+local generationRaw = redis.call('HGET', source, 'generation')
+if generationRaw ~= false and not validPositiveInteger(generationRaw) then return redis.error_reply('malformed generation') end
+local generation = generationRaw or ''
 local expiry = redis.call('HGET', source, 'expiresAt')
 if generation == '' and not expiry then
   local pttl = redis.call('PTTL', source)
@@ -829,7 +820,7 @@ local function validNonNegativeInteger(value)
   return type(value) == 'string' and (value == '0' or (string.match(value, '^[1-9]%d*$') ~= nil and string.len(value) <= 19 and (string.len(value) < 19 or value <= '9223372036854775807')))
 end
 local function validBackendExpiry(value)
-  if type(value) ~= 'string' then return false end
+  if type(value) ~= 'string' or value == '0' then return value == '0' end
   if string.match(value, '^[1-9]%d*$') == nil then return false end
   if #value > 16 then return false end
   if #value == 16 and value > '9223372036854775' then return false end
@@ -2021,8 +2012,15 @@ if newCycle and cycleCount >= tonumber(ARGV[7]) and pauseUntil == 0 then
 end
 if #pauseMembers > 0 and latestPauseUntil > exactIntegerMax - retention then return redis.error_reply('pause retention boundary is not representable') end
 if not fitsNative(string.format('%.0f', pauseUntil)) then return redis.error_reply('hard-block result exceeds the caller native integer range') end
+local expires = now + durationSeconds
+local expiresStr = string.format('%.0f', expires)
+-- #185 F-185-16: keep a stronger/longer live Current block, including its TTL.
+local keepCurrentBlock = currentLiveLevel ~= nil and (currentLiveLevel > tonumber(ARGV[1])
+  or (currentLiveLevel == tonumber(ARGV[1]) and compareDecimalStrings(currentLiveExpires, expiresStr) >= 0))
+local actualBlockLevel = keepCurrentBlock and currentLiveLevel or tonumber(ARGV[1])
+local actualBlockExpires = keepCurrentBlock and currentLiveExpires or expiresStr
 if lifecycleGeneration ~= '' then
-  if not fitsNative(string.format('%.0f', now + durationSeconds)) or not fitsNative(redis.call('HGET', KEYS[7], 'expiresAt')) then return redis.error_reply('hard-block result exceeds the caller native integer range') end
+  if not fitsNative(actualBlockExpires) or not fitsNative(redis.call('HGET', KEYS[7], 'expiresAt')) then return redis.error_reply('hard-block result exceeds the caller native integer range') end
 end
 
 -- Phase B: derive the actual ordered operations from the validated pre-state.
@@ -2034,16 +2032,12 @@ local function planExpiry(created, key, seconds)
   plan('EXPIRE', key, seconds)
   ops[#ops].created = created
 end
-local expires = now + durationSeconds
--- #185 F-185-16: keep a stronger/longer live Current block, including its TTL.
-local keepCurrentBlock = currentLiveLevel ~= nil and (currentLiveLevel > tonumber(ARGV[1])
-  or (currentLiveLevel == tonumber(ARGV[1]) and compareDecimalStrings(currentLiveExpires, string.format('%.0f', expires)) >= 0))
 if not keepCurrentBlock then
   if redis.call('EXISTS', KEYS[3]) == 1 then
     planExpiry({}, KEYS[3], ARGV[2])
-    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
+    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expiresStr)
   else
-    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expires)
+    plan('HSET', KEYS[3], 'level', ARGV[1], 'expiresAt', expiresStr)
     planExpiry({KEYS[3]}, KEYS[3], ARGV[2])
   end
 end
@@ -2099,7 +2093,7 @@ for _, op in ipairs(ops) do
   end
 end
 if lifecycleGeneration ~= '' then
-  return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil, expires, 1, actualId, scoreExpiry, lifecycleGeneration}
+  return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil, actualBlockExpires, 1, actualId, scoreExpiry, lifecycleGeneration, actualBlockLevel}
 end
 return {newCycle and 1 or 0, cycleCount, activated and 1 or 0, pauseUntil}
 LUA;
@@ -2988,7 +2982,7 @@ LUA;
             throw new RateLimiterException('Circuit-breaker timestamps must be non-negative Unix timestamps.');
         }
 
-        return $this->integerValue($this->eval(self::CIRCUIT_SAVE_IF_VERSION, [$this->key('circuit', $policyName)], [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR)]), 'circuit-breaker save') === 1;
+        return $this->binaryFlag($this->eval(self::CIRCUIT_SAVE_IF_VERSION, [$this->key('circuit', $policyName)], [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR)]), 'circuit-breaker save');
     }
 
     private function decodeCircuitState(string $raw): CircuitBreakerStateDTO
@@ -3052,10 +3046,7 @@ LUA;
             throw new RateLimiterException('Probe lease duration exceeds Redis backend expiry representability.');
         }
         $result = $this->eval(self::LEASE, [$this->key('probe', $policyName)], [$now, $leaseSeconds, $now]);
-        if (! is_int($result) && ! is_string($result)) {
-            throw new RateLimiterException('Malformed probe lease response.');
-        }
-        return $this->integerValue($result, 'probe lease response') === 1;
+        return $this->binaryFlag($result, 'probe lease response');
     }
 
     public function blockWithCycleTracking(string $currentKey, ?string $previousKey, int $level, int $durationSeconds, int $now, int $cycleWindowSeconds, int $cycleThreshold, int $pauseSeconds, int $pauseHistoryRetentionSeconds): HardBlockCycleResultDTO
@@ -3081,13 +3072,13 @@ LUA;
             $previousKey === null ? '' : $this->key('pause', $previousKey),
         ];
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, '', '', (string) PHP_INT_MAX]);
-        $tuple = $this->tuple($result, 4, 'hard-block cycle result');
-        return new HardBlockCycleResultDTO(
-            $this->integerValue($tuple[0], 'hard-block cycle flag') === 1,
-            $this->integerValue($tuple[1], 'hard-block cycle count'),
-            $this->integerValue($tuple[2], 'hard-block pause flag') === 1,
-            $this->integerValue($tuple[3], 'hard-block pauseUntil'),
-        );
+        $tuple = $this->exactTuple($result, 4, 'hard-block cycle result');
+        $newCycle = $this->binaryFlag($tuple[0], 'hard-block cycle flag');
+        $cycleCount = $this->canonicalIntegerValue($tuple[1], 'hard-block cycle count');
+        $pauseActivated = $this->binaryFlag($tuple[2], 'hard-block pause flag');
+        $pauseUntil = $this->canonicalIntegerValue($tuple[3], 'hard-block pauseUntil');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'hard-block cycle result');
+        return new HardBlockCycleResultDTO($newCycle, $cycleCount, $pauseActivated, $pauseUntil);
     }
 
     public function readDecayPauseState(string $currentKey, ?string $previousKey, int $fromTimestamp, int $now): DecayPauseStateDTO
@@ -3111,20 +3102,37 @@ LUA;
     /**
      * Read one coherent current-first K4 lifecycle snapshot.
      *
-     * The previous key is a read-only fallback consulted only when current
-     * has no live state; the result is null only when neither has live
-     * state. Generation-less state remains legacy-compatible by deriving
-     * expiry from its Redis TTL, while generated state requires an integer
-     * authoritative expiry. A malformed core score field, a stored
-     * generation present but not a positive integer, a malformed or
-     * physically inconsistent generated expiry, and partial lifecycle
-     * evidence all raise an explicit package/state exception — as does complete,
-     * structurally valid lifecycle evidence attached to a generation-less
-     * score, which is impossible persisted state rather than evidence to
-     * hide. Lifecycle evidence is otherwise valid only as a complete
-     * structurally valid tuple; absent evidence is normal, and stale,
-     * expired, active-block, or generation-mismatched evidence is returned
-     * as non-satisfying state without mutation and without raising.
+     * Source selection is PTTL-positive physical Current first (a persistent
+     * key with `PTTL == -1` is malformed persisted state; `PTTL <= 0` — absent
+     * or finite zero remaining lifetime — falls back to read-only Previous),
+     * followed by core/generation/expiry validation and then logical expiry
+     * judgement on that selected source. If Current is physically live and
+     * structurally valid in those fields but logically expired, the read
+     * returns `null` without reselecting Previous and without inspecting
+     * lifecycle evidence; a difference between logical expiry and finite
+     * physical TTL is not itself corruption. Legacy state with both
+     * `generation` and `expiresAt` absent derives its compatibility-read expiry
+     * from Redis `PTTL` (DEC-040); generation-less state carrying a valid
+     * stored `expiresAt` uses that stored expiry, whereas a present-empty or
+     * non-positive `generation` field is malformed persisted state. Lifecycle
+     * evidence is inspected only after the selected source passes physical
+     * liveness and logical expiry checks; when the Lua script rejects
+     * malformed persisted state via `redis.error_reply(...)`, a native
+     * exception thrown by the Host `RedisCommandExecutorInterface` is rethrown
+     * unchanged (DEC-018, non-backend failure, not wrapped into one exception
+     * class — preserving that thrown object's own information without
+     * guaranteeing the original Redis server error text was supplied in it),
+     * whereas if the executor returns a bare `false` or any other malformed raw
+     * Redis reply on this command path, the PHP decoder raises an
+     * adapter-generated non-backend `RateLimiterException` that cannot recover
+     * original server error text (not `BackendFailureException` and not silent
+     * absence; neither outcome proves storage rollback, and inside
+     * `transactRequest()` a bare `false` at the outer overlay envelope is an
+     * incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051). Stale, expired,
+     * active-L2+-hard-block (on Current or Previous), or generation-mismatched
+     * structurally valid evidence is omitted from the returned snapshot without
+     * mutation and without raising.
      */
     public function readGenerationBoundScoreState(string $currentKey, ?string $previousKey): ?GenerationBoundScoreStateDTO
     {
@@ -3144,28 +3152,48 @@ LUA;
             $this->key('block', $currentKey),
             $previousKey === null ? '' : $this->key('block', $previousKey),
         ];
-        $result = $this->eval(self::LIFECYCLE_READ, $keys, [$this->callerTimeMilliseconds($nowMilliseconds)]);
+        $nowMilliseconds = $this->callerTimeMilliseconds($nowMilliseconds);
+        $result = $this->eval(self::LIFECYCLE_READ, $keys, [$nowMilliseconds]);
         if ($result === []) {
             return null;
         }
-        $tuple = $this->tuple($result, 7, 'generation-bound snapshot');
-        $source = $this->integerValue($tuple[0], 'generation-bound source') === 1
-            ? GenerationBoundScoreStateDTO::SOURCE_CURRENT : GenerationBoundScoreStateDTO::SOURCE_PREVIOUS;
-        $generation = $this->stringValue($tuple[4], 'generation-bound generation');
-        $evidenceId = $this->stringValue($tuple[5], 'generation-bound evidence id');
-        $evidenceUntil = $this->stringValue($tuple[6], 'generation-bound evidence expiry');
-        $evidence = null;
-        if ($evidenceId !== '' || $evidenceUntil !== '') {
-            $evidence = new PostPunishmentReentryStateDTO($evidenceId, $this->integerValue($evidenceUntil, 'generation-bound evidence expiry'));
+        $tuple = $this->exactTuple($result, 7, 'generation-bound snapshot');
+        if ($tuple[0] === 1 || $tuple[0] === '1') {
+            $source = GenerationBoundScoreStateDTO::SOURCE_CURRENT;
+        } elseif ($tuple[0] === 2 || $tuple[0] === '2') {
+            if ($previousKey === null || $previousKey === $currentKey) {
+                throw new RateLimiterException('Malformed generation-bound source.');
+            }
+            $source = GenerationBoundScoreStateDTO::SOURCE_PREVIOUS;
+        } else {
+            throw new RateLimiterException('Malformed generation-bound source.');
         }
-        return new GenerationBoundScoreStateDTO(
-            $source,
-            $this->integerValue($tuple[1], 'generation-bound score'),
-            $this->integerValue($tuple[2], 'generation-bound updatedAt'),
-            $this->integerValue($tuple[3], 'generation-bound expiry'),
-            $generation === '' ? null : $this->integerValue($generation, 'generation-bound generation'),
-            $evidence,
-        );
+        $value = $this->canonicalIntegerValue($tuple[1], 'generation-bound score');
+        $updatedAt = $this->canonicalIntegerValue($tuple[2], 'generation-bound updatedAt');
+        $expiresAt = $this->canonicalIntegerValue($tuple[3], 'generation-bound expiry');
+        if ($updatedAt < 0 || $expiresAt <= 0 || $expiresAt < $updatedAt || $this->compareDecimalStrings($expiresAt . '000', $nowMilliseconds) <= 0) {
+            throw new RateLimiterException('Malformed generation-bound snapshot timestamps.');
+        }
+        if ($tuple[4] === '') {
+            $generation = null;
+        } else {
+            $generation = $this->canonicalIntegerValue($tuple[4], 'generation-bound generation');
+            if ($generation <= 0) {
+                throw new RateLimiterException('Malformed generation-bound generation.');
+            }
+        }
+        $evidence = null;
+        if ($tuple[5] !== '' || $tuple[6] !== '') {
+            if ($generation === null || ! is_string($tuple[5]) || preg_match('/\A[a-f0-9]{32}\z/D', $tuple[5]) !== 1) {
+                throw new RateLimiterException('Malformed generation-bound evidence.');
+            }
+            $evidenceUntil = $this->canonicalIntegerValue($tuple[6], 'generation-bound evidence expiry');
+            if ($evidenceUntil <= 0 || $evidenceUntil !== $expiresAt) {
+                throw new RateLimiterException('Malformed generation-bound evidence expiry.');
+            }
+            $evidence = new PostPunishmentReentryStateDTO($tuple[5], $evidenceUntil);
+        }
+        return new GenerationBoundScoreStateDTO($source, $value, $updatedAt, $expiresAt, $generation, $evidence);
     }
 
     /**
@@ -3176,27 +3204,33 @@ LUA;
      * state — returns an unapplied DTO, never an exception. That is distinct
      * from structurally malformed persisted state, which always raises an
      * explicit package/state exception before any mutation or clearing, regardless
-     * of whether the snapshot also happens to be stale: a malformed core
-     * field, a stored generation present but not a positive integer, a
-     * malformed, missing, or physically inconsistent generated-score expiry,
-     * partial lifecycle
-     * evidence, and complete lifecycle evidence attached to a
-     * generation-less score are all explicit package/state failures. Legacy state keeps
-     * the remaining TTL its snapshot observed; applied mutations write only current state, advance
-     * generation, and invalidate lifecycle evidence. Absent or complete
-     * structurally valid evidence follows the normal mutation path.
+     * of whether the snapshot also happens to be stale: a missing physical
+     * deadline (`PTTL == -1`), a malformed core field, a stored generation
+     * present but not a positive integer, a malformed or missing
+     * generated-score `expiresAt` (not a positive integer or before
+     * `updatedAt`), partial lifecycle evidence, and complete lifecycle
+     * evidence attached to a generation-less score are all explicit
+     * package/state failures. A difference between a live key's finite
+     * physical TTL and its logical `expiresAt` is not itself corruption.
+     * Legacy state keeps the remaining TTL its snapshot observed; applied
+     * mutations write only current state, advance generation, and invalidate
+     * lifecycle evidence. Absent or complete structurally valid evidence
+     * follows the normal mutation path.
      *
-     * A legacy source (no stored `expiresAt`, hence no generation) is fenced
-     * by its value and `updatedAt` alone (#160, DEC-016 application note).
-     * The expiry the read derived from its remaining life is a reading of the
-     * caller's clock, not state: it is neither derived again nor compared
-     * here, so a change of that key's TTL alone is not staleness, and the
-     * first applied mutation writes the snapshot's `expiresAt` as the score's
-     * logical expiry. That snapshot expiry must be a canonical positive
-     * integer not before the observed `updatedAt`, or the call fails as a
-     * contract violation before any write. It has no upper bound: bounding it
-     * would need Redis `TIME`, which DEC-016 rules out, so the snapshot is the
-     * authority here exactly as it is for a generated score.
+     * A legacy source without a stored `expiresAt` (both `generation` and
+     * `expiresAt` absent) is fenced by its value, `updatedAt`, and absence of
+     * generation alone (#160, DEC-016 application note). The expiry the read
+     * derived from its remaining life is a reading of the caller's clock, not
+     * state: it is neither derived again nor compared here, so a change of
+     * that key's TTL alone is not staleness, and the first applied mutation
+     * writes the snapshot's `expiresAt` as the score's logical expiry. When a
+     * stored `expiresAt` exists on the observed source (generated or
+     * generation-less), mutation compares that stored `expiresAt` against the
+     * snapshot's `expiresAt` as well. That snapshot expiry must be a canonical
+     * positive integer not before the observed `updatedAt`, or the call fails
+     * as a contract violation before any write. It has no upper bound:
+     * bounding it would need Redis `TIME`, which DEC-016 rules out, so the
+     * snapshot is the authority here exactly as it is for a generated score.
      */
     public function mutateGenerationBoundScore(string $currentKey, ?string $previousKey, ?GenerationBoundScoreStateDTO $expectedState, int $ttlSeconds, int $newValue): GenerationBoundScoreMutationDTO
     {
@@ -3212,17 +3246,53 @@ LUA;
     {
         $this->positive($ttlSeconds, 'Generation-bound score TTL');
         $nowMilliseconds = $this->callerTimeMilliseconds($nowMilliseconds);
-        $expectedSource = $expectedState === null ? '' : ($expectedState->source === GenerationBoundScoreStateDTO::SOURCE_CURRENT ? $this->key('score', $currentKey) : $this->key('score', $previousKey ?? ''));
+        $expectedSource = match (true) {
+            $expectedState === null => '',
+            $expectedState->source === GenerationBoundScoreStateDTO::SOURCE_CURRENT => $this->key('score', $currentKey),
+            $previousKey === null => "\0missing-previous",
+            default => $this->key('score', $previousKey),
+        };
         $result = $this->eval(
             self::LIFECYCLE_MUTATE,
             [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('reentry-claim', $currentKey)],
             [$expectedSource, $expectedState === null ? '' : $expectedState->value, $expectedState === null ? '' : $expectedState->updatedAt, $expectedState === null || $expectedState->generation === null ? '' : $expectedState->generation, $expectedState === null ? '' : $expectedState->expiresAt, $ttlSeconds, $newValue, (string) PHP_INT_MAX, $nowMilliseconds],
         );
-        $tuple = $this->tuple($result, 1, 'generation-bound mutation');
-        if ($this->integerValue($tuple[0], 'generation-bound mutation flag') === 0) {
+        if (! is_array($result) || ! array_is_list($result)) {
+            throw new RateLimiterException('Malformed generation-bound mutation response.');
+        }
+        if (count($result) === 1 && ($result[0] === 0 || $result[0] === '0')) {
             return new GenerationBoundScoreMutationDTO(false, null);
         }
-        return new GenerationBoundScoreMutationDTO(true, new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $this->integerValue($tuple[1], 'score value'), $this->integerValue($tuple[2], 'updatedAt'), $this->integerValue($tuple[3], 'expiresAt'), $this->integerValue($tuple[4], 'generation')));
+        $tuple = $this->exactTuple($result, 5, 'generation-bound mutation');
+        if (! $this->binaryFlag($tuple[0], 'generation-bound mutation flag')) {
+            throw new RateLimiterException('Malformed generation-bound mutation flag.');
+        }
+        $value = $this->canonicalIntegerValue($tuple[1], 'score value');
+        $updatedAt = $this->canonicalIntegerValue($tuple[2], 'updatedAt');
+        $expiresAt = $this->canonicalIntegerValue($tuple[3], 'expiresAt');
+        $generation = $this->canonicalIntegerValue($tuple[4], 'generation');
+        $expectedGeneration = ($expectedState === null || $expectedState->generation === null)
+            ? 1
+            : $this->tryIntegerAddition($expectedState->generation, 1);
+        $expectedExpiry = $expectedState !== null
+            ? $expectedState->expiresAt
+            : $this->expectedCreateScoreExpiry($nowMilliseconds, $ttlSeconds);
+        if (
+            ($expectedState !== null && $expectedState->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS && $previousKey === null)
+            || $value !== $newValue
+            || $updatedAt < 0
+            || (string) $updatedAt !== CallerTimeMilliseconds::seconds($nowMilliseconds)
+            || $expiresAt <= 0
+            || $expiresAt < $updatedAt
+            || $this->compareDecimalStrings($expiresAt . '000', $nowMilliseconds) <= 0
+            || $expectedExpiry === null
+            || $expiresAt !== $expectedExpiry
+            || $expectedGeneration === null
+            || $generation !== $expectedGeneration
+        ) {
+            throw new RateLimiterException('Malformed generation-bound mutation state.');
+        }
+        return new GenerationBoundScoreMutationDTO(true, new GenerationBoundScoreStateDTO(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $value, $updatedAt, $expiresAt, $generation));
     }
 
     /**
@@ -3251,19 +3321,33 @@ LUA;
      * read-only history rather than a publishable source, not because
      * anything is wrong; Previous is left untouched either way. Only
      * structurally malformed persisted state raises an explicit package/state
-     * failure instead of a conflict: a stored Current generation present but
-     * not a positive integer, a malformed core score field, a malformed or
-     * physically inconsistent expiry, partial lifecycle evidence, a
-     * generation-less legacy score carrying complete lifecycle evidence, and
-     * — when Current is absent — a Previous persisted without a physical
-     * deadline. When Current is absent, Previous runs this exact same
-     * structural validation — core fields, generation, authoritative
-     * expiry, physical-versus-authoritative expiry consistency, and
-     * lifecycle evidence structure and legacy-impossibility — before it can
-     * be treated as an ordinary conflict.
+     * failure instead of a conflict: a Current persisted without a physical
+     * deadline (`PTTL == -1`), a stored Current generation present but not a
+     * positive integer, a malformed core score field, a missing or malformed
+     * `expiresAt` (not a positive integer or before `updatedAt`), partial
+     * lifecycle evidence, a generation-less legacy score carrying complete
+     * lifecycle evidence, and — only when Current is physically absent
+     * (`PTTL == -2`) — a Previous persisted without a physical deadline
+     * (`PTTL == -1`). A difference between a live key's finite physical TTL
+     * and its logical `expiresAt` is not itself corruption. Unlike read and
+     * mutation (`PTTL <= 0` fallback), publication enters Previous structural
+     * validation only on Current `PTTL == -2`: `PTTL == -1` fails explicitly
+     * and `PTTL == 0` stays on Current's field, evidence, generation, and
+     * logical-expiry checks rather than inspecting Previous. When Current is
+     * absent (`PTTL == -2`), Previous is inspected only if physically live
+     * (`PTTL > 0`; a persistent Previous with `PTTL == -1` fails explicitly,
+     * whereas `PTTL == 0` or absent Previous is not live and returns an
+     * ordinary conflict). Unlike Current — which requires both `generation`
+     * and `expiresAt` to be publishable — a physically live Previous may be a
+     * structurally valid legacy score (absent `generation`, with absent or
+     * valid `expiresAt` and no lifecycle evidence), still returning an ordinary
+     * conflict while malformed live Previous state fails explicitly.
      *
      * An applied transition couples the block, cycle/pause accounting, score
-     * expiry, and lifecycle evidence. When the resolved Current source
+     * expiry, and lifecycle evidence. When a stronger or same-level-longer
+     * live Current hard block is retained without downgrade, the returned
+     * `block` reflects that actual retained persisted block from the same
+     * atomic primitive rather than the requested candidate. When the resolved Current source
      * already carries valid lifecycle evidence for this exact generation
      * (its `validUntil` still equals the score's authoritative expiry), the
      * existing lifecycle identity is preserved rather than replaced by
@@ -3289,33 +3373,86 @@ LUA;
             $this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey),
         ];
         $result = $this->eval(self::HARD_BLOCK, $keys, [$level, $durationSeconds, $currentKey, $previousKey ?? '', $now, $cycleWindowSeconds, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, $expectedGeneration, $id, (string) PHP_INT_MAX]);
-        $tuple = $this->tuple($result, 1, 'punishment lifecycle transition');
-        if (count($tuple) < 9 || $this->integerValue($tuple[5], 'punishment lifecycle transition flag') !== 1) {
+        if (! $this->publicationInputsWithinLuaExactDomain($now, $durationSeconds, $cycleWindowSeconds, $pauseSeconds, $pauseHistoryRetentionSeconds)) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition response.');
+        }
+        if (! is_array($result) || ! array_is_list($result)) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition response.');
+        }
+        if (count($result) === 1 && ($result[0] === 0 || $result[0] === '0')) {
             return new PunishmentLifecycleTransitionDTO(false, null, null, null);
         }
-        $cycle = new HardBlockCycleResultDTO(
-            $this->integerValue($tuple[0], 'cycle flag') === 1,
-            $this->integerValue($tuple[1], 'cycle count'),
-            $this->integerValue($tuple[2], 'pause flag') === 1,
-            $this->integerValue($tuple[3], 'pause expiry'),
-        );
-        $blockExpiry = $this->integerValue($tuple[4], 'block expiry');
-        $actualId = $this->stringValue($tuple[6], 'lifecycle id');
-        $scoreExpiry = $this->integerValue($tuple[7], 'score expiry');
-        return new PunishmentLifecycleTransitionDTO(true, $cycle, new BlockStateDTO($level, $blockExpiry), new PostPunishmentReentryStateDTO($actualId, $scoreExpiry));
+        $tuple = $this->exactTuple($result, 10, 'punishment lifecycle transition');
+        if (! $this->binaryFlag($tuple[5], 'punishment lifecycle transition flag')) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition flag.');
+        }
+        $newCycle = $this->binaryFlag($tuple[0], 'cycle flag');
+        $cycleCount = $this->canonicalIntegerValue($tuple[1], 'cycle count');
+        $pauseActivated = $this->binaryFlag($tuple[2], 'pause flag');
+        $pauseUntil = $this->canonicalIntegerValue($tuple[3], 'pause expiry');
+        $blockExpiry = $this->canonicalIntegerValue($tuple[4], 'block expiry');
+        $actualId = $tuple[6];
+        $scoreExpiry = $this->canonicalIntegerValue($tuple[7], 'score expiry');
+        $publishedGeneration = $this->canonicalIntegerValue($tuple[8], 'lifecycle generation');
+        $blockLevel = $this->canonicalIntegerValue($tuple[9], 'block level');
+        $this->assertValidCyclePauseReply($newCycle, $cycleCount, $pauseActivated, $pauseUntil, $now, $cycleThreshold, $pauseSeconds, $pauseHistoryRetentionSeconds, 'punishment lifecycle transition');
+        $requestedBlockExpiry = $this->tryIntegerAddition($now, $durationSeconds);
+        if (
+            ! is_string($actualId)
+            || preg_match('/\A[a-f0-9]{32}\z/D', $actualId) !== 1
+            || $blockExpiry <= $now
+            || $this->compareDecimalStrings((string) $blockExpiry, '9223372036854775') > 0
+            || $scoreExpiry <= $now
+            || $publishedGeneration !== $expectedGeneration
+            || $blockLevel < $level
+            || $blockLevel > 6
+            || ($blockLevel === $level && ($requestedBlockExpiry === null || $blockExpiry < $requestedBlockExpiry))
+            || ($newCycle && (
+                $blockLevel !== $level
+                || $requestedBlockExpiry === null
+                || $blockExpiry !== $requestedBlockExpiry
+                || $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $cycleWindowSeconds), CallerTimeMilliseconds::MAXIMUM) > 0
+            ))
+        ) {
+            throw new RateLimiterException('Malformed punishment lifecycle transition state.');
+        }
+        $cycle = new HardBlockCycleResultDTO($newCycle, $cycleCount, $pauseActivated, $pauseUntil);
+        return new PunishmentLifecycleTransitionDTO(true, $cycle, new BlockStateDTO($blockLevel, $blockExpiry), new PostPunishmentReentryStateDTO($actualId, $scoreExpiry));
     }
 
     /**
-     * Atomically consume the one-shot claim marker for complete lifecycle
-     * evidence after all active hard blocks have ended.
+     * Atomically record the Current-only one-shot claim marker for complete
+     * lifecycle evidence after all active blocks (L1–L6) have ended.
      *
-     * Current state is authoritative and previous state is read-only fallback.
-     * Absent, stale, expired, generation-mismatched, or replayed evidence
-     * returns false without consuming punishment evidence or changing score,
-     * generation, block, or cycle state. Partial or structurally malformed
-     * evidence, malformed blocks, and generated state without authoritative
-     * expiry raise an explicit package/state exception; only the separate claim marker is
-     * consumed when the claim succeeds.
+     * Before score selection, both supplied block keys (Current and Previous)
+     * are checked: a persistent block key (`PTTL == -1`) fails explicitly,
+     * absent or expired finite-TTL block keys (`PTTL == -2` or `PTTL == 0`) are
+     * skipped without inspecting hash fields, physically live blocks
+     * (`PTTL > 0`) have their hash fields validated, and any live L1–L6 block
+     * suppresses the claim (`false`). For score selection, physically live
+     * Current (`PTTL > 0`) is selected first, persistent Current (`PTTL == -1`)
+     * fails explicitly before any fallback, and non-persistent non-positive
+     * Current (`PTTL == -2` or `PTTL == 0`) falls back to read-only Previous
+     * (where persistent Previous `PTTL == -1` also fails explicitly). Absent,
+     * stale, logically expired (which returns `false` before inspecting
+     * lifecycle evidence), generation-mismatched, or replayed evidence returns
+     * `false` without changing score, generation, block, or cycle state.
+     * Structural corruption on inspected state (malformed live blocks,
+     * persistent keys, generated state without authoritative expiry, or
+     * partial/malformed inspected evidence) triggers Lua
+     * `redis.error_reply(...)`: if the Host `RedisCommandExecutorInterface`
+     * throws a native exception for that Redis server error it is rethrown
+     * unchanged under DEC-018 (preserving that thrown object's own information
+     * without guaranteeing the original Redis server error text was supplied in
+     * it), whereas if the executor returns a bare `false` or any other
+     * malformed raw Redis reply on this command path the PHP decoder raises an
+     * adapter-generated non-backend `RateLimiterException` that cannot recover
+     * original server error text (neither outcome proves storage rollback, and
+     * inside `transactRequest()` a bare `false` at the outer overlay envelope
+     * is an incomplete-overlay failure while a malformed semantic reply after a
+     * complete overlay delta follows DEC-051); only the separate Current-only
+     * claim marker is created/recorded when the claim succeeds (it is not
+     * deleted on success).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool
     {
@@ -3330,7 +3467,12 @@ LUA;
     public function claimPostPunishmentReentryAtMilliseconds(string $currentKey, ?string $previousKey, string $lifecycleId, string $nowMilliseconds): bool
     {
         $keys = [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('block', $currentKey), $previousKey === null ? '' : $this->key('block', $previousKey), $this->key('reentry-claim', $currentKey)];
-        return $this->integerValue($this->eval(self::LIFECYCLE_CLAIM, $keys, [$lifecycleId, $this->callerTimeMilliseconds($nowMilliseconds)]), 're-entry claim') === 1;
+        $claimed = $this->binaryFlag($this->eval(self::LIFECYCLE_CLAIM, $keys, [$lifecycleId, $this->callerTimeMilliseconds($nowMilliseconds)]), 're-entry claim');
+        if ($claimed && preg_match('/\A[a-f0-9]{32}\z/D', $lifecycleId) !== 1) {
+            throw new RateLimiterException('Malformed re-entry claim response.');
+        }
+
+        return $claimed;
     }
 
     public function reserveAdmission(AdmissionReservationRequestDTO $request, int $now): AdmissionReservationResultDTO
@@ -3969,12 +4111,188 @@ LUA;
         return $left - $right;
     }
 
-    private function stringValue(mixed $value, string $label): string
+    private function canonicalIntegerValue(mixed $value, string $label): int
     {
-        if (is_string($value) || is_int($value) || is_float($value)) {
-            return (string) $value;
+        if (is_int($value)) {
+            return $value;
         }
+        if (is_string($value) && preg_match('/\A(?:0|-?[1-9]\d*)\z/D', $value) === 1) {
+            return $this->integerValue($value, $label);
+        }
+
         throw new RateLimiterException('Malformed ' . $label . '.');
+    }
+
+    /**
+     * Exact base-10 ordering of two canonical non-negative decimal strings.
+     *
+     * Callers must supply canonical non-negative decimal digit strings (no
+     * sign, no leading zeros except `'0'`). Comparing length before
+     * lexicographic order avoids narrowing through PHP native integer width or
+     * floating-point conversion on 32-bit and 64-bit workers.
+     *
+     * @return int Negative if `$left < $right`, zero if equal, positive if `$left > $right`.
+     */
+    private function compareDecimalStrings(string $left, string $right): int
+    {
+        $lengthComparison = strlen($left) <=> strlen($right);
+        if ($lengthComparison !== 0) {
+            return $lengthComparison;
+        }
+
+        return strcmp($left, $right);
+    }
+
+    /**
+     * Derive the exact `createCurrent` score expiry `ceil((nowMs + ttlSeconds * 1000) / 1000)`
+     * for `LIFECYCLE_MUTATE` when `$expectedState === null`.
+     *
+     * Expects a validated canonical non-negative millisecond decimal string
+     * (`0..9007199254740991`) and positive `$ttlSeconds`. Computes checked
+     * whole-second addition plus subsecond ceiling without multiplying 32-bit
+     * timestamps, and enforces Lua's exact millisecond sum bound (`2^53 - 1`)
+     * and native PHP `int` representability; returns `null` when no valid
+     * applied create-from-empty reply can be represented.
+     */
+    private function expectedCreateScoreExpiry(string $nowMilliseconds, int $ttlSeconds): ?int
+    {
+        $nowSeconds = filter_var(CallerTimeMilliseconds::seconds($nowMilliseconds), FILTER_VALIDATE_INT);
+        if (! is_int($nowSeconds)) {
+            return null;
+        }
+        $baseExpiry = $this->tryIntegerAddition($nowSeconds, $ttlSeconds);
+        if ($baseExpiry === null) {
+            return null;
+        }
+        $subsecond = (int) substr($nowMilliseconds, -min(3, strlen($nowMilliseconds)));
+        $sumMs = $baseExpiry === 0
+            ? (string) $subsecond
+            : $baseExpiry . str_pad((string) $subsecond, 3, '0', STR_PAD_LEFT);
+        if ($this->compareDecimalStrings($sumMs, CallerTimeMilliseconds::MAXIMUM) > 0) {
+            return null;
+        }
+
+        return $subsecond > 0 ? $this->tryIntegerAddition($baseExpiry, 1) : $baseExpiry;
+    }
+
+    /**
+     * Check whether `HARD_BLOCK` preflight inputs stay within Lua's exact
+     * integer domain (`0..9007199254740991`, including `now + durationSeconds`
+     * and `now + pauseSeconds`) without imposing 32-bit native narrowing on an
+     * unused requested candidate expiry when a stronger block is retained.
+     */
+    private function publicationInputsWithinLuaExactDomain(
+        int $now,
+        int $durationSeconds,
+        int $cycleWindowSeconds,
+        int $pauseSeconds,
+        int $pauseHistoryRetentionSeconds,
+    ): bool {
+        return $this->compareDecimalStrings((string) $now, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $durationSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $cycleWindowSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $pauseSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings((string) $pauseHistoryRetentionSeconds, CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $durationSeconds), CallerTimeMilliseconds::MAXIMUM) <= 0
+            && $this->compareDecimalStrings($this->addDecimalStrings((string) $now, (string) $pauseSeconds), CallerTimeMilliseconds::MAXIMUM) <= 0;
+    }
+
+    /**
+     * Exact base-10 addition of two canonical non-negative decimal strings.
+     *
+     * Callers must supply canonical non-negative decimal digit strings; the
+     * result is returned as an exact decimal string without narrowing through
+     * native PHP integer width (preserving exact comparison on both 32-bit and
+     * 64-bit workers).
+     */
+    private function addDecimalStrings(string $left, string $right): string
+    {
+        $i = strlen($left) - 1;
+        $j = strlen($right) - 1;
+        $carry = 0;
+        $digits = [];
+        while ($i >= 0 || $j >= 0 || $carry > 0) {
+            $sum = $carry;
+            if ($i >= 0) {
+                $sum += ord($left[$i]) - 48;
+                $i--;
+            }
+            if ($j >= 0) {
+                $sum += ord($right[$j]) - 48;
+                $j--;
+            }
+            $digits[] = (string) ($sum % 10);
+            $carry = intdiv($sum, 10);
+        }
+
+        return implode('', array_reverse($digits));
+    }
+
+    /**
+     * Validate deterministic DEC-003 cycle and decay-pause invariants on a
+     * decoded `HARD_BLOCK` reply for both `blockWithCycleTracking()` and
+     * `blockWithPunishmentLifecycleTrackingAt()`.
+     *
+     * Enforces non-negative `$cycleCount` (and `>= 1` when `$newCycle` is
+     * true), `$pauseUntil === 0` or strictly `> $now`, Lua's ZSET pause
+     * retention bound (`$pauseUntil + $pauseHistoryRetentionSeconds <= 2^53 - 1`),
+     * mandatory pause presence/activation when `$newCycle && $cycleCount >= $cycleThreshold`,
+     * and exact `$pauseUntil === $now + $pauseSeconds` (non-overflowing) when
+     * `$pauseActivated` is true.
+     *
+     * @throws RateLimiterException When the decoded reply contradicts any invariant.
+     */
+    private function assertValidCyclePauseReply(
+        bool $newCycle,
+        int $cycleCount,
+        bool $pauseActivated,
+        int $pauseUntil,
+        int $now,
+        int $cycleThreshold,
+        int $pauseSeconds,
+        int $pauseHistoryRetentionSeconds,
+        string $label,
+    ): void {
+        if ($cycleCount < 0 || ($newCycle && $cycleCount < 1)) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseUntil < 0 || ($pauseUntil > 0 && $pauseUntil <= $now)) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseUntil > 0 && $this->compareDecimalStrings($this->addDecimalStrings((string) $pauseUntil, (string) $pauseHistoryRetentionSeconds), CallerTimeMilliseconds::MAXIMUM) > 0) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($newCycle && $cycleCount >= $cycleThreshold && ! $pauseActivated && $pauseUntil === 0) {
+            throw new RateLimiterException('Malformed ' . $label . '.');
+        }
+        if ($pauseActivated) {
+            $expectedPauseUntil = $this->tryIntegerAddition($now, $pauseSeconds);
+            if (! $newCycle || $cycleCount < $cycleThreshold || $pauseUntil <= $now || $expectedPauseUntil === null || $pauseUntil !== $expectedPauseUntil) {
+                throw new RateLimiterException('Malformed ' . $label . '.');
+            }
+        }
+    }
+
+    private function binaryFlag(mixed $value, string $label): bool
+    {
+        if ($value === 1 || $value === '1') {
+            return true;
+        }
+        if ($value === 0 || $value === '0') {
+            return false;
+        }
+
+        throw new RateLimiterException('Malformed ' . $label . '.');
+    }
+
+    /** @return list<int|string|float> */
+    private function exactTuple(mixed $value, int $length, string $label): array
+    {
+        if (! is_array($value) || ! array_is_list($value) || count($value) !== $length) {
+            throw new RateLimiterException('Malformed ' . $label . ' response.');
+        }
+
+        return $this->tuple($value, $length, $label);
     }
 
     /** @return list<int|string|float> */
