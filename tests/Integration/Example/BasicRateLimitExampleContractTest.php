@@ -342,4 +342,66 @@ final class BasicRateLimitExampleContractTest extends TestCase
             self::assertFalse($store->claimPostPunishmentReentry('cur', 'prev', $id), $storeClass);
         }
     }
+
+    /**
+     * R13 (D26 local): falsey string keys ('0', '') must be preserved by active-block selection in
+     * `blockWithCycleTracking()` and `blockWithPunishmentLifecycleTracking()` across Current, Previous, and equal-key
+     * calls in both demo stores, so retaining an active live L2+ block does not falsely report a new cycle or activate
+     * decay pause, while an L1 block still starts a new L2+ cycle.
+     */
+    public function testBothExampleStoresHandleFalseyStringKeysInCycleTrackingAndRetainedBlocks(): void
+    {
+        foreach ([\ExampleRateLimitStore::class, \OperationalExampleRateLimitStore::class] as $storeClass) {
+            foreach (['0', ''] as $falseyKey) {
+                $label = $storeClass . ' key=' . var_export($falseyKey, true);
+                $clock = new FixedClock('@100');
+                $store = new $storeClass($clock);
+
+                // Seed score and publish initial L3 block on falsey Current key.
+                $created = $store->mutateGenerationBoundScore($falseyKey, null, null, 2000, 10);
+                self::assertTrue($created->applied, $label);
+                $id = str_repeat('a', 32);
+                $first = $store->blockWithPunishmentLifecycleTracking($falseyKey, null, 1, $id, 3, 1000, 600, 2, 60, 120);
+                self::assertTrue($first->applied, $label);
+                self::assertTrue($first->cycle?->newCycle, $label);
+                self::assertSame(1, $first->cycle->cycleCount, $label);
+                self::assertFalse($first->cycle->pauseActivated, $label);
+                self::assertSame(3, $first->block?->level, $label);
+                self::assertSame(1100, $first->block->expiresAt, $label);
+
+                $writesBeforeRetained = $store instanceof \OperationalExampleRateLimitStore ? $store->writeCount() : null;
+                $snapshotBeforeRetained = $store instanceof \OperationalExampleRateLimitStore ? $store->stateSnapshot() : null;
+
+                // Advance within block and cycle window; weaker L2 candidate must retain L3 without starting a new cycle or activating pause.
+                $clock->setNow($clock->now()->modify('+50 seconds'));
+                $second = $store->blockWithPunishmentLifecycleTracking($falseyKey, $falseyKey, 1, str_repeat('b', 32), 2, 60, 600, 2, 60, 120);
+                self::assertTrue($second->applied, $label);
+                self::assertFalse($second->cycle?->newCycle, $label . ': retained live L3 on falsey key must not start a new cycle.');
+                self::assertSame(1, $second->cycle->cycleCount, $label);
+                self::assertFalse($second->cycle->pauseActivated, $label);
+                self::assertSame(0, $second->cycle->pauseUntil, $label);
+                self::assertSame(3, $second->block?->level, $label);
+                self::assertSame(1100, $second->block->expiresAt, $label);
+                self::assertSame($id, $second->postPunishmentReentry?->id, $label);
+                if ($store instanceof \OperationalExampleRateLimitStore) {
+                    self::assertSame($writesBeforeRetained, $store->writeCount(), $label . ': unchanged retained block and cycle state must not increment writeCount.');
+                    self::assertEquals($snapshotBeforeRetained, $store->stateSnapshot(), $label);
+                }
+
+                // Active L2+ block on falsey Previous key suppresses newCycle on a fresh Current key.
+                $fromPrevious = $store->blockWithCycleTracking('fresh-current', $falseyKey, 2, 60, 150, 600, 2, 60, 120);
+                self::assertFalse($fromPrevious->newCycle, $label . ': active L2+ block on falsey Previous key must suppress newCycle.');
+                self::assertSame(1, $fromPrevious->cycleCount, $label);
+                self::assertFalse($fromPrevious->pauseActivated, $label);
+
+                // Control: an active L1 block on a falsey key is NOT an L2+ hard block, so L2 starts a new cycle.
+                $clockL1 = new FixedClock('@100');
+                $storeL1 = new $storeClass($clockL1);
+                $storeL1->block($falseyKey, 1, 600);
+                $l2AfterL1 = $storeL1->blockWithCycleTracking($falseyKey, null, 2, 60, 100, 600, 2, 60, 120);
+                self::assertTrue($l2AfterL1->newCycle, $label . ': L1 block must not suppress a new L2+ hard-block cycle.');
+                self::assertSame(1, $l2AfterL1->cycleCount, $label);
+            }
+        }
+    }
 }

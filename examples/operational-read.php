@@ -176,7 +176,7 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
             $pauseHistoryRetentionSeconds,
         );
         $hadActiveHardBlock = false;
-        foreach (array_unique(array_filter([$currentKey, $previousKey])) as $key) {
+        foreach (array_unique(array_filter([$currentKey, $previousKey], static fn(?string $candidate): bool => $candidate !== null)) as $key) {
             $block = $this->blocks[$key] ?? null;
             $hadActiveHardBlock = $hadActiveHardBlock || ($block !== null && $block['level'] >= 2 && $block['expiresAt'] > $now);
         }
