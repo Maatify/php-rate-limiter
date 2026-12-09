@@ -21,10 +21,11 @@ namespace Maatify\RateLimiter\Repository\Redis;
  * instead of an envelope. Serialized entries containing non-UTF-8 raw bytes
  * are transported inside an ASCII hex envelope carrying the dirty flag `d`,
  * and decoded back to exact bytes on subsequent steps and at commit (D104).
- * When the whole request has been evaluated and at least one held entry is
- * dirty, one commit script compares every key the request read with the state
- * it was built on, and only if all of them still match applies every change in
- * one batch.
+ * When an evaluation returns normally, is eligible to save after backend and
+ * incomplete-overlay failure checks (DEC-051), and has at least one dirty held
+ * entry, one commit script compares every key the request read with the state
+ * it was built on, validates the write plan and ACL/expiry preconditions, and
+ * only if all of them still match applies every change in one batch.
  *
  * @internal
  */
