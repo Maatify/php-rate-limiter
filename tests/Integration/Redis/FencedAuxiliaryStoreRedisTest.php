@@ -48,6 +48,19 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         return 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':' . $family . ':' . hash('sha256', $logical);
     }
 
+    /**
+     * Sets an exact 32-bit-safe absolute Unix expiry (in seconds) on `$key` and returns the Redis-recorded `EXPIRETIME`.
+     */
+    private function setExactDeadline(string $key): int
+    {
+        $deadline = time() + 600;
+        self::assertSame(1, $this->executor->execute(['EXPIREAT', $key, (string) $deadline]));
+        $recorded = $this->executor->execute(['EXPIRETIME', $key]);
+        self::assertSame($deadline, $recorded);
+
+        return $recorded;
+    }
+
     public function testReplaceReturnsThePreviousScoreAndRefreshesTheTtl(): void
     {
         self::assertNull($this->store->replaceScoreAt('m', self::NOW, 3600, self::NOW), 'Nothing was replaced.');
@@ -180,10 +193,11 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
             }
 
             $presentPolicy = 'd48-present-' . $label;
+            $presentKey = $this->key('circuit', $presentPolicy);
             $this->store->save($presentPolicy, $existingState);
-            $this->executor->execute(['EXPIRE', $this->key('circuit', $presentPolicy), '600']);
+            $deadlineBefore = $this->setExactDeadline($presentKey);
             [, $version] = $this->store->loadWithVersion($presentPolicy);
-            $dumpBefore = $this->executor->execute(['DUMP', $this->key('circuit', $presentPolicy)]);
+            $rawBefore = $this->executor->execute(['GET', $presentKey]);
 
             foreach (['save', 'saveIfVersion'] as $path) {
                 try {
@@ -196,10 +210,8 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
                 } catch (BackendFailureException $e) {
                     self::fail(sprintf('Unexpected BackendFailureException on present %s (%s): %s', $path, $label, $e->getMessage()));
                 } catch (RateLimiterException) {
-                    self::assertSame($dumpBefore, $this->executor->execute(['DUMP', $this->key('circuit', $presentPolicy)]));
-                    $ttl = $this->executor->execute(['TTL', $this->key('circuit', $presentPolicy)]);
-                    self::assertIsInt($ttl);
-                    self::assertGreaterThan(0, $ttl);
+                    self::assertSame($rawBefore, $this->executor->execute(['GET', $presentKey]));
+                    self::assertSame($deadlineBefore, $this->executor->execute(['EXPIRETIME', $presentKey]));
                 }
             }
         }
@@ -208,21 +220,34 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
     public function testD48DeferredSaveInsideTransactRequestRejectsInvalidStateAndPersistsValidState(): void
     {
         $policy = 'd48-deferred';
+        $policyKey = $this->key('circuit', $policy);
+        $otherPolicy = 'd48-deferred-independent';
         $initial = self::state(1);
         $this->store->save($policy, $initial);
-        $before = $this->executor->execute(['GET', $this->key('circuit', $policy)]);
+        $deadlineBefore = $this->setExactDeadline($policyKey);
+        $before = $this->executor->execute(['GET', $policyKey]);
 
+        // Catching the pre-dispatch invalid save inside transactRequest() must NOT stage any change for $policy
+        // and must NOT poison DEC-051's overlay read-set, allowing an independent valid write in the same request to commit.
         /** @phpstan-ignore argument.type */
         $invalid = new CircuitBreakerStateDTO(FailureStateDTO::STATE_CLOSED, ['123'], 0, 0, 0, [], 0);
-        try {
-            $this->store->transactRequest(function () use ($policy, $invalid): void {
+        $independent = self::state(2);
+        $caughtClass = null;
+        $this->store->transactRequest(function () use ($policy, $otherPolicy, $invalid, $independent, &$caughtClass): void {
+            try {
                 $this->store->save($policy, $invalid);
-            });
-            self::fail('Expected RateLimiterException for invalid deferred circuit save.');
-        } catch (\Throwable $e) {
-            self::assertSame(RateLimiterException::class, $e::class);
-            self::assertSame($before, $this->executor->execute(['GET', $this->key('circuit', $policy)]));
-        }
+                self::fail('Expected RateLimiterException for invalid deferred circuit save.');
+            } catch (\Throwable $e) {
+                $caughtClass = $e::class;
+            }
+            $this->store->save($otherPolicy, $independent);
+        });
+        self::assertSame(RateLimiterException::class, $caughtClass);
+        self::assertSame($before, $this->executor->execute(['GET', $policyKey]));
+        self::assertSame($deadlineBefore, $this->executor->execute(['EXPIRETIME', $policyKey]));
+        $loadedIndependent = $this->store->load($otherPolicy);
+        self::assertNotNull($loadedIndependent);
+        self::assertSame($independent->jsonSerialize(), $loadedIndependent->jsonSerialize());
 
         $updated = self::state(3);
         $this->store->transactRequest(function () use ($policy, $updated): void {
@@ -245,30 +270,33 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         self::assertFalse($this->store->saveIfVersion($disappearPolicy, $oldVersion, $validNext));
         self::assertSame(0, $this->executor->execute(['EXISTS', $this->key('circuit', $disappearPolicy)]));
 
-        // 2. Logically identical JSON with different bytes => ordinary miss (false), raw bytes and TTL preserved.
+        // 2. Logically identical JSON with different bytes => ordinary miss (false), raw bytes and exact expiry preserved.
         $bytesPolicy = 'd71-bytes-only';
+        $bytesKey = $this->key('circuit', $bytesPolicy);
         $this->store->save($bytesPolicy, self::state(1));
         [, $compactVersion] = $this->store->loadWithVersion($bytesPolicy);
         $reformatted = str_replace(':', ' : ', $compactVersion);
         self::assertNotSame($compactVersion, $reformatted);
-        $this->executor->execute(['SET', $this->key('circuit', $bytesPolicy), $reformatted, 'EX', '600']);
+        $this->executor->execute(['SET', $bytesKey, $reformatted]);
+        $bytesDeadline = $this->setExactDeadline($bytesKey);
         self::assertFalse($this->store->saveIfVersion($bytesPolicy, $compactVersion, $validNext));
-        self::assertSame($reformatted, $this->executor->execute(['GET', $this->key('circuit', $bytesPolicy)]));
-        $bytesTtl = $this->executor->execute(['TTL', $this->key('circuit', $bytesPolicy)]);
-        self::assertIsInt($bytesTtl);
-        self::assertGreaterThan(500, $bytesTtl);
+        self::assertSame($reformatted, $this->executor->execute(['GET', $bytesKey]));
+        self::assertSame($bytesDeadline, $this->executor->execute(['EXPIRETIME', $bytesKey]));
 
         // 3. Valid JSON representations accepted by reader (object histories, unicode-escaped status, -0, extra fields)
-        // must also be accepted by CAS as valid states (matching => true, non-matching => false).
+        // must also be accepted by CAS as valid states (matching => true, non-matching => false with exact expiry preserved).
         $altPolicy = 'd71-reader-accepted-forms';
+        $altKey = $this->key('circuit', $altPolicy);
         $altJson = '{"status":"\u004fPEN","failures":{"0":10},"reEntries":{},"lastFailure":-0,"openSince":0,"lastSuccess":0,"failClosedUntil":0,"extra":1.5}';
-        $this->executor->execute(['SET', $this->key('circuit', $altPolicy), $altJson, 'EX', '600']);
+        $this->executor->execute(['SET', $altKey, $altJson]);
+        $altDeadline = $this->setExactDeadline($altKey);
         [$altLoaded, $altVersion] = $this->store->loadWithVersion($altPolicy);
         self::assertNotNull($altLoaded);
         self::assertSame(FailureStateDTO::STATE_OPEN, $altLoaded->status);
         self::assertSame([10], $altLoaded->failures);
         self::assertFalse($this->store->saveIfVersion($altPolicy, $compactVersion, $validNext));
-        self::assertSame($altJson, $this->executor->execute(['GET', $this->key('circuit', $altPolicy)]));
+        self::assertSame($altJson, $this->executor->execute(['GET', $altKey]));
+        self::assertSame($altDeadline, $this->executor->execute(['EXPIRETIME', $altKey]));
         self::assertTrue($this->store->saveIfVersion($altPolicy, $altVersion, $validNext));
 
         // 4. Persisted empty string and malformed JSON / wrong field types must fail BOTH load() and saveIfVersion()
@@ -305,7 +333,8 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
             // Simulate rival corrupting key between loadWithVersion() and saveIfVersion().
             $this->store->save($policy, self::state(1));
             [, $staleValidVersion] = $this->store->loadWithVersion($policy);
-            $this->executor->execute(['SET', $key, $payload, 'EX', '600']);
+            $this->executor->execute(['SET', $key, $payload]);
+            $deadlineBefore = $this->setExactDeadline($key);
 
             // Reader must reject it.
             try {
@@ -325,18 +354,16 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
                     self::fail(sprintf('Unexpected BackendFailureException on CAS (%s / %s): %s', $label, $verLabel, $e->getMessage()));
                 } catch (RateLimiterException) {
                     self::assertSame($payload, $this->executor->execute(['GET', $key]));
-                    $ttl = $this->executor->execute(['TTL', $key]);
-                    self::assertIsInt($ttl);
-                    self::assertGreaterThan(500, $ttl);
+                    self::assertSame($deadlineBefore, $this->executor->execute(['EXPIRETIME', $key]));
                 }
             }
         }
 
-        // 5. Redis WRONGTYPE error on circuit key must raise non-backend RateLimiterException without mutating key/TTL.
+        // 5. Redis WRONGTYPE error on circuit key must raise non-backend RateLimiterException without mutating key/expiry.
         $wrongTypePolicy = 'd71-wrongtype';
         $wrongTypeKey = $this->key('circuit', $wrongTypePolicy);
         $this->executor->execute(['HSET', $wrongTypeKey, 'k', 'v']);
-        $this->executor->execute(['EXPIRE', $wrongTypeKey, '600']);
+        $wrongTypeDeadline = $this->setExactDeadline($wrongTypeKey);
         try {
             $this->store->saveIfVersion($wrongTypePolicy, '', $validNext);
             self::fail('Expected RateLimiterException on WRONGTYPE circuit key.');
@@ -344,9 +371,7 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
             self::fail('Unexpected BackendFailureException on WRONGTYPE: ' . $e->getMessage());
         } catch (RateLimiterException) {
             self::assertSame('v', $this->executor->execute(['HGET', $wrongTypeKey, 'k']));
-            $ttl = $this->executor->execute(['TTL', $wrongTypeKey]);
-            self::assertIsInt($ttl);
-            self::assertGreaterThan(500, $ttl);
+            self::assertSame($wrongTypeDeadline, $this->executor->execute(['EXPIRETIME', $wrongTypeKey]));
         }
     }
 
@@ -369,7 +394,8 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
             $maxStr,
             $maxStr,
         );
-        $this->executor->execute(['SET', $validKey, $validMaxJson, 'EX', '600']);
+        $this->executor->execute(['SET', $validKey, $validMaxJson]);
+        $validDeadline = $this->setExactDeadline($validKey);
         [$loaded, $version] = $this->store->loadWithVersion($validPolicy);
         self::assertNotNull($loaded);
         self::assertSame(PHP_INT_MAX, $loaded->lastFailure);
@@ -377,6 +403,7 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         self::assertSame([PHP_INT_MAX], $loaded->reEntries);
         self::assertFalse($this->store->saveIfVersion($validPolicy, '', $validNext));
         self::assertSame($validMaxJson, $this->executor->execute(['GET', $validKey]));
+        self::assertSame($validDeadline, $this->executor->execute(['EXPIRETIME', $validKey]));
         self::assertTrue($this->store->saveIfVersion($validPolicy, $version, $validNext));
 
         // Overflow at PHP_INT_MAX + 1 in scalar, failures, and reEntries: both reader and CAS reject it.
@@ -391,7 +418,8 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
             $key = $this->key('circuit', $policy);
             $this->store->save($policy, self::state(1));
             [, $staleValidVersion] = $this->store->loadWithVersion($policy);
-            $this->executor->execute(['SET', $key, $payload, 'EX', '600']);
+            $this->executor->execute(['SET', $key, $payload]);
+            $overflowDeadline = $this->setExactDeadline($key);
 
             try {
                 $this->store->loadWithVersion($policy);
@@ -409,9 +437,7 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
                     self::fail(sprintf('Unexpected BackendFailureException on CAS (%s): %s', $label, $e->getMessage()));
                 } catch (RateLimiterException) {
                     self::assertSame($payload, $this->executor->execute(['GET', $key]));
-                    $ttl = $this->executor->execute(['TTL', $key]);
-                    self::assertIsInt($ttl);
-                    self::assertGreaterThan(500, $ttl);
+                    self::assertSame($overflowDeadline, $this->executor->execute(['EXPIRETIME', $key]));
                 }
             }
         }

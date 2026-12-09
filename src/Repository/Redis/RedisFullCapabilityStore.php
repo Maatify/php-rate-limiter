@@ -3300,6 +3300,14 @@ LUA;
         return $this->loadWithVersion($policyName)[0];
     }
 
+    /**
+     * Loads the persisted circuit-breaker state together with its exact stored raw bytes as the opaque CAS version
+     * (`''` when the Redis key is absent).
+     *
+     * A present key whose value is empty or rejected by {@see self::decodeCircuitState()} fails explicitly with
+     * `RateLimiterException` (non-backend). Redis command errors returned via `CIRCUIT_READ` also raise
+     * `RateLimiterException`, while transport/backend outages propagate as `BackendFailureException` (DEC-018).
+     */
     public function loadWithVersion(string $policyName): array
     {
         $raw = $this->circuitReadResult(
@@ -3309,18 +3317,40 @@ LUA;
         return $raw === null ? [null, ''] : [$this->decodeCircuitState($raw), $raw];
     }
 
+    /**
+     * Atomically saves `$state` only while the Redis circuit key is absent (for `$expectedVersion === ''`) or holds
+     * valid persisted state whose exact raw bytes equal `$expectedVersion` (DEC-031, DEC-017).
+     *
+     * Ownership is admitted before input validation (DEC-041): an independent overlapping caller receives
+     * `OverlappingRequestException` before any validation or Redis command. Incoming `$state` is then validated locally
+     * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`),
+     * throwing `RateLimiterException` before any Redis command or deferred request mutation on violation.
+     *
+     * Inside Redis Lua (`CIRCUIT_SAVE_IF_VERSION`), key absence (`GET == false`) is distinguished from a persisted
+     * empty string (`""`), and any existing stored payload is validated against the reader's JSON/native-`int` domain
+     * before comparing raw version bytes or writing. Malformed persisted state (including `""`) produces a Redis server
+     * error reply even when `$expectedVersion` is stale; under DEC-018 that error propagates unchanged as whatever
+     * exception the Host `RedisCommandExecutorInterface` raises for server error replies (for example
+     * `RateLimiterException` from `RespRedisCommandExecutor`, or the client's native exception from a native bridge).
+     * A valid stored state with different raw bytes, or a key that disappeared after reading a non-empty version,
+     * returns `false` without mutating value or expiry. Only `1`/`'1'` (written) and `0`/`'0'` (mismatch) are valid
+     * replies; any other raw reply (including bare `false`) raises `RateLimiterException` (D41).
+     */
     public function saveIfVersion(string $policyName, string $expectedVersion, CircuitBreakerStateDTO $state): bool
     {
-        $this->validateCircuitStateForWrite($state);
+        // DEC-041: admitted before validating or evaluating against held request state.
+        return $this->guarded('saveIfVersion', function () use ($policyName, $expectedVersion, $state): bool {
+            $this->validateCircuitStateForWrite($state);
 
-        return $this->binaryFlag(
-            $this->eval(
-                self::CIRCUIT_SAVE_IF_VERSION,
-                [$this->key('circuit', $policyName)],
-                [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR), (string) PHP_INT_MAX],
-            ),
-            'circuit-breaker save',
-        );
+            return $this->binaryFlag(
+                $this->eval(
+                    self::CIRCUIT_SAVE_IF_VERSION,
+                    [$this->key('circuit', $policyName)],
+                    [$expectedVersion, json_encode($state, JSON_THROW_ON_ERROR), (string) PHP_INT_MAX],
+                ),
+                'circuit-breaker save',
+            );
+        });
     }
 
     private function decodeCircuitState(string $raw): CircuitBreakerStateDTO
@@ -3355,6 +3385,11 @@ LUA;
         return $state;
     }
 
+    /**
+     * Persists `$state` after admitting request ownership (DEC-041) and validating the incoming state domain locally
+     * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`,
+     * DEC-017). Invalid input raises `RateLimiterException` before any Redis command or deferred request mutation.
+     */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void
     {
         // DEC-041: admitted before the held request state is read.

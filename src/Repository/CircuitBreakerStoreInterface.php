@@ -20,6 +20,9 @@ interface CircuitBreakerStoreInterface
 
     /**
      * Replace the persisted circuit-breaker state for a policy.
+     *
+     * Incoming state must satisfy the circuit-breaker value domain (`status` in `CLOSED`, `OPEN`, or `HALF_OPEN`;
+     * scalar and history timestamps non-negative native `int`, DEC-017); invalid input is rejected before mutation.
      */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void;
 }
