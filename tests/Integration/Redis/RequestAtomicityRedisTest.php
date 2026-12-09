@@ -21,6 +21,7 @@ use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use Maatify\RateLimiter\Tests\Support\Redis\OverlayWire;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -1454,6 +1455,398 @@ final class RequestAtomicityRedisTest extends TestCase
         self::assertSame($flat, $saved, 'All fields/values and their planned order survive both HSET batches.');
         self::assertTrue(is_int($actualExpiry) || is_string($actualExpiry));
         self::assertSame($expiry, (string) $actualExpiry);
+    }
+
+    /** D67: pcall-wrapped __loadLive failure on an unsupported key type (list) must mark the attempt incomplete with held writes. */
+    public function testTaggedCircuitErrorFromUnsupportedKeyTypeMarksOverlayIncompleteAndPreventsCommit(): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-list-policy');
+        $this->executor->execute(['RPUSH', $circuitKey, 'not-a-string']);
+        $deadline = time() + 600;
+        $this->executor->execute(['EXPIREAT', $circuitKey, (string) $deadline]);
+        $expectedState = $this->exactSnapshot();
+        $wire = $this->independentWire();
+        $trace = [];
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, &$trace): mixed {
+            $reply = $wire->execute($command);
+            self::traceRequestWire($command, $reply, $trace);
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $first = null;
+        $caught = null;
+        try {
+            $store->transactRequest(function () use ($store, &$first): string {
+                try {
+                    $store->loadWithVersion('d67-list-policy');
+                } catch (\Throwable $error) {
+                    $first ??= $error;
+                }
+                $store->incrementAt('d67-score', 3600, 1, self::NOW);
+
+                return 'normal return after caught incomplete circuit read';
+            });
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $summary = self::requestSaveTrace($trace);
+        self::assertInstanceOf(RateLimiterException::class, $first);
+        self::assertStringContainsString('WRONGTYPE', $first->getMessage());
+        self::assertSame($first, $caught, 'Normal return after incomplete circuit live-load must rethrow the exact first Throwable.');
+        self::assertSame([], $summary['verify']);
+        self::assertSame([], $summary['commit']);
+        self::assertSame($expectedState, $this->exactSnapshot());
+        self::assertSame($deadline, $this->executor->execute(['EXPIRETIME', $circuitKey]));
+        self::assertNull($rival->get('d67-score'));
+    }
+
+    /** D67: normal return after incomplete circuit live-load fails closed even with zero held writes. */
+    public function testTaggedCircuitErrorFromUnsupportedKeyTypeFailsClosedEvenWithoutHeldWrites(): void
+    {
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-list-readonly');
+        $this->executor->execute(['RPUSH', $circuitKey, 'not-a-string']);
+        $expectedState = $this->exactSnapshot();
+        $wire = $this->independentWire();
+        $trace = [];
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, &$trace): mixed {
+            $reply = $wire->execute($command);
+            self::traceRequestWire($command, $reply, $trace);
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $first = null;
+        $caught = null;
+        try {
+            $store->transactRequest(function () use ($store, &$first): string {
+                try {
+                    $store->loadWithVersion('d67-list-readonly');
+                } catch (\Throwable $error) {
+                    $first ??= $error;
+                }
+
+                return 'normal return with no held writes';
+            });
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $summary = self::requestSaveTrace($trace);
+        self::assertInstanceOf(RateLimiterException::class, $first);
+        self::assertSame($first, $caught);
+        self::assertSame([], $summary['verify']);
+        self::assertSame([], $summary['commit']);
+        self::assertSame($expectedState, $this->exactSnapshot());
+    }
+
+    /** D67 positive control: wrong-type on a supported hash key (loaded completely by __loadLive) does not poison normal return. */
+    public function testTaggedCircuitErrorFromFullyLoadedHashKeyDoesNotPoisonNormalReturn(): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-hash-policy');
+        $this->executor->execute(['HSET', $circuitKey, 'field', 'value']);
+        $wire = $this->independentWire();
+        $trace = [];
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, &$trace): mixed {
+            $reply = $wire->execute($command);
+            self::traceRequestWire($command, $reply, $trace);
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $handled = null;
+        $result = $store->transactRequest(function () use ($store, &$handled): string {
+            try {
+                $store->loadWithVersion('d67-hash-policy');
+            } catch (RateLimiterException $error) {
+                $handled = $error;
+            }
+            $store->incrementAt('d67-hash-score', 3600, 2, self::NOW);
+
+            return 'complete read set';
+        });
+        self::assertInstanceOf(RateLimiterException::class, $handled);
+        self::assertSame('complete read set', $result);
+        self::assertSame([1], self::requestSaveTrace($trace)['commit']);
+        self::assertSame(2, $rival->get('d67-hash-score')?->value);
+    }
+
+    /** D67 control: prior trusted read set + incomplete step + uncaught error retries on verified conflict in prior trusted state. */
+    public function testIncompleteCircuitLoadStillAllowsRetryWhenPriorTrustedReadSetConflicted(): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $rival->setAt('d67-retry-score', 1, 3600, self::NOW);
+        $scoreKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':score:' . hash('sha256', 'd67-retry-score');
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-retry-policy');
+        $this->executor->execute(['RPUSH', $circuitKey, 'not-a-string']);
+
+        $wire = $this->independentWire();
+        $trace = [];
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, &$trace): mixed {
+            $reply = $wire->execute($command);
+            self::traceRequestWire($command, $reply, $trace);
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $attempts = 0;
+        /** @var ?RateLimiterException $firstLoadError */
+        $firstLoadError = null;
+        $result = $store->transactRequest(function () use ($store, $rival, $circuitKey, &$attempts, &$firstLoadError): string {
+            $attempts++;
+            $score = $store->get('d67-retry-score');
+            self::assertNotNull($score);
+            if ($attempts === 1) {
+                $rival->setAt('d67-retry-score', 2, 3600, self::NOW);
+                // Circuit key still holds the unsupported list type here so attempt 1 genuinely hits the incomplete live-load.
+                try {
+                    $store->loadWithVersion('d67-retry-policy');
+                    self::fail('Expected RateLimiterException from incomplete circuit live-load on attempt 1.');
+                } catch (RateLimiterException $error) {
+                    $firstLoadError = $error;
+                    throw $error;
+                }
+            }
+            // Clear the corrupt circuit key only after attempt 1 failed and verify=0 proved the prior trusted-set conflict.
+            $this->executor->execute(['DEL', $circuitKey]);
+            self::assertSame([null, ''], $store->loadWithVersion('d67-retry-policy'));
+            $store->setAt('d67-retry-score', $score->value + 10, 3600, self::NOW);
+
+            return 'recovered';
+        });
+        $summary = self::requestSaveTrace($trace);
+        self::assertInstanceOf(RateLimiterException::class, $firstLoadError);
+        self::assertStringContainsString('WRONGTYPE', $firstLoadError->getMessage());
+        self::assertSame([0], $summary['verify'], 'Verify must observe the proven conflict on the prior trusted read set.');
+        self::assertSame([[$scoreKey]], $summary['verifyKeys'], 'Verify must check only the prior trusted key, never the failed incomplete circuit key.');
+        self::assertSame([1], $summary['commit']);
+        self::assertSame('recovered', $result);
+        self::assertSame(2, $attempts);
+        self::assertSame(12, $rival->get('d67-retry-score')?->value);
+    }
+
+    /** D67 ACL control: pcall-wrapped live-load NOPERM refusal on circuit read marks overlay incomplete and blocks commit. */
+    public function testTaggedCircuitAclRefusalDuringLiveLoadMarksOverlayIncompleteAndPreventsCommit(): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-acl-policy');
+        $this->executor->execute(['SET', $circuitKey, '{"status":"CLOSED","failures":[],"reEntries":[],"lastFailure":0,"openSince":0,"lastSuccess":0,"failClosedUntil":0}']);
+        $deadline = time() + 600;
+        $this->executor->execute(['EXPIREAT', $circuitKey, (string) $deadline]);
+        $expectedState = $this->exactSnapshot();
+
+        $aclUser = 'd67-acl-' . bin2hex(random_bytes(4));
+        $aclPass = 'd67-secret';
+        $this->executor->execute(['ACL', 'SETUSER', $aclUser, 'on', '>' . $aclPass, '~*', '+@all', '-get']);
+        try {
+            $aclWire = $this->independentWire();
+            $aclWire->execute(['AUTH', $aclUser, $aclPass]);
+            $trace = [];
+            $executor = new CallableRedisCommandExecutor(function (array $command) use ($aclWire, &$trace): mixed {
+                $reply = $aclWire->execute($command);
+                self::traceRequestWire($command, $reply, $trace);
+
+                return $reply;
+            });
+            $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+            $first = null;
+            $caught = null;
+            try {
+                $store->transactRequest(function () use ($store, &$first): string {
+                    try {
+                        $store->loadWithVersion('d67-acl-policy');
+                    } catch (\Throwable $error) {
+                        $first ??= $error;
+                    }
+                    $store->incrementAt('d67-acl-score', 3600, 1, self::NOW);
+
+                    return 'normal return after caught ACL live-load refusal';
+                });
+            } catch (\Throwable $error) {
+                $caught = $error;
+            }
+            $summary = self::requestSaveTrace($trace);
+            self::assertNotNull($first);
+            self::assertSame(RateLimiterException::class, $first::class);
+            self::assertStringContainsString("can't run this command", $first->getMessage());
+            self::assertSame($first, $caught, 'Normal return after caught ACL live-load refusal must rethrow the exact first Throwable.');
+            self::assertSame([], $summary['verify']);
+            self::assertSame([], $summary['commit']);
+            self::assertSame($expectedState, $this->exactSnapshot());
+            self::assertSame($deadline, $this->executor->execute(['EXPIRETIME', $circuitKey]));
+            self::assertNull($rival->get('d67-acl-score'));
+        } finally {
+            $this->executor->execute(['ACL', 'DELUSER', $aclUser]);
+        }
+    }
+
+    /** D67 control: BackendFailureException still takes precedence over an incomplete circuit live-load. */
+    public function testBackendFailurePrecedenceOverIncompleteCircuitLiveLoad(): void
+    {
+        $circuitKey = 'maatify:rate-limiter:v1:' . hash('sha256', self::NAMESPACE) . ':circuit:' . hash('sha256', 'd67-backend-policy');
+        $this->executor->execute(['RPUSH', $circuitKey, 'not-a-string']);
+        $wire = $this->independentWire();
+        $backend = new BackendFailureException('d67 backend outage');
+        $calls = 0;
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, $backend, &$calls): mixed {
+            $calls++;
+            if ($calls === 2) {
+                throw $backend;
+            }
+
+            return $wire->execute($command);
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $caught = null;
+        try {
+            $store->transactRequest(function () use ($store): string {
+                try {
+                    $store->loadWithVersion('d67-backend-policy');
+                } catch (RateLimiterException) {
+                }
+                try {
+                    $store->get('d67-backend-score');
+                } catch (BackendFailureException) {
+                }
+
+                return 'normal return';
+            });
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        self::assertSame($backend, $caught);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function malformedOverlayEnvelopeCases(): iterable
+    {
+        yield 'missing result slot' => ['missing-result'];
+        yield 'extra outer slot' => ['extra-outer'];
+        yield 'extra pair element' => ['extra-pair'];
+        yield 'short pair element' => ['short-pair'];
+        yield 'duplicate key in same delta' => ['duplicate-key'];
+        yield 'undeclared key in delta' => ['undeclared-key'];
+        yield 'non-empty outer JSON object with numeric key' => ['outer-numeric-object'];
+        yield 'JSON object instead of pair list' => ['pair-numeric-object'];
+        yield 'valid prefix followed by malformed suffix' => ['malformed-suffix'];
+    }
+
+    /** D68: reject malformed overlay envelopes/deltas, preserve prior trusted state, and block verify/commit. */
+    #[DataProvider('malformedOverlayEnvelopeCases')]
+    public function testMalformedOverlayEnvelopeIsRejectedBeforeImportAndBlocksCommit(string $case): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $rival->setAt('d68-prior', 7, 3600, self::NOW);
+        $expectedState = $this->exactSnapshot();
+        $wire = $this->independentWire();
+        $trace = [];
+        $evalCount = 0;
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, $case, &$trace, &$evalCount): mixed {
+            $reply = $wire->execute($command);
+            self::traceRequestWire($command, $reply, $trace);
+            if (self::isOverlayEval($command)) {
+                $evalCount++;
+                // Let step 1 (reading/updating d68-prior) succeed normally; corrupt step 2 (d68-target).
+                if ($evalCount === 2) {
+                    self::assertIsArray($reply);
+                    self::assertIsString($reply[0]);
+                    $delta = json_decode($reply[0], true, 512, JSON_THROW_ON_ERROR);
+                    self::assertIsArray($delta);
+                    self::assertNotEmpty($delta);
+                    $firstEntry = $delta[0];
+                    self::assertIsArray($firstEntry);
+                    if ($case === 'missing-result') {
+                        return [$reply[0]];
+                    }
+                    if ($case === 'extra-outer') {
+                        return [$reply[0], $reply[1], 'unexpected'];
+                    }
+                    $reply[0] = match ($case) {
+                        'extra-pair' => json_encode([[$firstEntry[0], $firstEntry[1], 'extra']], JSON_THROW_ON_ERROR),
+                        'short-pair' => json_encode([[$firstEntry[0]]], JSON_THROW_ON_ERROR),
+                        'duplicate-key' => json_encode([$firstEntry, $firstEntry], JSON_THROW_ON_ERROR),
+                        'undeclared-key' => json_encode([['undeclared:key:outside:keys', $firstEntry[1]]], JSON_THROW_ON_ERROR),
+                        'outer-numeric-object' => '{"0":' . json_encode($firstEntry, JSON_THROW_ON_ERROR) . '}',
+                        'pair-numeric-object' => '[{"0":' . json_encode($firstEntry[0], JSON_THROW_ON_ERROR) . ',"1":' . json_encode($firstEntry[1], JSON_THROW_ON_ERROR) . '}]',
+                        'malformed-suffix' => json_encode([$firstEntry, ['bad']], JSON_THROW_ON_ERROR),
+                        default => throw new \LogicException('Unhandled case: ' . $case),
+                    };
+                }
+            }
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $first = null;
+        $caught = null;
+        $priorReadAfterFailure = null;
+        try {
+            $store->transactRequest(function () use ($store, &$first, &$priorReadAfterFailure): string {
+                $store->setAt('d68-prior', 99, 3600, self::NOW);
+                try {
+                    $store->setAt('d68-target', 5, 3600, self::NOW);
+                } catch (\Throwable $error) {
+                    $first ??= $error;
+                }
+                // Prior trusted state from step 1 remains intact while step 2 failed and commit is blocked.
+                // (Non-insertion of a rejected step's valid prefix into verifyKeys is proved by testMalformedOverlayResponseIsIncompleteAndDeltaImportIsAllOrNone case 'prefix-throw'.)
+                $priorReadAfterFailure = $store->get('d68-prior')?->value;
+
+                return 'normal return';
+            });
+        } catch (\Throwable $error) {
+            $caught = $error;
+        }
+        $summary = self::requestSaveTrace($trace);
+        self::assertInstanceOf(RateLimiterException::class, $first);
+        self::assertSame($first, $caught);
+        self::assertSame(99, $priorReadAfterFailure);
+        self::assertSame([], $summary['verify']);
+        self::assertSame([], $summary['commit']);
+        self::assertSame($expectedState, $this->exactSnapshot());
+        self::assertSame(7, $rival->get('d68-prior')?->value);
+        self::assertNull($rival->get('d68-target'));
+    }
+
+    /** D68 positive controls: empty {} and [] deltas, repeated updates across steps, and inner null/false left to command parser. */
+    public function testValidOverlayEnvelopesIncludingEmptyObjectAndArrayAndInnerNullOrFalse(): void
+    {
+        $rival = new RedisFullCapabilityStore($this->independentWire(), self::NAMESPACE);
+        $wire = $this->independentWire();
+        $step = 0;
+        $executor = new CallableRedisCommandExecutor(function (array $command) use ($wire, &$step): mixed {
+            $reply = $wire->execute($command);
+            if (self::isOverlayEval($command)) {
+                $step++;
+                if ($step === 1) {
+                    // Valid empty delta as JSON object {} with inner null (absent get).
+                    return ['{}', null];
+                }
+                if ($step === 2) {
+                    // Valid empty delta as JSON array [] with inner false (absent get / command parser decides).
+                    return ['[]', false];
+                }
+            }
+
+            return $reply;
+        });
+        $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
+        $store->transactRequest(function () use ($store): void {
+            // Step 1 returns valid envelope ['{}', null] and step 2 returns valid envelope ['[]', false]:
+            // both imports succeed cleanly without poisoning DEC-051, leaving null/false to get()'s semantic parser.
+            foreach (['d68-empty-obj', 'd68-empty-arr'] as $logical) {
+                try {
+                    $store->get($logical);
+                    self::fail('Expected command parser RateLimiterException for inner null/false on get().');
+                } catch (RateLimiterException) {
+                }
+            }
+            // Sequential updates to the same key across steps are valid.
+            $store->setAt('d68-seq', 1, 3600, self::NOW);
+            $store->setAt('d68-seq', 2, 3600, self::NOW);
+        });
+        self::assertSame(2, $rival->get('d68-seq')?->value);
     }
 
     public function testTheRetryBudgetMustBePositive(): void
