@@ -217,11 +217,17 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
      *
      * Rotation resolution may read both Current and Previous before the single
      * counter-mutating primitive executes (distinct from any expired-entry
-     * cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read);
-     * that mutation itself (`incrementBudget()` / `incrementBudgetAt()`, or
-     * `incrementBudgetWithSeed()` / `incrementBudgetWithSeedAt()`) is the one
-     * atomic counter-write primitive and determines the final epoch in priority
-     * order, judged at the time authority used by that atomic mutation:
+     * cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read). On
+     * the official `RedisFullCapabilityStore`, both the normal and seeded
+     * rotation paths invoke its `@internal` `incrementSimpleBudgetAt()` (not a
+     * public consumer API), which executes the same atomic `BUDGET_INCREMENT` /
+     * `BUDGET_SEED` primitives at `$now` with DEC-014 selected-epoch
+     * reset-boundary verification enabled before writing; custom stores
+     * dispatch through the public interfaces (`incrementBudget()` /
+     * `incrementBudgetAt()`, or `incrementBudgetWithSeed()` /
+     * `incrementBudgetWithSeedAt()`). That mutation is the one atomic
+     * counter-write primitive and determines the final epoch in priority order,
+     * judged at the time authority used by that atomic mutation:
      * 1. If a valid Current epoch exists when the atomic mutation executes,
      *    Current wins and the seed is ignored;
      * 2. Otherwise, if the seed is active at the atomic seed mutation's time

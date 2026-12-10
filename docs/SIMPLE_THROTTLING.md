@@ -53,17 +53,20 @@ For one `policyName + subject` pair:
    mutating its target counter state rather than overflowing or silently
    returning a normal quota denial (§7; distinct from any expired-entry
    cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read in §8).
-4. A denied consume MUST NOT renew or extend the window: `resetAt` stays the
-   window's original fixed end instant.
+4. On a normal completed consume, a quota-denied consume MUST NOT renew or
+   extend the window: `resetAt` stays the window's original fixed end instant
+   (whereas an operational backend `FAIL_CLOSED` denial never guesses a window
+   boundary and sets `resetAt` and `retryAfter` to `null`; see §4).
 5. The next window begins only after the current window's fixed end has
    passed and a new consume occurs.
 6. `remaining` is `max(0, limit - persistedCount)`; it is clamped at zero
    once the limit is exhausted and never goes negative.
-7. `resetAt` is `epochStart + intervalSeconds`, the stable end instant of the
-   current fixed window. The addition is allowed only when the effective
-   boundary is exactly representable as a PHP integer; an unrepresentable
-   boundary is rejected before enforcement mutation using an overflow-safe
-   comparison.
+7. On a normal completed consume, `resetAt` is `epochStart + intervalSeconds`,
+   the stable end instant of the current fixed window. The addition is allowed
+   only when the effective boundary is exactly representable as a PHP integer;
+   an unrepresentable boundary is rejected before enforcement mutation using
+   an overflow-safe comparison. On an operational backend `FAIL_CLOSED`
+   denial, `resetAt` is `null` (§4).
 8. `retryAfter` on normal quota denial is `max(1, resetAt - now)`, a positive
    number of seconds; on an allowed consume, `retryAfter` is `0`. An
    operational backend `FAIL_CLOSED` denial sets both `retryAfter` and
@@ -72,13 +75,16 @@ For one `policyName + subject` pair:
 Rotation resolution may read both Current and Previous before deciding which
 counter-mutating primitive to apply (§8; preflight reads follow §8's capability
 dispatch, where legacy `getBudget()`/`getBudgetAt()` may delete expired entries
-on read). The single counter-mutating primitive that actually executes —
-`incrementBudget()` / `incrementBudgetAt()` on a normal path, or
+on read). The single counter-mutating primitive that actually executes — on
+custom stores, `incrementBudget()` / `incrementBudgetAt()` on a normal path or
 `incrementBudgetWithSeed()` / `incrementBudgetWithSeedAt()` on a migration
-path — is the one atomic counter-write primitive: there is no read-then-write
-race window between it and the quota decision, because the quota decision in
-`consume()` is derived entirely from that mutation's own returned state, not
-from any earlier read.
+path; on the official `RedisFullCapabilityStore`, its package-internal
+`incrementSimpleBudgetAt()` (not a public consumer API), which runs the same
+atomic `BUDGET_INCREMENT` / `BUDGET_SEED` primitives with DEC-014
+selected-epoch reset-boundary checking before writing — is the one atomic
+counter-write primitive: there is no read-then-write race window between it and
+the quota decision, because the quota decision in `consume()` is derived
+entirely from that mutation's own returned state, not from any earlier read.
 
 ## 3. Policy Contract
 
@@ -101,8 +107,10 @@ cost per consume; omitting it defaults to `1`. Cost is not policy
 configuration and is not part of state identity or key derivation. On a normal
 completed consume, a weighted consume that crosses the limit is denied and its
 full cost remains persisted with `remaining` clamped at zero; a consume whose
-addition would exceed `PHP_INT_MAX` is refused before mutation as an exception
-(§7).
+addition would exceed `PHP_INT_MAX` is refused by the selected increment/seed
+operation before mutating its target counter state and propagates as an
+exception (§7; distinct from any expired-entry cleanup permitted on a preflight
+`getBudget()`/`getBudgetAt()` read in §8).
 
 `Maatify\RateLimiter\Config\FixedWindowThrottlePolicy` is the package-owned
 immutable convenience implementation. Its constructor requires an explicit
@@ -266,11 +274,21 @@ persistence primitives — no new backend family is introduced:
   the Host's store without requiring `OperationalReadOnlyStoreInterface` (that
   explicit read-only requirement belongs to `buildOperationalReader()`,
   DEC-032).
-* **Normal increment:** `RateLimitStoreInterface::incrementBudget()` (or
-  `CallerTimeRateLimitStoreInterface::incrementBudgetAt()` when supported)
-* **Seeded rotation increment:** `BudgetSeedStoreInterface::incrementBudgetWithSeed()`
-  (or `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` when
-  supported) when rotation migration is required
+* **Normal increment:** on custom stores,
+  `RateLimitStoreInterface::incrementBudget()` (or
+  `CallerTimeRateLimitStoreInterface::incrementBudgetAt()` when supported); on
+  the official `RedisFullCapabilityStore`, its package-internal
+  `incrementSimpleBudgetAt()` (not a public consumer API), which runs the same
+  atomic `BUDGET_INCREMENT` primitive at `$now` with DEC-014 selected-epoch
+  reset-boundary verification before writing.
+* **Seeded rotation increment:** on custom stores,
+  `BudgetSeedStoreInterface::incrementBudgetWithSeed()` (or
+  `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` when
+  supported) when rotation migration is required; on the official
+  `RedisFullCapabilityStore`, its package-internal `incrementSimpleBudgetAt()`
+  with `$seed` (not a public consumer API), which runs the same atomic
+  `BUDGET_SEED` primitive at `$now` with DEC-014 selected-epoch reset-boundary
+  verification before writing.
 
 When `previousKeySecret === null`, only the current-generation key is used.
 When a previous key generation is configured, `consume()` samples a single
@@ -279,13 +297,15 @@ caller time `$now` for the request:
 1. Read Current. If Current holds a valid (non-expired) epoch, Current is
    authoritative and is incremented normally; Previous is not read.
 2. If Current is absent, read Previous.
-3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` (or
-   `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` when the
-   store implements it) is invoked to atomically resolve and update Current in
-   strict priority order, where `now` below is the time authority evaluated by
-   that atomic seed mutation itself (the sampled caller `$now` when the store
-   implements `CallerTimeBudgetSeedStoreInterface`, as the official
-   `RedisFullCapabilityStore` does, or the store's own clock otherwise):
+3. If Previous holds a valid epoch, the atomic seeded mutation is invoked
+   (`RedisFullCapabilityStore`'s internal `incrementSimpleBudgetAt()` with
+   `$seed` on the official Redis store, or `incrementBudgetWithSeed()` /
+   `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` on custom
+   stores) to atomically resolve and update Current in strict priority order,
+   where `now` below is the time authority evaluated by that atomic seed
+   mutation itself (the sampled caller `$now` on the official
+   `RedisFullCapabilityStore` and on custom stores implementing
+   `CallerTimeBudgetSeedStoreInterface`, or the store's own clock otherwise):
    * **Current wins first:** if a valid Current epoch already exists when the
      atomic seed mutation executes (for example, created by a concurrent
      caller), the seed is ignored and Current is incremented directly
