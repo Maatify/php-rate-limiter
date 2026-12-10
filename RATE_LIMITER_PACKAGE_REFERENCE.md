@@ -289,12 +289,30 @@ backend-independent. Support is claimed only for direct phpredis
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
+// Non-standalone integration excerpt: Host supplies required active secrets,
+// store, and emitter; $customPolicy is optional (may be omitted or null for the
+// default graph). FullCapabilityStoreInterface alone is not sufficient for
+// build(): the concrete store must also implement E1KeyspaceStoreInterface
+// (yielding a distinct, stable, idempotent e1Keyspace() view preserving required
+// capabilities per DEC-046), SnapshotFencedScoreStoreInterface,
+// ScoreReplaceStoreInterface, and CircuitBreakerStateCasStoreInterface
+// (RedisFullCapabilityStore implements all of them; see Build-time capability
+// preflight below). Any optional $customPolicy passed here must be a
+// non-admission policy compatible with this config/store; ADMISSION_RESERVATION
+// policies require the documented Admission config fields and Admission store
+// capabilities (DEC-048/049).
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var BlockPolicyInterface|null $customPolicy Optional non-admission policy override. */
 
-$limiter = RateLimiterBuilder::fromFullCapabilityStore(
+$builder = RateLimiterBuilder::fromFullCapabilityStore(
     new RateLimiterConfig(
         keySecret: $activeKeySecret,
         fingerprintSecret: $activeFingerprintSecret,
@@ -302,9 +320,11 @@ $limiter = RateLimiterBuilder::fromFullCapabilityStore(
     ),
     $fullCapabilityStore,
     $failureSignalEmitter,
-)
-    ->withPolicy($customPolicy) // Optional typed policy extension.
-    ->build();
+);
+if (isset($customPolicy)) {
+    $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
+}
+$limiter = $builder->build();
 ```
 
 The official Redis adapter is constructed with the Host-owned
@@ -319,14 +339,37 @@ intentionally own separate storage boundaries:
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
+
+// Non-standalone integration excerpt: Host supplies required active secrets,
+// stores, and emitter; previous rotation secrets are optional (may be omitted or
+// null when rotation is inactive). The base store interfaces in the constructor
+// signature are not sufficient alone for build(): $rateLimitStore and
+// $correlationStore must implement E1KeyspaceStoreInterface (distinct, stable,
+// idempotent e1Keyspace() views preserving required capabilities per DEC-046)
+// plus their Builder preflight capabilities below (including rotation and
+// BudgetSeedStoreInterface whenever previous secrets are non-null), while a
+// separate $circuitBreakerStore requires CircuitBreakerProbeStoreInterface and
+// CircuitBreakerStateCasStoreInterface (not E1KeyspaceStoreInterface).
+/** @var RateLimitStoreInterface $rateLimitStore */
+/** @var CorrelationStoreInterface $correlationStore */
+/** @var CircuitBreakerStoreInterface $circuitBreakerStore */
+/** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $activeKeySecret */
+/** @var string $activeFingerprintSecret */
+/** @var string|null $previousKeySecret Optional previous outer key secret for rotation. */
+/** @var string|null $previousFingerprintSecret Optional previous fingerprint secret for rotation. */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig(
         keySecret: $activeKeySecret,
         fingerprintSecret: $activeFingerprintSecret,
         environmentScope: 'production',
-        previousKeySecret: $previousKeySecret,
-        previousFingerprintSecret: $previousFingerprintSecret,
+        previousKeySecret: $previousKeySecret ?? null,
+        previousFingerprintSecret: $previousFingerprintSecret ?? null,
     ),
     $rateLimitStore,
     $correlationStore,
@@ -336,11 +379,21 @@ $limiter = new RateLimiterBuilder(
     ->build();
 ```
 
-When one concrete storage adapter implements the full capability contract, the
+When one concrete storage adapter implements the full capability contract (plus the required preflight and `E1KeyspaceStoreInterface` capabilities), the
 same default graph can be built through the named convenience constructor:
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
+use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
+use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
+
+// Non-standalone integration excerpt: Host supplies config, store satisfying
+// build() preflight and E1KeyspaceStoreInterface (distinct, stable, idempotent
+// e1Keyspace() view preserving required capabilities per DEC-046), and emitter.
+/** @var RateLimiterConfig $config */
+/** @var FullCapabilityStoreInterface $fullCapabilityStore */
+/** @var FailureSignalEmitterInterface $failureSignalEmitter */
 
 $limiter = RateLimiterBuilder::fromFullCapabilityStore(
     $config,
@@ -542,7 +595,7 @@ The operational reader derives only the real enforcement keys for the supplied c
 ### 1.3 Engineering Goals
 - Storage-agnostic core
 - Standalone package structure
-- Contract-based public API: no arrays in public contracts, distinguishing Commands (execution intent) and DTOs (data shapes)
+- Contract-based public API: typed Commands (execution intent) and DTOs (domain data shapes) instead of unstructured domain arrays, while permitting contract-shaped typed collections, maps, tuples, and raw protocol boundaries (such as `PolicyCapabilityProviderInterface::getCapabilities()`, `RateLimitContextDTO::$clientFingerprint` and `$headers`, `BoundedDistinctSnapshotDTO::$members`, `CircuitBreakerStateCasStoreInterface::loadWithVersion()`, and `RedisCommandExecutorInterface::execute()`)
 - Clear boundaries between Engine, Policy, Penalty, and Store (testability and replaceability)
 - Explicit failure behavior that cannot be weaponized as a kill-switch
 - Bounded operations (no scans, no unbounded key creation)
@@ -737,7 +790,7 @@ All data crossing boundaries MUST be strictly typed:
 - Result DTOs (decision + retry-after + block level + failure mode)
 - Internal state DTOs (score/level/windows)
 
-No public arrays are allowed.
+Unstructured domain arrays are not used in place of typed Commands and DTOs; PHP arrays appear in public contracts only where explicitly shaped by contract (typed collections/maps, fixed tuples, and raw protocol command lists such as `PolicyCapabilityProviderInterface::getCapabilities()` (`list<PolicyCapabilityEnum>`), `RateLimitContextDTO::$clientFingerprint` / `$headers`, `BoundedDistinctSnapshotDTO::$members` (`list<string>`), `CircuitBreakerStateCasStoreInterface::loadWithVersion()` (`array{0: ?CircuitBreakerStateDTO, 1: string}`), and `RedisCommandExecutorInterface::execute()` (`non-empty-list<int|string|float>`)).
 
 DTO naming MUST end with `DTO`. Commands must clearly represent execution intent.
 
