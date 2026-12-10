@@ -23,16 +23,19 @@ interface SimpleRateLimiterInterface
      * remaining are quota/consumption units, not merely call counts.
      *
      * On a normal completed consume (whether allowed or quota-denied), the full
-     * positive cost is persisted. Operational backend failures
-     * (`BackendFailureException`) are returned as a typed `FAIL_CLOSED`
-     * `SimpleRateLimitResultDTO` (`allowed = false`, `remaining = 0`,
-     * `retryAfter = null`, `resetAt = null`,
+     * positive cost is persisted. An operational backend failure
+     * (`BackendFailureException`) raised by a store call during the consume's
+     * preflight read or counter increment/seed is returned as a typed
+     * `FAIL_CLOSED` `SimpleRateLimitResultDTO` (`allowed = false`,
+     * `remaining = 0`, `retryAfter = null`, `resetAt = null`,
      * `failureMode = SimpleRateLimitResultDTO::FAIL_CLOSED`).
      *
      * Store-level refusals — including when adding `$cost` to the active
      * Current counter (or to a selected active Previous seed) would exceed the
      * native PHP integer bound (`PHP_INT_MAX`), or when persisted state is
-     * malformed — refuse the operation before mutating state and propagate
+     * malformed — refuse the increment/seed operation before mutating its
+     * target counter state (distinct from any expired-entry cleanup permitted
+     * on a preflight `getBudget()`/`getBudgetAt()` read) and propagate
      * unchanged according to the store/executor contract (neither a normal
      * quota denial nor a typed `FAIL_CLOSED` result; on Redis executors, server
      * error replies propagate as the configured executor's own exception type

@@ -49,8 +49,10 @@ For one `policyName + subject` pair:
    persisted count is `> limit`, and its full positive cost remains persisted.
    However, if adding `cost` to the active Current counter (or to a selected
    active Previous seed) would exceed the native PHP integer bound
-   (`PHP_INT_MAX`), the store refuses the operation before mutating state
-   rather than overflowing or silently returning a normal quota denial (§7).
+   (`PHP_INT_MAX`), the selected increment/seed operation refuses before
+   mutating its target counter state rather than overflowing or silently
+   returning a normal quota denial (§7; distinct from any expired-entry
+   cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read in §8).
 4. A denied consume MUST NOT renew or extend the window: `resetAt` stays the
    window's original fixed end instant.
 5. The next window begins only after the current window's fixed end has
@@ -68,12 +70,15 @@ For one `policyName + subject` pair:
    `resetAt` to `null` (see §4).
 
 Rotation resolution may read both Current and Previous before deciding which
-mutation to apply (§8). The single state-changing mutation that actually
-executes — `incrementBudget()` on a normal path, or
-`incrementBudgetWithSeed()` on a migration path — is the one atomic store
-primitive: there is no read-then-write race window between it and the quota
-decision, because the quota decision in `consume()` is derived entirely from
-that mutation's own returned state, not from any earlier read.
+counter-mutating primitive to apply (§8; preflight reads follow §8's capability
+dispatch, where legacy `getBudget()`/`getBudgetAt()` may delete expired entries
+on read). The single counter-mutating primitive that actually executes —
+`incrementBudget()` / `incrementBudgetAt()` on a normal path, or
+`incrementBudgetWithSeed()` / `incrementBudgetWithSeedAt()` on a migration
+path — is the one atomic counter-write primitive: there is no read-then-write
+race window between it and the quota decision, because the quota decision in
+`consume()` is derived entirely from that mutation's own returned state, not
+from any earlier read.
 
 ## 3. Policy Contract
 
@@ -227,12 +232,14 @@ Three outcomes are kept strictly separate:
 
   * when a counter increment (`count + cost`, whether on active Current or
     when seeding from an active Previous epoch) would exceed `PHP_INT_MAX`,
-    or when persisted state is malformed, the store refuses the operation
-    before mutating state. That refusal propagates unchanged according to the
-    store/executor contract (`RateLimiterException` where the store raises
-    it, or on Redis executors the configured client/executor's own exception
-    type for Redis server error replies per DEC-018 — without unifying Redis
-    client exceptions into a single class).
+    or when persisted state is malformed, the selected increment/seed
+    operation refuses before mutating its target counter state (distinct from
+    any expired-entry cleanup permitted on a preflight
+    `getBudget()`/`getBudgetAt()` read in §8). That refusal propagates
+    unchanged according to the store/executor contract (`RateLimiterException`
+    where the store raises it, or on Redis executors the configured
+    client/executor's own exception type for Redis server error replies per
+    DEC-018 — without unifying Redis client exceptions into a single class).
 
 `simple consume() ≠ score limit()`. Quota denial is not `HARD_BLOCK`; a
 fixed-window policy is not a `BlockPolicyInterface`.
@@ -272,9 +279,13 @@ caller time `$now` for the request:
 1. Read Current. If Current holds a valid (non-expired) epoch, Current is
    authoritative and is incremented normally; Previous is not read.
 2. If Current is absent, read Previous.
-3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` (or its
-   caller-time mirror) is invoked to atomically resolve and update Current in
-   strict priority order:
+3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` (or
+   `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` when the
+   store implements it) is invoked to atomically resolve and update Current in
+   strict priority order, where `now` below is the time authority evaluated by
+   that atomic seed mutation itself (the sampled caller `$now` when the store
+   implements `CallerTimeBudgetSeedStoreInterface`, as the official
+   `RedisFullCapabilityStore` does, or the store's own clock otherwise):
    * **Current wins first:** if a valid Current epoch already exists when the
      atomic seed mutation executes (for example, created by a concurrent
      caller), the seed is ignored and Current is incremented directly
@@ -284,11 +295,17 @@ caller time `$now` for the request:
      with `count = previous.count + cost` and `epochStart = previous.epochStart`,
      preserving the fixed epoch end exactly.
    * **Expired seed:** otherwise (`now >= seed.epochStart + intervalSeconds`),
-     a fresh Current epoch starts (`count = cost`, `epochStart = now`). On a
-     caller-time store, preflight and mutation within one `consume()` call
-     evaluate at the same sampled `$now`; this expired-seed branch applies
-     when a store-clock backend's clock crosses the epoch boundary before the
-     atomic mutation executes, or when a direct store caller supplies an
+     a fresh Current epoch starts (`count = cost`, `epochStart = now`).
+     Caller-time capability is dispatched per primitive: preflight read and
+     normal increment use `$now` via `CallerTimeOperationalReadOnlyStoreInterface`
+     / `CallerTimeRateLimitStoreInterface`, while seeded increment uses `$now`
+     only via `CallerTimeBudgetSeedStoreInterface` (which extends
+     `CallerTimeRateLimitStoreInterface`, not vice versa). When the store
+     implements `CallerTimeBudgetSeedStoreInterface`, preflight and seeded
+     mutation within one `consume()` call evaluate at the same sampled `$now`;
+     the expired-seed branch applies when a store-clock or mixed-capability
+     backend evaluates `incrementBudgetWithSeed()` using its own clock after
+     crossing the epoch boundary, or when a direct store caller supplies an
      expired seed.
    * The quota decision in `consume()` is derived strictly from the mutation's
      returned state, not from the preflight read.

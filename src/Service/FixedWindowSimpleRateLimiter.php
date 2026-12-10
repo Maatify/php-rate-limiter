@@ -108,16 +108,18 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
     }
 
     /**
-     * Operational backend failures (`BackendFailureException`) are converted to
-     * a typed `FAIL_CLOSED` result (`allowed = false`, `remaining = 0`,
+     * An operational backend failure (`BackendFailureException`) raised by a
+     * store call during preflight read or counter increment/seed is converted
+     * to a typed `FAIL_CLOSED` result (`allowed = false`, `remaining = 0`,
      * `retryAfter = null`, `resetAt = null`). Store-level refusals — including
      * when the resulting counter (`count + cost`, on active Current or a
      * selected active Previous seed) is not representable as a PHP integer or
-     * when persisted state is malformed (#185, F-185-21) — propagate unchanged
-     * according to the store/executor contract (`RateLimiterException` or, on
-     * Redis executors, the configured executor's own exception for server error
-     * replies per DEC-018) and are never converted into a quota decision or a
-     * typed `FAIL_CLOSED` result.
+     * when persisted state is malformed (#185, F-185-21) — refuse the
+     * increment/seed operation before mutating its target counter state and
+     * propagate unchanged according to the store/executor contract
+     * (`RateLimiterException` or, on Redis executors, the configured executor's
+     * own exception for server error replies per DEC-018), never becoming a
+     * quota decision or a typed `FAIL_CLOSED` result.
      *
      * @throws RateLimiterException When package-owned configuration or contract
      *     validation fails: the policy is unregistered, the subject is blank,
@@ -214,21 +216,31 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
      * (store-clock fallback, which may delete expired entries on read).
      *
      * Rotation resolution may read both Current and Previous before the single
-     * state-changing mutation executes; that mutation itself
-     * (`incrementBudget()` or `incrementBudgetWithSeed()`, caller-time mirror
-     * when supported) is the one atomic store primitive and determines the
-     * final epoch in priority order:
+     * counter-mutating primitive executes (distinct from any expired-entry
+     * cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read);
+     * that mutation itself (`incrementBudget()` / `incrementBudgetAt()`, or
+     * `incrementBudgetWithSeed()` / `incrementBudgetWithSeedAt()`) is the one
+     * atomic counter-write primitive and determines the final epoch in priority
+     * order, judged at the time authority used by that atomic mutation:
      * 1. If a valid Current epoch exists when the atomic mutation executes,
      *    Current wins and the seed is ignored;
-     * 2. Otherwise, if the seed is active at mutation time, Current is seeded
-     *    preserving its fixed `epochStart`;
-     * 3. Otherwise (if the seed is expired at the store's mutation-time
-     *    evaluation — e.g. on a store-clock backend whose clock crossed the
-     *    boundary between preflight and mutation, or on a direct store call),
+     * 2. Otherwise, if the seed is active at the atomic seed mutation's time
+     *    authority, Current is seeded preserving its fixed `epochStart`;
+     * 3. Otherwise (if the seed is expired at the atomic seed mutation's time
+     *    authority — e.g. on a store-clock or mixed-capability backend whose
+     *    seeded mutation uses the store's own clock rather than
+     *    `CallerTimeBudgetSeedStoreInterface`, or on a direct store call),
      *    a fresh Current epoch starts.
      *
-     * On caller-time stores, preflight and mutation evaluate at the same
-     * sampled `$now`. Redis checks the reset boundary and native counter
+     * Caller-time capability is dispatched per primitive: preflight read and
+     * normal increment use the sampled `$now` when the store implements
+     * `CallerTimeOperationalReadOnlyStoreInterface` /
+     * `CallerTimeRateLimitStoreInterface`, whereas seeded increment uses `$now`
+     * only when the store independently implements
+     * `CallerTimeBudgetSeedStoreInterface` (as the official
+     * `RedisFullCapabilityStore` does; a mixed-capability store may therefore
+     * read at caller time while evaluating `incrementBudgetWithSeed()` at its
+     * own store clock). Redis checks the reset boundary and native counter
      * representability of the epoch it actually selects before writing. The
      * quota decision in `consume()` is derived strictly from the mutation's
      * returned state. Every individual store call is wrapped here, at its own
