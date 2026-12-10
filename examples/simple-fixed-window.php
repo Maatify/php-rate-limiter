@@ -177,10 +177,16 @@ final class SimpleThrottleExampleStore implements PunishmentLifecycleStoreInterf
 
     public function incrementBudget(string $key, int $epochDurationSeconds, int $amount = 1): BudgetStateDTO
     {
+        if ($amount < 1) {
+            throw new RateLimiterException('Budget amount must be positive.');
+        }
         $now = time();
         if (! isset($this->budgets[$key]) || $now >= $this->budgets[$key]['epochStart'] + $this->budgets[$key]['epochDuration']) {
             $this->budgets[$key] = ['count' => $amount, 'epochStart' => $now, 'epochDuration' => $epochDurationSeconds];
         } else {
+            if ($amount > PHP_INT_MAX - $this->budgets[$key]['count']) {
+                throw new RateLimiterException('Budget count overflow.');
+            }
             $this->budgets[$key]['count'] += $amount;
         }
 

@@ -698,19 +698,24 @@ primitives, never the score/circuit-breaker machinery.
 Two distinct outcomes both surface through `SimpleRateLimiterInterface::consume()`, and they are
 never conflated:
 
-* **Normal quota exhaustion** (the fixed-window limit is reached) is not a failure. It returns a
-  typed `SimpleRateLimitResultDTO` with `allowed = false`, `failureMode =
-  SimpleRateLimitResultDTO::NORMAL`, a positive `retryAfter`, and the stable `resetAt` of the
-  current window.
+* **Normal quota exhaustion** (the resulting persisted count exceeds the fixed-window limit —
+  `count > limit`; equality `count <= limit` is allowed per DEC-013) is not a failure. It returns
+  a typed `SimpleRateLimitResultDTO` with `allowed = false`, `failureMode =
+  SimpleRateLimitResultDTO::NORMAL`, a positive `retryAfter` (`max(1, resetAt - now)` from the
+  caller's sampled time), and the stable `resetAt` of the current window.
 * **Operational backend failure** — a store call that raises `BackendFailureException` at its own
   call site while reading or incrementing the fixed window (DEC-015 provenance) — returns a typed
   FAIL_CLOSED denial: `allowed = false`, `remaining = 0`, `retryAfter = null`, `resetAt = null`,
   `failureMode = SimpleRateLimitResultDTO::FAIL_CLOSED`. No fake window timing is invented when
-  the backend state cannot be determined.
-* **Malformed persisted state and unclassified throwables** — a `RateLimiterException` the store
-  raises for malformed state (DEC-017), and any other throwable a store call raises, propagate
-  unchanged, exactly as in the score runtime; they are not converted into `FAIL_CLOSED` (#185,
-  F-185-21; before it, every throwable was).
+  the backend state cannot be determined, and `FAIL_CLOSED` does not prove whether the store
+  executed the operation (for example, on a transport failure).
+* **Store/executor-level refusals (malformed persisted state, native `PHP_INT_MAX` counter
+  overflow, and unclassified throwables)** — malformed persisted state (during preflight read or
+  mutation), a counter increment exceeding `PHP_INT_MAX` (or invalid selected seed state), and any
+  other non-`BackendFailureException` throwable from a store call propagate unchanged according to
+  the store/executor contract (DEC-018, without unifying Redis client exceptions into one class);
+  they are never converted into `FAIL_CLOSED` or a normal quota decision (#185, F-185-21; before
+  it, every throwable was).
 
 **Explicitly Forbidden:**
 
@@ -718,11 +723,12 @@ never conflated:
 * A `DEGRADED_MODE` or bounded local-fallback path for simple throttling
 * Reinterpreting normal quota exhaustion as a backend failure, or vice versa
 
-**Configuration and capability failures remain exceptions, not results.** An unregistered
-policy name, a blank subject, an invalid policy (non-positive limit/interval or a blank name —
-checked package-side against every `SimpleThrottlePolicyInterface` implementation, not only
-`FixedWindowThrottlePolicy`), or a required key-rotation migration whose store lacks
-`BudgetSeedStoreInterface` all raise `RateLimiterException` rather than becoming a typed
+**Package-owned configuration and contract failures remain exceptions, not results.** An
+unregistered policy name, a blank subject, a non-positive consume cost, an invalid policy
+(non-positive limit/interval or a blank name — checked package-side against every
+`SimpleThrottlePolicyInterface` implementation, not only `FixedWindowThrottlePolicy`), a required
+key-rotation migration whose store lacks `BudgetSeedStoreInterface`, or an unrepresentable fixed
+reset boundary (DEC-014) all raise `RateLimiterException` rather than becoming a typed
 FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
 
 ### 4.5 Admission-Reservation Policies (DEC-015, DEC-024, DEC-033)

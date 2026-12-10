@@ -18,7 +18,9 @@ use Maatify\RateLimiter\DTO\BudgetStateDTO;
 interface CallerTimeBudgetSeedStoreInterface extends BudgetSeedStoreInterface, CallerTimeRateLimitStoreInterface
 {
     /**
-     * The seeded increment of `incrementBudgetWithSeed()`, judged at `$now`.
+     * The seeded increment of `incrementBudgetWithSeed()`, judged at `$now`,
+     * preserving its Current-wins, expired-seed, selected-seed validity, and
+     * read-only Previous contract.
      */
     public function incrementBudgetWithSeedAt(string $key, int $epochDurationSeconds, BudgetStateDTO $seed, int $amount, int $now): BudgetStateDTO;
 }

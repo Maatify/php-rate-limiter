@@ -27,9 +27,10 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  * correlation observations, or authentication budgets: its key namespace is
  * package-owned and distinct from every score/budget namespace. FAIL_CLOSED
  * answers an operational backend failure only, a store call that raises
- * BackendFailureException (DEC-015 provenance); malformed persisted state
- * (RateLimiterException, DEC-017) and any other throwable propagate as they
- * are, as in the score runtime (#185, F-185-21).
+ * BackendFailureException (DEC-015 provenance); store-level refusals
+ * (including malformed persisted state and native counter overflow) and any
+ * other throwable propagate unchanged according to the store/executor contract
+ * (DEC-018; #185, F-185-21; see SimpleRateLimiterInterface::consume()).
  */
 final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
 {
@@ -108,14 +109,26 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
     }
 
     /**
-     * @throws RateLimiterException When a configuration/contract validation
-     *     fails: the policy is unregistered, the subject is blank, cost is not
-     *     positive, a required previous-generation migration capability is
-     *     missing, or the effective fixed reset boundary is not representable
-     *     as a PHP integer, or a store call reports malformed persisted state
-     *     (#185, F-185-21). An operational backend failure
-     *     (BackendFailureException) is the typed FAIL_CLOSED result instead;
-     *     any other throwable from the store propagates unchanged.
+     * An operational backend failure (`BackendFailureException`) raised by a
+     * store call during preflight read or counter increment/seed is converted
+     * to a typed `FAIL_CLOSED` result (`allowed = false`, `remaining = 0`,
+     * `retryAfter = null`, `resetAt = null`, without asserting persisted
+     * state). Store-level refusals propagate unchanged according to the
+     * store/executor contract (`RateLimiterException` or, on Redis executors,
+     * the configured executor's own exception for server error replies per
+     * DEC-018), never becoming a quota decision or a typed `FAIL_CLOSED`
+     * result: malformed persisted state (#185, F-185-21) may be refused during
+     * a preflight read or during mutation, while an unrepresentable resulting
+     * counter (`count + cost` exceeding `PHP_INT_MAX` on active Current or a
+     * selected active Previous seed) or invalid selected seed state is refused
+     * by the selected increment/seed operation before mutating its target
+     * counter state.
+     *
+     * @throws RateLimiterException When package-owned configuration or contract
+     *     validation fails: the policy is unregistered, the subject is blank,
+     *     cost is not positive, a required previous-generation migration
+     *     capability is missing, or the effective fixed reset boundary is not
+     *     representable as a PHP integer.
      */
     public function consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO
     {
@@ -187,27 +200,74 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
     }
 
     /**
-     * Increment the fixed window across key rotation: Current is
-     * authoritative when valid, a valid Previous is atomically seeded into
-     * Current without being written to, and an absent/expired Previous
-     * starts a normal Current epoch. Never a max()/sum() merge.
+     * Resolve and atomically increment the fixed window across key rotation
+     * (never a max()/sum() merge, and never writing to valid Previous):
+     * - When preflight observes a valid Current, the normal increment path runs.
+     * - When Current is absent and preflight observes a valid Previous, the
+     *   seeded rotation path runs (requiring `BudgetSeedStoreInterface` and
+     *   passing the DEC-014 reset-boundary check).
+     * - When both Current and Previous are absent or expired at preflight, the
+     *   normal increment path runs (subject to the DEC-014 reset-boundary
+     *   check): any valid Current created concurrently before that atomic
+     *   mutation is preserved and incremented, and a fresh Current epoch starts
+     *   only when Current is still absent or expired at mutation time.
      *
-     * A single caller time is used to resolve, validate and update the window.
-     * Redis preflight reads both generations without deleting expired state.
-     * Rotation resolution may read both Current and Previous before the
-     * single state-changing mutation executes; that mutation itself
-     * (incrementBudget() or incrementBudgetWithSeed()) is the one atomic
-     * store primitive. Redis checks the reset boundary of the epoch it
-     * actually selects before writing. The quota decision in consume() is
-     * derived from its returned state. Every individual store call is wrapped here, at
-     * its own call site: an operational backend failure it raises
-     * (BackendFailureException) is reported to the caller as null, the typed
-     * FAIL_CLOSED result. Malformed persisted state (RateLimiterException) and
-     * any other throwable propagate unchanged (#185, F-185-21, DEC-015,
-     * DEC-017). The capability-missing check below is
-     * deliberately outside any try/catch: it is this method's own explicit
-     * configuration/contract failure and always propagates as
-     * RateLimiterException, never becoming a typed FAIL_CLOSED result.
+     * `consume()` samples a single caller time (`$now`) for the request.
+     * Preflight reads dispatch through `CallerTimeStore::enforcementBudget()`
+     * in strict capability/time-authority order (DEC-014, DEC-016, DEC-032):
+     * `CallerTimeOperationalReadOnlyStoreInterface::peekBudgetAt()` first
+     * (read-only at caller time, used by `RedisFullCapabilityStore`), then
+     * `CallerTimeRateLimitStoreInterface::getBudgetAt()` (caller-time authority
+     * takes precedence over non-caller-time `OperationalReadOnlyStoreInterface`
+     * and may delete expired entries on read), then
+     * `OperationalReadOnlyStoreInterface::peekBudget()` (store-clock
+     * read-only), and finally `RateLimitStoreInterface::getBudget()`
+     * (store-clock fallback, which may delete expired entries on read).
+     *
+     * Rotation resolution may read both Current and Previous before the single
+     * counter-mutating primitive executes (distinct from any expired-entry
+     * cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read). On
+     * the official `RedisFullCapabilityStore`, both the normal and seeded
+     * rotation paths invoke its `@internal` `incrementSimpleBudgetAt()` (not a
+     * public consumer API), which executes the same atomic `BUDGET_INCREMENT` /
+     * `BUDGET_SEED` primitives at `$now` with DEC-014 selected-epoch
+     * reset-boundary verification enabled before writing; custom stores
+     * dispatch through the public interfaces (`incrementBudget()` /
+     * `incrementBudgetAt()`, or `incrementBudgetWithSeed()` /
+     * `incrementBudgetWithSeedAt()`). That mutation is the one atomic
+     * counter-write primitive and determines the final epoch in priority order,
+     * judged at the time authority used by that atomic mutation:
+     * 1. If a valid Current epoch exists when the atomic mutation executes,
+     *    Current wins and the seed is ignored;
+     * 2. Otherwise, if the seed is active at the atomic seed mutation's time
+     *    authority, Current is seeded preserving its fixed `epochStart`;
+     * 3. Otherwise (if the seed is expired at the atomic seed mutation's time
+     *    authority — e.g. on a store-clock or mixed-capability backend whose
+     *    seeded mutation uses the store's own clock rather than
+     *    `CallerTimeBudgetSeedStoreInterface`, or on a direct store call),
+     *    a fresh Current epoch starts.
+     *
+     * Caller-time capability is dispatched per primitive: preflight read and
+     * normal increment use the sampled `$now` when the store implements
+     * `CallerTimeOperationalReadOnlyStoreInterface` /
+     * `CallerTimeRateLimitStoreInterface`, whereas seeded increment uses `$now`
+     * only when the store independently implements
+     * `CallerTimeBudgetSeedStoreInterface` (as the official
+     * `RedisFullCapabilityStore` does; a mixed-capability store may therefore
+     * read at caller time while evaluating `incrementBudgetWithSeed()` at its
+     * own store clock). Redis checks the reset boundary and native counter
+     * representability of the epoch it actually selects before writing. The
+     * quota decision in `consume()` is derived strictly from the mutation's
+     * returned state. Every individual store call is wrapped here, at its own
+     * call site: an operational backend failure it raises
+     * (`BackendFailureException`) is reported to the caller as null, the typed
+     * `FAIL_CLOSED` result. Store-level refusals (`RateLimiterException`,
+     * executor-specific Redis server error replies per DEC-018, or any other
+     * throwable) propagate unchanged (#185, F-185-21, DEC-015, DEC-017). The
+     * capability-missing check below is deliberately outside any try/catch: it
+     * is this method's own explicit configuration/contract failure and always
+     * propagates as `RateLimiterException`, never becoming a typed
+     * `FAIL_CLOSED` result.
      *
      * @throws RateLimiterException When Previous holds a valid epoch but the
      *     store cannot atomically seed it into Current.

@@ -487,6 +487,9 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
 
     public function incrementBudget(string $key, int $epochDurationSeconds, int $amount = 1): BudgetStateDTO
     {
+        if ($amount < 1) {
+            throw new RateLimiterException('Budget amount must be positive.');
+        }
         $now = $this->clock->now()->getTimestamp();
         $current = $this->budgets[$key] ?? null;
 
@@ -497,6 +500,9 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
                 'epochDuration' => $epochDurationSeconds,
             ];
         } else {
+            if ($amount > PHP_INT_MAX - $current['count']) {
+                throw new RateLimiterException('Budget count overflow.');
+            }
             $current['count'] += $amount;
         }
 
