@@ -23,21 +23,27 @@ interface SimpleRateLimiterInterface
      * remaining are quota/consumption units, not merely call counts.
      *
      * On a normal completed consume (whether allowed or quota-denied), the full
-     * positive cost is persisted. However, if adding `$cost` to the active
-     * Current counter (or to a selected active Previous seed) would exceed the
-     * native PHP integer bound (`PHP_INT_MAX`), the store refuses the operation
-     * before mutating state rather than overflowing or silently returning a
-     * normal quota denial; that refusal propagates as an exception (neither a
-     * quota denial nor a typed `FAIL_CLOSED` result; on Redis executors, server
-     * error replies propagate according to the configured executor's exception
-     * type per DEC-018).
+     * positive cost is persisted. Operational backend failures
+     * (`BackendFailureException`) are returned as a typed `FAIL_CLOSED`
+     * `SimpleRateLimitResultDTO` (`allowed = false`, `remaining = 0`,
+     * `retryAfter = null`, `resetAt = null`,
+     * `failureMode = SimpleRateLimitResultDTO::FAIL_CLOSED`).
      *
-     * @throws RateLimiterException When the policy name is unregistered, the
-     *     subject is blank, cost is not positive, a required rotation-
-     *     migration storage capability is missing, the effective reset boundary
-     *     or resulting counter cannot be represented as a PHP integer, or
-     *     persisted state is malformed. Contract failures are exceptions, not
-     *     quota decisions or FAIL_CLOSED results.
+     * Store-level refusals — including when adding `$cost` to the active
+     * Current counter (or to a selected active Previous seed) would exceed the
+     * native PHP integer bound (`PHP_INT_MAX`), or when persisted state is
+     * malformed — refuse the operation before mutating state and propagate
+     * unchanged according to the store/executor contract (neither a normal
+     * quota denial nor a typed `FAIL_CLOSED` result; on Redis executors, server
+     * error replies propagate as the configured executor's own exception type
+     * per DEC-018, not a single unified class).
+     *
+     * @throws RateLimiterException When package-owned configuration or contract
+     *     validation fails: the policy name is unregistered, the subject is
+     *     blank, cost is not positive, a required rotation-migration storage
+     *     capability is missing, or the effective fixed reset boundary cannot
+     *     be represented as a PHP integer. Contract failures are exceptions,
+     *     not quota decisions or FAIL_CLOSED results.
      */
     public function consume(string $policyName, string $subject, int $cost = 1): SimpleRateLimitResultDTO;
 }

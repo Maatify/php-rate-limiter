@@ -280,15 +280,18 @@ final class NumericBoundsRedisTest extends TestCase
         }
 
         // 2. Logically expired Current still physically present with finite TTL:
-        //    rejected before DEL/HSET/EXPIRE, preserving exact bytes and remaining TTL.
+        //    rejected before DEL/HSET/EXPIRE, preserving exact bytes (DUMP) and exact absolute expiry (PEXPIRETIME).
         foreach ($cases as $label => [$seed, $amount]) {
             $logical = 'd44-expired-cur-' . ($overlay ? 'ov-' : 'dir-') . md5($label);
             $rawKey = $this->rawKey('budget', $logical);
             $this->executor->execute(['HSET', $rawKey, 'count', '9', 'epochStart', (string) (self::NOW - 600), 'epochDuration', '600']);
             $this->executor->execute(['EXPIRE', $rawKey, '3600']);
-            $ttlBefore = $this->executor->execute(['TTL', $rawKey]);
-            self::assertIsInt($ttlBefore);
-            self::assertGreaterThan(3500, $ttlBefore);
+            $expiryBefore = $this->executor->execute(['PEXPIRETIME', $rawKey]);
+            self::assertTrue(is_int($expiryBefore) || is_string($expiryBefore));
+            self::assertNotSame(-1, $expiryBefore);
+            self::assertNotSame(-2, $expiryBefore);
+            self::assertNotSame('-1', $expiryBefore);
+            self::assertNotSame('-2', $expiryBefore);
 
             $this->assertRejectedWithoutWrite(
                 'malformed budget seed count',
@@ -297,10 +300,7 @@ final class NumericBoundsRedisTest extends TestCase
                     fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($logical, 600, $seed, $amount, $now),
                 ),
             );
-            $ttlAfter = $this->executor->execute(['TTL', $rawKey]);
-            self::assertIsInt($ttlAfter);
-            self::assertGreaterThanOrEqual($ttlBefore - 2, $ttlAfter);
-            self::assertLessThanOrEqual($ttlBefore, $ttlAfter);
+            self::assertSame($expiryBefore, $this->executor->execute(['PEXPIRETIME', $rawKey]), 'Logically expired Current absolute PEXPIRETIME must remain unchanged.');
         }
 
         // 3. Positive control: active Current wins and ignores unused negative seed.

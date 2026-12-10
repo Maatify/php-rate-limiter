@@ -62,8 +62,10 @@ For one `policyName + subject` pair:
    boundary is exactly representable as a PHP integer; an unrepresentable
    boundary is rejected before enforcement mutation using an overflow-safe
    comparison.
-8. `retryAfter` on denial is `max(1, resetAt - now)`, a positive number of
-   seconds; on an allowed consume, `retryAfter` is `0`.
+8. `retryAfter` on normal quota denial is `max(1, resetAt - now)`, a positive
+   number of seconds; on an allowed consume, `retryAfter` is `0`. An
+   operational backend `FAIL_CLOSED` denial sets both `retryAfter` and
+   `resetAt` to `null` (see §4).
 
 Rotation resolution may read both Current and Previous before deciding which
 mutation to apply (§8). The single state-changing mutation that actually
@@ -200,32 +202,37 @@ Three outcomes are kept strictly separate:
   `FAIL_CLOSED`. There is no `FAIL_OPEN` mode and no `DEGRADED_MODE` for
   simple throttling in the current simple-throttling contract; see
   `docs/FAILURE_SEMANTICS.md` §4.4.
-* **Configuration/contract failures** remain exceptions, not results:
+* **Package-owned configuration/contract failures** raise
+  `Maatify\RateLimiter\Exception\RateLimiterException` and MUST NOT be
+  converted into a normal quota decision or a typed `FAIL_CLOSED` result:
 
   * an unregistered policy name;
   * a blank subject;
+  * a non-positive consume cost (`$cost < 1`);
   * an invalid policy — a blank name, a non-positive limit, or a
     non-positive interval — checked package-side against every
     `SimpleThrottlePolicyInterface` implementation at construction, before
     any storage mutation, not only against `FixedWindowThrottlePolicy`;
   * a required key-rotation migration whose store does not implement
-    `BudgetSeedStoreInterface` (see §6 below and `docs/KEY_STRATEGY.md`
+    `BudgetSeedStoreInterface` (see §8 below and `docs/KEY_STRATEGY.md`
     §4.7). This check is never wrapped by the storage-failure handling
     above, so it always raises `RateLimiterException` even though it sits
-    between two store calls in the rotation path (§8).
-  * an effective reset boundary that cannot be represented as a PHP integer;
-  * a counter increment (`count + cost`, whether on active Current or when
-    seeding from an active Previous epoch) that would exceed `PHP_INT_MAX`:
-    the store refuses the operation before mutating state. This refusal is an
-    exception (not a normal quota denial and not a typed `FAIL_CLOSED`
-    result); on Redis executors, server error replies propagate according to
-    the configured executor's exception type (DEC-018) rather than a single
-    unified Redis client exception class.
+    between two store calls in the rotation path (§8);
+  * an effective fixed reset boundary that cannot be represented as a PHP
+    integer (DEC-014).
 
-  Contract validation failures raise
-  `Maatify\RateLimiter\Exception\RateLimiterException` (and store server error
-  replies propagate unchanged per DEC-018) and MUST NOT be converted into a
-  normal quota decision or a typed `FAIL_CLOSED` result.
+* **Store/executor-level refusals (native counter representability and
+  malformed persisted state)** also remain exceptions and MUST NOT be
+  converted into a normal quota decision or a typed `FAIL_CLOSED` result:
+
+  * when a counter increment (`count + cost`, whether on active Current or
+    when seeding from an active Previous epoch) would exceed `PHP_INT_MAX`,
+    or when persisted state is malformed, the store refuses the operation
+    before mutating state. That refusal propagates unchanged according to the
+    store/executor contract (`RateLimiterException` where the store raises
+    it, or on Redis executors the configured client/executor's own exception
+    type for Redis server error replies per DEC-018 — without unifying Redis
+    client exceptions into a single class).
 
 `simple consume() ≠ score limit()`. Quota denial is not `HARD_BLOCK`; a
 fixed-window policy is not a `BlockPolicyInterface`.
@@ -235,41 +242,61 @@ fixed-window policy is not a `BlockPolicyInterface`.
 Simple throttling reuses the package's existing atomic budget-epoch
 persistence primitives — no new backend family is introduced:
 
-* `OperationalReadOnlyStoreInterface::peekBudget()` on read-only-capable
-  stores (the official Redis path and any store implementing DEC-032), leaving
-  expired entries untouched; direct Advanced construction against a legacy
-  store without `OperationalReadOnlyStoreInterface` falls back to
-  `RateLimitStoreInterface::getBudget()`, which may delete expired entries on
-  read
-* `RateLimitStoreInterface::incrementBudget()`
-* `BudgetSeedStoreInterface::incrementBudgetWithSeed()` when rotation
-  migration is required
+* **Preflight read** via `CallerTimeStore::enforcementBudget()`, dispatched in
+  strict capability/time-authority order (DEC-014, DEC-016, DEC-032):
+  1. `CallerTimeOperationalReadOnlyStoreInterface::peekBudgetAt()` (read-only
+     at the caller's sampled `$now`; used by `RedisFullCapabilityStore`,
+     leaving expired entries untouched);
+  2. `CallerTimeRateLimitStoreInterface::getBudgetAt()` (caller-time authority
+     takes precedence over non-caller-time `OperationalReadOnlyStoreInterface`,
+     so a caller-time store without `CallerTimeOperationalReadOnlyStoreInterface`
+     uses `getBudgetAt()`, which may delete expired entries on read);
+  3. `OperationalReadOnlyStoreInterface::peekBudget()` (store-clock read-only,
+     leaving expired entries untouched);
+  4. `RateLimitStoreInterface::getBudget()` (store-clock fallback, which may
+     delete expired entries on read).
+  `RateLimiterBuilder::build()` constructs `FixedWindowSimpleRateLimiter` with
+  the Host's store without requiring `OperationalReadOnlyStoreInterface` (that
+  explicit read-only requirement belongs to `buildOperationalReader()`,
+  DEC-032).
+* **Normal increment:** `RateLimitStoreInterface::incrementBudget()` (or
+  `CallerTimeRateLimitStoreInterface::incrementBudgetAt()` when supported)
+* **Seeded rotation increment:** `BudgetSeedStoreInterface::incrementBudgetWithSeed()`
+  (or `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()` when
+  supported) when rotation migration is required
 
 When `previousKeySecret === null`, only the current-generation key is used.
-When a previous key generation is configured:
+When a previous key generation is configured, `consume()` samples a single
+caller time `$now` for the request:
 
 1. Read Current. If Current holds a valid (non-expired) epoch, Current is
    authoritative and is incremented normally; Previous is not read.
 2. If Current is absent, read Previous.
-3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` is invoked to
-   atomically resolve and update Current:
-   * If Current is still absent or expired and the seed is still active at
-     mutation time, Current is initialized with `count = previous.count + cost`
-     and `epochStart = previous.epochStart`, preserving the fixed epoch end
-     exactly.
-   * If a concurrent caller created a valid Current epoch before the atomic
-     seed mutation executed, **Current wins**: the seed is ignored and Current
-     is incremented directly (`current.count + cost`), preserving Current's
-     fixed `epochStart`.
-   * If the seed has expired by mutation time, a fresh Current epoch starts
-     (`count = cost`, `epochStart = now`).
+3. If Previous holds a valid epoch, `incrementBudgetWithSeed()` (or its
+   caller-time mirror) is invoked to atomically resolve and update Current in
+   strict priority order:
+   * **Current wins first:** if a valid Current epoch already exists when the
+     atomic seed mutation executes (for example, created by a concurrent
+     caller), the seed is ignored and Current is incremented directly
+     (`current.count + cost`), preserving Current's fixed `epochStart`.
+   * **Selected active seed:** otherwise, if the seed is still inside its
+     epoch (`now < seed.epochStart + intervalSeconds`), Current is initialized
+     with `count = previous.count + cost` and `epochStart = previous.epochStart`,
+     preserving the fixed epoch end exactly.
+   * **Expired seed:** otherwise (`now >= seed.epochStart + intervalSeconds`),
+     a fresh Current epoch starts (`count = cost`, `epochStart = now`). On a
+     caller-time store, preflight and mutation within one `consume()` call
+     evaluate at the same sampled `$now`; this expired-seed branch applies
+     when a store-clock backend's clock crosses the epoch boundary before the
+     atomic mutation executes, or when a direct store caller supplies an
+     expired seed.
    * The quota decision in `consume()` is derived strictly from the mutation's
      returned state, not from the preflight read.
-   * Valid Previous state is never written to. On stores implementing
-     `OperationalReadOnlyStoreInterface` (DEC-032), preflight `peekBudget()`
-     also leaves expired Previous untouched; only direct Advanced construction
-     against a legacy store without `OperationalReadOnlyStoreInterface` falls
-     back to `getBudget()`, which may delete expired entries on read.
+   * Valid Previous state is never written to. Whether an expired Previous
+     entry is left untouched or may be deleted during preflight follows the
+     exact `CallerTimeStore::enforcementBudget()` read dispatch above
+     (`peekBudgetAt()`/`peekBudget()` never delete; `getBudgetAt()`/`getBudget()`
+     may delete expired entries on read).
 4. If Previous is absent or expired, a normal new Current epoch starts.
 
 There is no `max(current, previous)` and no `sum(current, previous)` merge.
