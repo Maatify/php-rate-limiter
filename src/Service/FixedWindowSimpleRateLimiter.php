@@ -111,15 +111,17 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
      * An operational backend failure (`BackendFailureException`) raised by a
      * store call during preflight read or counter increment/seed is converted
      * to a typed `FAIL_CLOSED` result (`allowed = false`, `remaining = 0`,
-     * `retryAfter = null`, `resetAt = null`). Store-level refusals — including
-     * when the resulting counter (`count + cost`, on active Current or a
-     * selected active Previous seed) is not representable as a PHP integer or
-     * when persisted state is malformed (#185, F-185-21) — refuse the
-     * increment/seed operation before mutating its target counter state and
-     * propagate unchanged according to the store/executor contract
-     * (`RateLimiterException` or, on Redis executors, the configured executor's
-     * own exception for server error replies per DEC-018), never becoming a
-     * quota decision or a typed `FAIL_CLOSED` result.
+     * `retryAfter = null`, `resetAt = null`, without asserting persisted
+     * state). Store-level refusals propagate unchanged according to the
+     * store/executor contract (`RateLimiterException` or, on Redis executors,
+     * the configured executor's own exception for server error replies per
+     * DEC-018), never becoming a quota decision or a typed `FAIL_CLOSED`
+     * result: malformed persisted state (#185, F-185-21) may be refused during
+     * a preflight read or during mutation, while an unrepresentable resulting
+     * counter (`count + cost` exceeding `PHP_INT_MAX` on active Current or a
+     * selected active Previous seed) or invalid selected seed state is refused
+     * by the selected increment/seed operation before mutating its target
+     * counter state.
      *
      * @throws RateLimiterException When package-owned configuration or contract
      *     validation fails: the policy is unregistered, the subject is blank,
@@ -197,11 +199,17 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
     }
 
     /**
-     * Increment the fixed window across key rotation: Current is
-     * authoritative when valid, a valid Previous is offered to
-     * `incrementBudgetWithSeed()` without writing to Previous, and an
-     * absent/expired Previous starts a normal Current epoch. Never a
-     * max()/sum() merge.
+     * Resolve and atomically increment the fixed window across key rotation
+     * (never a max()/sum() merge, and never writing to valid Previous):
+     * - When preflight observes a valid Current, the normal increment path runs.
+     * - When Current is absent and preflight observes a valid Previous, the
+     *   seeded rotation path runs (requiring `BudgetSeedStoreInterface` and
+     *   passing the DEC-014 reset-boundary check).
+     * - When both Current and Previous are absent or expired at preflight, the
+     *   normal increment path runs (subject to the DEC-014 reset-boundary
+     *   check): any valid Current created concurrently before that atomic
+     *   mutation is preserved and incremented, and a fresh Current epoch starts
+     *   only when Current is still absent or expired at mutation time.
      *
      * `consume()` samples a single caller time (`$now`) for the request.
      * Preflight reads dispatch through `CallerTimeStore::enforcementBudget()`

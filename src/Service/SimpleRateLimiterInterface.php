@@ -30,16 +30,17 @@ interface SimpleRateLimiterInterface
      * `remaining = 0`, `retryAfter = null`, `resetAt = null`,
      * `failureMode = SimpleRateLimitResultDTO::FAIL_CLOSED`).
      *
-     * Store-level refusals — including when adding `$cost` to the active
-     * Current counter (or to a selected active Previous seed) would exceed the
-     * native PHP integer bound (`PHP_INT_MAX`), or when persisted state is
-     * malformed — refuse the increment/seed operation before mutating its
-     * target counter state (distinct from any expired-entry cleanup permitted
-     * on a preflight `getBudget()`/`getBudgetAt()` read) and propagate
-     * unchanged according to the store/executor contract (neither a normal
-     * quota denial nor a typed `FAIL_CLOSED` result; on Redis executors, server
-     * error replies propagate as the configured executor's own exception type
-     * per DEC-018, not a single unified class).
+     * Store-level refusals propagate unchanged according to the store/executor
+     * contract (neither a normal quota denial nor a typed `FAIL_CLOSED` result;
+     * on Redis executors, server error replies propagate as the configured
+     * executor's own exception type per DEC-018, not a single unified class):
+     * malformed persisted state may be refused during a preflight read (before
+     * any mutation is selected or invoked) or during mutation, while an
+     * overflowing counter increment (`count + cost` exceeding `PHP_INT_MAX` on
+     * active Current or a selected active Previous seed) or invalid selected
+     * seed state is refused by the selected increment/seed operation before
+     * mutating its target counter state (distinct from any expired-entry
+     * cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read).
      *
      * @throws RateLimiterException When package-owned configuration or contract
      *     validation fails: the policy name is unregistered, the subject is

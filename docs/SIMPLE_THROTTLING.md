@@ -41,36 +41,42 @@ state identity. See §11 for the complete list of non-goals.
 
 ## 2. Fixed-Window Semantics
 
-For one `policyName + subject` pair:
+For one `policyName + subject` pair, on a normal completed consume (operational
+backend failures return typed `FAIL_CLOSED` with `allowed = false`,
+`remaining = 0`, `retryAfter = null`, `resetAt = null` without asserting
+persisted state — see §4; contract and store refusals raise exceptions — see
+§7):
 
-1. The first `consume()` starts the fixed window.
+1. The first completed `consume()` starts the fixed window.
 2. A consume is allowed when the resulting persisted count is `<= limit`.
-3. On a normal completed consume, a consume is denied when the resulting
-   persisted count is `> limit`, and its full positive cost remains persisted.
-   However, if adding `cost` to the active Current counter (or to a selected
-   active Previous seed) would exceed the native PHP integer bound
-   (`PHP_INT_MAX`), the selected increment/seed operation refuses before
-   mutating its target counter state rather than overflowing or silently
-   returning a normal quota denial (§7; distinct from any expired-entry
-   cleanup permitted on a preflight `getBudget()`/`getBudgetAt()` read in §8).
-4. On a normal completed consume, a quota-denied consume MUST NOT renew or
-   extend the window: `resetAt` stays the window's original fixed end instant
-   (whereas an operational backend `FAIL_CLOSED` denial never guesses a window
-   boundary and sets `resetAt` and `retryAfter` to `null`; see §4).
+3. A consume is denied when the resulting persisted count is `> limit`, and
+   its full positive cost remains persisted. However, if adding `cost` to the
+   active Current counter (or to a selected active Previous seed) would exceed
+   the native PHP integer bound (`PHP_INT_MAX`), the selected increment/seed
+   operation refuses before mutating its target counter state rather than
+   overflowing or silently returning a normal quota denial (§7; distinct from
+   any expired-entry cleanup permitted on a preflight
+   `getBudget()`/`getBudgetAt()` read in §8).
+4. A quota-denied consume MUST NOT renew or extend the window: `resetAt` stays
+   the window's original fixed end instant (whereas an operational backend
+   `FAIL_CLOSED` denial never guesses a window boundary and sets `resetAt` and
+   `retryAfter` to `null`; see §4).
 5. The next window begins only after the current window's fixed end has
-   passed and a new consume occurs.
+   passed and a new completed consume occurs.
 6. `remaining` is `max(0, limit - persistedCount)`; it is clamped at zero
-   once the limit is exhausted and never goes negative.
-7. On a normal completed consume, `resetAt` is `epochStart + intervalSeconds`,
-   the stable end instant of the current fixed window. The addition is allowed
-   only when the effective boundary is exactly representable as a PHP integer;
-   an unrepresentable boundary is rejected before enforcement mutation using
-   an overflow-safe comparison. On an operational backend `FAIL_CLOSED`
-   denial, `resetAt` is `null` (§4).
-8. `retryAfter` on normal quota denial is `max(1, resetAt - now)`, a positive
-   number of seconds; on an allowed consume, `retryAfter` is `0`. An
-   operational backend `FAIL_CLOSED` denial sets both `retryAfter` and
-   `resetAt` to `null` (see §4).
+   once the limit is exhausted and never goes negative (on an operational
+   backend `FAIL_CLOSED` denial, `remaining` is `0` without asserting
+   persisted state; see §4).
+7. `resetAt` is `epochStart + intervalSeconds`, the stable end instant of the
+   current fixed window. The addition is allowed only when the effective
+   boundary is exactly representable as a PHP integer; an unrepresentable
+   boundary is rejected before enforcement mutation using an overflow-safe
+   comparison. On an operational backend `FAIL_CLOSED` denial, `resetAt` is
+   `null` (§4).
+8. `retryAfter` on normal quota denial is `max(1, resetAt - now)` using the
+   request's sampled caller time `now`, a positive number of seconds; on an
+   allowed consume, `retryAfter` is `0`. An operational backend `FAIL_CLOSED`
+   denial sets both `retryAfter` and `resetAt` to `null` (see §4).
 
 Rotation resolution may read both Current and Previous before deciding which
 counter-mutating primitive to apply (§8; preflight reads follow §8's capability
@@ -238,16 +244,21 @@ Three outcomes are kept strictly separate:
   malformed persisted state)** also remain exceptions and MUST NOT be
   converted into a normal quota decision or a typed `FAIL_CLOSED` result:
 
+  * malformed persisted state may be refused during a preflight read (before
+    any mutation is selected or invoked) or during the increment/seed
+    mutation;
   * when a counter increment (`count + cost`, whether on active Current or
-    when seeding from an active Previous epoch) would exceed `PHP_INT_MAX`,
-    or when persisted state is malformed, the selected increment/seed
+    when seeding from an active Previous epoch) would exceed `PHP_INT_MAX`
+    (or a selected seed state is invalid), the selected increment/seed
     operation refuses before mutating its target counter state (distinct from
     any expired-entry cleanup permitted on a preflight
-    `getBudget()`/`getBudgetAt()` read in §8). That refusal propagates
-    unchanged according to the store/executor contract (`RateLimiterException`
-    where the store raises it, or on Redis executors the configured
-    client/executor's own exception type for Redis server error replies per
-    DEC-018 — without unifying Redis client exceptions into a single class).
+    `getBudget()`/`getBudgetAt()` read in §8).
+
+  Each such store refusal propagates unchanged according to the store/executor
+  contract (`RateLimiterException` where the store raises it, or on Redis
+  executors the configured client/executor's own exception type for Redis
+  server error replies per DEC-018 — without unifying Redis client exceptions
+  into a single class).
 
 `simple consume() ≠ score limit()`. Quota denial is not `HARD_BLOCK`; a
 fixed-window policy is not a `BlockPolicyInterface`.
@@ -334,7 +345,15 @@ caller time `$now` for the request:
      exact `CallerTimeStore::enforcementBudget()` read dispatch above
      (`peekBudgetAt()`/`peekBudget()` never delete; `getBudgetAt()`/`getBudget()`
      may delete expired entries on read).
-4. If Previous is absent or expired, a normal new Current epoch starts.
+4. If Previous is absent or expired, the normal increment path executes
+   (`RedisFullCapabilityStore`'s internal `incrementSimpleBudgetAt()` without
+   a seed on the official Redis store, or `incrementBudget()` /
+   `incrementBudgetAt()` on custom stores, subject to the DEC-014
+   reset-boundary check): if a concurrent caller created a valid Current epoch
+   before that atomic mutation executes, Current is preserved and incremented
+   (`current.count + cost`); a fresh Current epoch starts (`count = cost`,
+   `epochStart = now`) only when no active Current epoch exists at mutation
+   time.
 
 There is no `max(current, previous)` and no `sum(current, previous)` merge.
 A store that lacks `BudgetSeedStoreInterface` when a valid Previous
