@@ -294,17 +294,23 @@ use Maatify\RateLimiter\Config\RateLimiterConfig;
 use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
 use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
-// Non-standalone integration excerpt: Host supplies secrets, store, and emitter.
-// FullCapabilityStoreInterface alone is not sufficient for build(): the concrete
-// store must also implement E1KeyspaceStoreInterface,
-// SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, and
-// CircuitBreakerStateCasStoreInterface (RedisFullCapabilityStore implements all
-// of them; see Build-time capability preflight below).
+// Non-standalone integration excerpt: Host supplies required active secrets,
+// store, and emitter; $customPolicy is optional (may be omitted or null for the
+// default graph). FullCapabilityStoreInterface alone is not sufficient for
+// build(): the concrete store must also implement E1KeyspaceStoreInterface
+// (yielding a distinct, stable, idempotent e1Keyspace() view preserving required
+// capabilities per DEC-046), SnapshotFencedScoreStoreInterface,
+// ScoreReplaceStoreInterface, and CircuitBreakerStateCasStoreInterface
+// (RedisFullCapabilityStore implements all of them; see Build-time capability
+// preflight below). Any optional $customPolicy passed here must be a
+// non-admission policy compatible with this config/store; ADMISSION_RESERVATION
+// policies require the documented Admission config fields and Admission store
+// capabilities (DEC-048/049).
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
 /** @var string $activeKeySecret */
 /** @var string $activeFingerprintSecret */
-/** @var BlockPolicyInterface|null $customPolicy */
+/** @var BlockPolicyInterface|null $customPolicy Optional non-admission policy override. */
 
 $builder = RateLimiterBuilder::fromFullCapabilityStore(
     new RateLimiterConfig(
@@ -315,7 +321,7 @@ $builder = RateLimiterBuilder::fromFullCapabilityStore(
     $fullCapabilityStore,
     $failureSignalEmitter,
 );
-if ($customPolicy !== null) {
+if (isset($customPolicy)) {
     $builder = $builder->withPolicy($customPolicy); // Optional typed policy extension.
 }
 $limiter = $builder->build();
@@ -338,27 +344,32 @@ use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
 use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
 use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
-// Non-standalone integration excerpt: Host supplies secrets, stores, and emitter.
-// The base store interfaces in the constructor signature are not sufficient alone
-// for build(): the concrete stores must also satisfy E1KeyspaceStoreInterface and
-// the Builder capability preflight below (including rotation and
-// BudgetSeedStoreInterface capabilities whenever previous secrets are non-null).
+// Non-standalone integration excerpt: Host supplies required active secrets,
+// stores, and emitter; previous rotation secrets are optional (may be omitted or
+// null when rotation is inactive). The base store interfaces in the constructor
+// signature are not sufficient alone for build(): $rateLimitStore and
+// $correlationStore must implement E1KeyspaceStoreInterface (distinct, stable,
+// idempotent e1Keyspace() views preserving required capabilities per DEC-046)
+// plus their Builder preflight capabilities below (including rotation and
+// BudgetSeedStoreInterface whenever previous secrets are non-null), while a
+// separate $circuitBreakerStore requires CircuitBreakerProbeStoreInterface and
+// CircuitBreakerStateCasStoreInterface (not E1KeyspaceStoreInterface).
 /** @var RateLimitStoreInterface $rateLimitStore */
 /** @var CorrelationStoreInterface $correlationStore */
 /** @var CircuitBreakerStoreInterface $circuitBreakerStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
 /** @var string $activeKeySecret */
 /** @var string $activeFingerprintSecret */
-/** @var string|null $previousKeySecret */
-/** @var string|null $previousFingerprintSecret */
+/** @var string|null $previousKeySecret Optional previous outer key secret for rotation. */
+/** @var string|null $previousFingerprintSecret Optional previous fingerprint secret for rotation. */
 
 $limiter = new RateLimiterBuilder(
     new RateLimiterConfig(
         keySecret: $activeKeySecret,
         fingerprintSecret: $activeFingerprintSecret,
         environmentScope: 'production',
-        previousKeySecret: $previousKeySecret,
-        previousFingerprintSecret: $previousFingerprintSecret,
+        previousKeySecret: $previousKeySecret ?? null,
+        previousFingerprintSecret: $previousFingerprintSecret ?? null,
     ),
     $rateLimitStore,
     $correlationStore,
@@ -378,7 +389,8 @@ use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
 use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 
 // Non-standalone integration excerpt: Host supplies config, store satisfying
-// build() preflight and E1KeyspaceStoreInterface, and emitter.
+// build() preflight and E1KeyspaceStoreInterface (distinct, stable, idempotent
+// e1Keyspace() view preserving required capabilities per DEC-046), and emitter.
 /** @var RateLimiterConfig $config */
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
