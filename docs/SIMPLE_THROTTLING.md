@@ -47,7 +47,11 @@ backend failures return typed `FAIL_CLOSED` with `allowed = false`,
 persisted state — see §4; contract and store refusals raise exceptions — see
 §7):
 
-1. The first completed `consume()` starts the fixed window.
+1. A new fixed window starts when the atomic mutation selects an absent or
+   expired Current state (otherwise the selected active epoch is preserved,
+   including across key rotation; see §8). A `FAIL_CLOSED` result does not
+   prove that the backend did not execute the mutation (for example, on a
+   transport failure).
 2. A consume is allowed when the resulting persisted count is `<= limit`.
 3. A consume is denied when the resulting persisted count is `> limit`, and
    its full positive cost remains persisted. However, if adding `cost` to the
@@ -61,8 +65,8 @@ persisted state — see §4; contract and store refusals raise exceptions — se
    the window's original fixed end instant (whereas an operational backend
    `FAIL_CLOSED` denial never guesses a window boundary and sets `resetAt` and
    `retryAfter` to `null`; see §4).
-5. The next window begins only after the current window's fixed end has
-   passed and a new completed consume occurs.
+5. The next window begins only once the current window's fixed end has passed
+   and an atomic mutation selects that expired or absent state.
 6. `remaining` is `max(0, limit - persistedCount)`; it is clamped at zero
    once the limit is exhausted and never goes negative (on an operational
    backend `FAIL_CLOSED` denial, `remaining` is `0` without asserting
@@ -161,11 +165,13 @@ score metadata that do not exist for this capability.
 | Outcome | `allowed` | `remaining` | `retryAfter` | `resetAt` | `failureMode` |
 | --- | --- | --- | --- | --- | --- |
 | Normal allowed consume | `true` | `max(0, limit - count)` | `0` | fixed epoch end | `NORMAL` |
-| Normal quota denial | `false` | `0` | positive seconds until epoch end | same stable fixed epoch end | `NORMAL` |
-| Operational backend failure (`BackendFailureException`) | `false` | `0` | `null` | `null` | `FAIL_CLOSED` |
+| Normal quota denial | `false` | `0` | `max(1, resetAt - now)` (caller sample, clamped to `>= 1`) | same stable fixed epoch end | `NORMAL` |
+| Operational backend failure (`BackendFailureException`) | `false` | `0` (without asserting persisted state) | `null` | `null` | `FAIL_CLOSED` |
 
 No fake window timing is invented when the backend state cannot be
-determined: a `FAIL_CLOSED` result never guesses a `retryAfter` or `resetAt`.
+determined: a `FAIL_CLOSED` result sets `remaining = 0`, `retryAfter = null`,
+and `resetAt = null` without asserting persisted state or proving whether the
+backend executed the mutation.
 
 ## 5. Service Contract
 
@@ -453,9 +459,9 @@ $result = $limiter->consume('checkout_attempts', $customerId);
 
 if (! $result->allowed) {
     if ($result->failureMode === SimpleRateLimitResultDTO::FAIL_CLOSED) {
-        // Operational backend failure: $result->retryAfter and $result->resetAt are null
+        // Operational backend failure: remaining is 0 without asserting persisted state; retryAfter and resetAt are null
     } else {
-        // Normal quota denial: $result->retryAfter seconds until $result->resetAt
+        // Normal quota denial: positive retry hint (max(1, resetAt - now), clamped to >= 1) until $result->resetAt
     }
 }
 ```

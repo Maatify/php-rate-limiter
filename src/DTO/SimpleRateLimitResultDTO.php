@@ -19,9 +19,13 @@ final readonly class SimpleRateLimitResultDTO implements \JsonSerializable
      * @param bool $allowed Whether this consume was admitted.
      * @param int $limit The policy-defined limit this result was evaluated against.
      * @param int $remaining Remaining quota/consumption units in the current
-     *     window, clamped at zero. A later consume may cost more than one unit.
-     * @param ?int $retryAfter Seconds until the window ends when denied; 0 when allowed; null on FAIL_CLOSED.
-     * @param ?int $resetAt Fixed end instant (unix timestamp) of the current window; null on FAIL_CLOSED.
+     *     window, clamped at zero (0 on FAIL_CLOSED without asserting persisted
+     *     state). A later consume may cost more than one unit.
+     * @param ?int $retryAfter Positive retry hint in seconds
+     *     (`max(1, resetAt - now)` from the caller's sampled time, clamped to
+     *     1) on normal quota denial; 0 when allowed; null on FAIL_CLOSED.
+     * @param ?int $resetAt Fixed end instant (unix timestamp) of the current
+     *     window on a normal completed consume; null on FAIL_CLOSED.
      * @param string $failureMode One of self::NORMAL or self::FAIL_CLOSED.
      */
     public function __construct(
