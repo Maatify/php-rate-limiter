@@ -333,8 +333,9 @@ Locked semantics (see `BudgetSeedStoreInterface`):
   preserving the fixed epoch end.
 * If the seed is expired: start a normal new epoch.
 * An unused seed (when valid V2 wins or the seed is expired) is not rejected solely for an
-  invalid count; on refusal, target state is left unchanged and Previous remains read-only and
-  byte/state-identical.
+  invalid count; on those pre-write validation/representability refusals, target state is left
+  unchanged and Previous remains read-only and byte/state-identical (distinct from post-write
+  runtime/expiry failures governed by DEC-043).
 * Concurrent initialization MUST NOT duplicate the seed or lose increments.
 
 The contract is used for **both** `K4` account budget and `K5` same-device micro-cap. Key

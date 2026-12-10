@@ -27,9 +27,10 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  * correlation observations, or authentication budgets: its key namespace is
  * package-owned and distinct from every score/budget namespace. FAIL_CLOSED
  * answers an operational backend failure only, a store call that raises
- * BackendFailureException (DEC-015 provenance); malformed persisted state
- * (RateLimiterException, DEC-017) and any other throwable propagate as they
- * are, as in the score runtime (#185, F-185-21).
+ * BackendFailureException (DEC-015 provenance); store-level refusals
+ * (including malformed persisted state and native counter overflow) and any
+ * other throwable propagate unchanged according to the store/executor contract
+ * (DEC-018; #185, F-185-21; see SimpleRateLimiterInterface::consume()).
  */
 final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
 {

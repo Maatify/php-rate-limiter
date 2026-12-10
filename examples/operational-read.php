@@ -297,11 +297,17 @@ final class OperationalExampleRateLimitStore implements \Maatify\RateLimiter\Rep
 
     public function incrementBudget(string $key, int $epochDurationSeconds, int $amount = 1): BudgetStateDTO
     {
+        if ($amount < 1) {
+            throw new RateLimiterException('Budget amount must be positive.');
+        }
         $now = $this->clock->now()->getTimestamp();
         $current = $this->budgets[$key] ?? null;
         if ($current === null || $current['epochStart'] + $current['epochDuration'] <= $now) {
             $current = ['count' => $amount, 'epochStart' => $now, 'epochDuration' => $epochDurationSeconds];
         } else {
+            if ($amount > PHP_INT_MAX - $current['count']) {
+                throw new RateLimiterException('Budget count overflow.');
+            }
             $current['count'] += $amount;
         }
         $this->writes++;

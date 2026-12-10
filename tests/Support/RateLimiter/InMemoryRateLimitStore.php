@@ -413,22 +413,31 @@ class InMemoryRateLimitStore implements \Maatify\RateLimiter\Repository\E1Keyspa
     public function incrementBudget(string $key, int $epochDurationSeconds, int $amount = 1): BudgetStateDTO
     {
         $this->assertAvailable();
-        $this->writes++;
+        if ($amount < 1) {
+            throw new RateLimiterException('Budget amount must be positive.');
+        }
         $now = $this->currentTime();
 
         if (!isset($this->budgets[$key]) || $now >= $this->budgets[$key]['epochStart'] + $this->budgets[$key]['epochDuration']) {
-            $this->budgets[$key] = [
+            $next = [
                 'count' => $amount,
                 'epochStart' => $now,
                 'epochDuration' => $epochDurationSeconds,
             ];
         } else {
-            $this->budgets[$key]['count'] += $amount;
+            if ($amount > PHP_INT_MAX - $this->budgets[$key]['count']) {
+                throw new RateLimiterException('Budget count overflow.');
+            }
+            $next = $this->budgets[$key];
+            $next['count'] += $amount;
         }
 
+        $this->writes++;
+        $this->budgets[$key] = $next;
+
         return new BudgetStateDTO(
-            $this->budgets[$key]['count'],
-            $this->budgets[$key]['epochStart'],
+            $next['count'],
+            $next['epochStart'],
         );
     }
 
@@ -438,10 +447,16 @@ class InMemoryRateLimitStore implements \Maatify\RateLimiter\Repository\E1Keyspa
         BudgetStateDTO $seed,
         int $amount = 1,
     ): BudgetStateDTO {
+        if ($amount < 1) {
+            throw new RateLimiterException('Budget amount must be positive.');
+        }
         $now = $this->currentTime();
         $current = $this->budgets[$key] ?? null;
 
         if ($current !== null && $now < $current['epochStart'] + $current['epochDuration']) {
+            if ($amount > PHP_INT_MAX - $current['count']) {
+                throw new RateLimiterException('Budget count overflow.');
+            }
             $current['count'] += $amount;
         } elseif ($now < $seed->epochStart + $epochDurationSeconds) {
             if ($seed->count < 0) {

@@ -23,7 +23,7 @@ final readonly class SimpleRateLimitResultDTO implements \JsonSerializable
      *     state). A later consume may cost more than one unit.
      * @param ?int $retryAfter Positive retry hint in seconds
      *     (`max(1, resetAt - now)` from the caller's sampled time, clamped to
-     *     1) on normal quota denial; 0 when allowed; null on FAIL_CLOSED.
+     *     >= 1) on normal quota denial; 0 when allowed; null on FAIL_CLOSED.
      * @param ?int $resetAt Fixed end instant (unix timestamp) of the current
      *     window on a normal completed consume; null on FAIL_CLOSED.
      * @param string $failureMode One of self::NORMAL or self::FAIL_CLOSED.

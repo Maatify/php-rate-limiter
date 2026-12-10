@@ -142,4 +142,56 @@ final class BudgetSeedStoreContractTest extends TestCase
         $this->assertSame(2, $fresh->count);
         $this->assertSame($now, $fresh->epochStart);
     }
+
+    public function testR9aRejectsNativeCountOverflowBeforeMutationOnNormalAndSeededPaths(): void
+    {
+        $now = $this->clock->now()->getTimestamp();
+        $store = new InMemoryRateLimitStore($this->clock);
+
+        // 1. Positive control: reaching PHP_INT_MAX exactly on incrementBudget() succeeds.
+        $atMax = $store->incrementBudget('key-max', 86400, PHP_INT_MAX - 1);
+        $this->assertSame(PHP_INT_MAX - 1, $atMax->count);
+        $atMax = $store->incrementBudget('key-max', 86400, 1);
+        $this->assertSame(PHP_INT_MAX, $atMax->count);
+
+        // 2. Overflow on incrementBudget() refuses before mutation and leaves state + writeCount unchanged.
+        $writesBefore = $store->writeCount();
+        try {
+            $store->incrementBudget('key-max', 86400, 1);
+            $this->fail('Expected RateLimiterException on incrementBudget() overflow.');
+        } catch (BackendFailureException $e) {
+            $this->fail('Raised BackendFailureException instead of contract refusal: ' . $e->getMessage());
+        } catch (RateLimiterException) {
+            $this->assertSame($writesBefore, $store->writeCount());
+            $stored = $store->getBudget('key-max');
+            $this->assertNotNull($stored);
+            $this->assertSame(PHP_INT_MAX, $stored->count);
+        }
+
+        // 3. Overflow on active Current branch of incrementBudgetWithSeed() refuses before mutation.
+        $writesBefore = $store->writeCount();
+        try {
+            $store->incrementBudgetWithSeed('key-max', 86400, new BudgetStateDTO(1, $now - 60), 1);
+            $this->fail('Expected RateLimiterException on active-Current incrementBudgetWithSeed() overflow.');
+        } catch (BackendFailureException $e) {
+            $this->fail('Raised BackendFailureException instead of contract refusal: ' . $e->getMessage());
+        } catch (RateLimiterException) {
+            $this->assertSame($writesBefore, $store->writeCount());
+            $stored = $store->getBudget('key-max');
+            $this->assertNotNull($stored);
+            $this->assertSame(PHP_INT_MAX, $stored->count);
+        }
+
+        // 4. Overflow on selected active seed branch of incrementBudgetWithSeed() refuses before mutation.
+        $writesBefore = $store->writeCount();
+        try {
+            $store->incrementBudgetWithSeed('key-seed-max', 86400, new BudgetStateDTO(PHP_INT_MAX, $now - 60), 1);
+            $this->fail('Expected RateLimiterException on selected-seed incrementBudgetWithSeed() overflow.');
+        } catch (BackendFailureException $e) {
+            $this->fail('Raised BackendFailureException instead of contract refusal: ' . $e->getMessage());
+        } catch (RateLimiterException) {
+            $this->assertSame($writesBefore, $store->writeCount());
+            $this->assertNull($store->getBudget('key-seed-max'));
+        }
+    }
 }

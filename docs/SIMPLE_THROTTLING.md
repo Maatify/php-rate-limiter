@@ -222,14 +222,13 @@ Three outcomes are kept strictly separate:
 * **Operational backend failure** — a store call that raises
   `BackendFailureException` (DEC-015 provenance) at its own call site while
   reading or incrementing the window — is a typed `FAIL_CLOSED` denial (§4).
-  Malformed persisted state the store reports (`RateLimiterException`,
-  DEC-017) and any other throwable a store call raises are **not** backend
-  failures: they propagate unchanged, as in the score runtime (#185,
-  F-185-21). Before F-185-21 every throwable from a store call, including a
-  `RateLimiterException` for malformed state, was converted into
-  `FAIL_CLOSED`. There is no `FAIL_OPEN` mode and no `DEGRADED_MODE` for
-  simple throttling in the current simple-throttling contract; see
-  `docs/FAILURE_SEMANTICS.md` §4.4.
+  Store-level refusals (including malformed persisted state and native counter
+  overflow, detailed below) and any other throwable a store call raises are
+  **not** backend failures: they propagate unchanged according to the
+  store/executor contract (DEC-018; #185, F-185-21 — before F-185-21 every
+  throwable from a store call was converted into `FAIL_CLOSED`). There is no
+  `FAIL_OPEN` mode and no `DEGRADED_MODE` for simple throttling in the current
+  simple-throttling contract; see `docs/FAILURE_SEMANTICS.md` §4.4.
 * **Package-owned configuration/contract failures** raise
   `Maatify\RateLimiter\Exception\RateLimiterException` and MUST NOT be
   converted into a normal quota decision or a typed `FAIL_CLOSED` result:
