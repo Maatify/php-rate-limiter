@@ -47,11 +47,13 @@ backend failures return typed `FAIL_CLOSED` with `allowed = false`,
 persisted state — see §4; contract and store refusals raise exceptions — see
 §7):
 
-1. A new fixed window starts when the atomic mutation selects an absent or
-   expired Current state (otherwise the selected active epoch is preserved,
-   including across key rotation; see §8). A `FAIL_CLOSED` result does not
-   prove that the backend did not execute the mutation (for example, on a
-   transport failure).
+1. A new fixed window starts only when the atomic mutation takes the
+   fresh-epoch branch (no active Current epoch exists and no active Previous
+   seed is selected); otherwise the selected active epoch is preserved —
+   including when a selected active Previous seed creates the Current key
+   while carrying over Previous's existing epoch (§8). A `FAIL_CLOSED` result
+   does not prove that the backend did not execute the mutation (for example,
+   on a transport failure).
 2. A consume is allowed when the resulting persisted count is `<= limit`.
 3. A consume is denied when the resulting persisted count is `> limit`, and
    its full positive cost remains persisted. However, if adding `cost` to the
@@ -65,8 +67,9 @@ persisted state — see §4; contract and store refusals raise exceptions — se
    the window's original fixed end instant (whereas an operational backend
    `FAIL_CLOSED` denial never guesses a window boundary and sets `resetAt` and
    `retryAfter` to `null`; see §4).
-5. The next window begins only once the current window's fixed end has passed
-   and an atomic mutation selects that expired or absent state.
+5. The next window begins only once the active window's fixed end has passed
+   and an atomic mutation takes the fresh-epoch branch (no active Current and
+   no selected active Previous seed).
 6. `remaining` is `max(0, limit - persistedCount)`; it is clamped at zero
    once the limit is exhausted and never goes negative (on an operational
    backend `FAIL_CLOSED` denial, `remaining` is `0` without asserting
@@ -445,7 +448,22 @@ Explicitly out of scope for this contract:
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
 use Maatify\RateLimiter\Config\FixedWindowThrottlePolicy;
 use Maatify\RateLimiter\Config\RateLimiterConfig;
+use Maatify\RateLimiter\Contract\FailureSignalEmitterInterface;
 use Maatify\RateLimiter\DTO\SimpleRateLimitResultDTO;
+use Maatify\RateLimiter\Repository\CircuitBreakerStoreInterface;
+use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
+use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
+
+// Non-standalone integration excerpt: Host supplies config, stores satisfying
+// build() preflight and E1KeyspaceStoreInterface requirements (see
+// docs/guides/USAGE_GUIDE.md and RATE_LIMITER_PACKAGE_REFERENCE.md), emitter,
+// and a non-blank customer subject.
+/** @var RateLimiterConfig $config */
+/** @var RateLimitStoreInterface $rateLimitStore */
+/** @var CorrelationStoreInterface $correlationStore */
+/** @var CircuitBreakerStoreInterface $circuitBreakerStore */
+/** @var FailureSignalEmitterInterface $failureSignalEmitter */
+/** @var string $customerId */
 
 $limiter = (new RateLimiterBuilder($config, $rateLimitStore, $correlationStore, $circuitBreakerStore, $failureSignalEmitter))
     ->withSimpleThrottlePolicy(new FixedWindowThrottlePolicy(
@@ -461,7 +479,7 @@ if (! $result->allowed) {
     if ($result->failureMode === SimpleRateLimitResultDTO::FAIL_CLOSED) {
         // Operational backend failure: remaining is 0 without asserting persisted state; retryAfter and resetAt are null
     } else {
-        // Normal quota denial: positive retry hint (max(1, resetAt - now), clamped to >= 1) until $result->resetAt
+        // Normal quota denial: retryAfter is a positive caller-sample hint (max(1, resetAt - now), clamped to >= 1) until $result->resetAt
     }
 }
 ```

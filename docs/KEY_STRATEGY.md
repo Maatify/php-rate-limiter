@@ -321,15 +321,20 @@ interface BudgetSeedStoreInterface extends RateLimitStoreInterface
 }
 ```
 
-Locked semantics:
+Locked semantics (see `BudgetSeedStoreInterface`):
 
 * The operation is atomic on the current/V2 key.
 * If a valid V2 budget already exists: the seed is **ignored** and the existing V2 state is
   incremented.
-* If no V2 budget exists and the seed is still inside its epoch:
-  initialize V2 with `seed.count + amount`, same `seed.epochStart`; expiry stays derived
-  from the original epoch start (fixed epoch end preserved).
+* If no valid V2 budget exists and the seed is still inside its epoch: the selected seed MUST
+  carry a canonical non-negative `seed.count`, a native-integer-representable
+  `seed.count + amount`, and a representable/backend-possible fixed expiry before any target
+  write; when valid, V2 is initialized with `seed.count + amount` and `seed.epochStart`,
+  preserving the fixed epoch end.
 * If the seed is expired: start a normal new epoch.
+* An unused seed (when valid V2 wins or the seed is expired) is not rejected solely for an
+  invalid count; on refusal, target state is left unchanged and Previous remains read-only and
+  byte/state-identical.
 * Concurrent initialization MUST NOT duplicate the seed or lose increments.
 
 The contract is used for **both** `K4` account budget and `K5` same-device micro-cap. Key
@@ -923,11 +928,18 @@ changing a simple policy's configured limit or interval changes its semantic sta
 A reconfigured policy therefore never reinterprets a persisted epoch under the new limit or
 interval; it starts a fresh window under its own distinct key.
 
-Rotation follows the same Current/Previous contract as §4.3.1/§4.3.2: the current outer-key
-generation is authoritative and writable; when `previousKeySecret !== null`, a valid previous
-generation epoch is atomically seeded into Current through
-`BudgetSeedStoreInterface::incrementBudgetWithSeed()` and Previous remains read-only. Neither a
-`max()` nor a `sum()` merge is used. A store that lacks the capability when a valid Previous
+Rotation follows the same Current/Previous contract as §4.3.1/§4.3.2 (see
+`docs/SIMPLE_THROTTLING.md` §8 for the full preflight and atomic-selection contract): when
+preflight observes an active Current epoch, Current is incremented directly and Previous is not
+read; when Current is absent and `previousKeySecret !== null`, a valid Previous epoch is offered
+to the atomic seeded mutation (custom stores via `BudgetSeedStoreInterface::incrementBudgetWithSeed()`
+/ `CallerTimeBudgetSeedStoreInterface::incrementBudgetWithSeedAt()`, and the official
+`RedisFullCapabilityStore` via its internal `incrementSimpleBudgetAt()` with DEC-014
+reset-boundary checking), where a concurrently created active Current still wins, a selected
+active seed preserves `previous.epochStart`, and an expired seed starts a fresh Current epoch.
+Valid Previous state remains read-only (expired-entry preflight cleanup follows
+`CallerTimeStore::enforcementBudget()` in `docs/SIMPLE_THROTTLING.md` §8). Neither a `max()` nor
+a `sum()` merge is used. A store that lacks `BudgetSeedStoreInterface` when a valid Previous
 migration is required fails explicitly through `RateLimiterException` rather than silently
 resetting the window.
 
