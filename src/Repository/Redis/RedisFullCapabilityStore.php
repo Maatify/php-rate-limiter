@@ -1494,7 +1494,10 @@ if not validNonNegativeInteger(ARGV[2]) or not epochDuration or epochDuration <=
 if epochDuration > exactIntegerMax then return redis.error_reply('seed expiry exceeds Redis Lua exact integer range') end
 local seedEnd = addDecimalStrings(ARGV[2], ARGV[1])
 if compareDecimalStrings(nowStr, seedEnd) < 0 then
+  if not validNonNegativeInteger(ARGV[3]) then return redis.error_reply('malformed budget seed count') end
   if ARGV[6] == '1' then return redis.error_reply('seeded budget count overflow') end
+  if not validNonNegativeInteger(ARGV[5]) or ARGV[5] ~= addDecimalStrings(ARGV[3], ARGV[4]) then return redis.error_reply('malformed budget seed count') end
+  if compareDecimalStrings(ARGV[3], ARGV[7]) > 0 or compareDecimalStrings(ARGV[5], ARGV[7]) > 0 then return redis.error_reply('seeded budget count overflow') end
   if resetBoundaryMax and compareDecimalStrings(seedEnd, resetBoundaryMax) > 0 then return {'reset-boundary-out-of-range'} end
   local remaining = subtractDecimalStrings(seedEnd, nowStr)
   if not ttlBackendRepresentable(remaining) then return redis.error_reply('seed expiry exceeds Redis backend expiry representability') end

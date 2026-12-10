@@ -230,4 +230,133 @@ final class NumericBoundsRedisTest extends TestCase
         $this->executor->execute(['EXPIRE', $score, '600']);
         $this->assertRejectedWithoutWrite('score integer overflow', fn() => $this->store->incrementAt('s', 600, 1, self::NOW));
     }
+
+    /** @return iterable<string, array{bool}> */
+    public static function executionPaths(): iterable
+    {
+        yield 'direct' => [false];
+        yield 'overlay' => [true];
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $call
+     * @return T
+     */
+    private function through(bool $overlay, callable $call): mixed
+    {
+        return $overlay ? $this->store->transactRequest($call) : $call();
+    }
+
+    /**
+     * U5-D44: A negative selected live budget seed is rejected before any write on direct and overlay paths,
+     * whether Current is absent or logically expired, and whether seed.count + amount is negative, zero, or positive.
+     * Existing bytes and expiry are preserved; active Current wins (ignoring unused negative seed), expired negative
+     * seed starts a fresh epoch, and valid zero/positive seeds remain accepted.
+     */
+    #[DataProvider('executionPaths')]
+    public function testD44RejectsNegativeSelectedLiveBudgetSeedAndPreservesContracts(bool $overlay): void
+    {
+        $now = self::NOW + 1;
+        $cases = [
+            'negative sum (-5 + 1 = -4)' => [new BudgetStateDTO(-5, self::NOW), 1],
+            'zero sum (-1 + 1 = 0)' => [new BudgetStateDTO(-1, self::NOW), 1],
+            'positive sum (-1 + 5 = 4)' => [new BudgetStateDTO(-1, self::NOW), 5],
+            'PHP_INT_MIN seed' => [new BudgetStateDTO(PHP_INT_MIN, self::NOW), 1],
+        ];
+
+        // 1. Absent Current: rejected before any write, key remains absent.
+        foreach ($cases as $label => [$seed, $amount]) {
+            $logical = 'd44-absent-' . ($overlay ? 'ov-' : 'dir-') . md5($label);
+            $this->assertRejectedWithoutWrite(
+                'malformed budget seed count',
+                fn(): BudgetStateDTO => $this->through(
+                    $overlay,
+                    fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($logical, 600, $seed, $amount, $now),
+                ),
+            );
+            self::assertSame(0, $this->executor->execute(['EXISTS', $this->rawKey('budget', $logical)]));
+            self::assertNull($this->store->getBudgetAt($logical, $now));
+        }
+
+        // 2. Logically expired Current still physically present with finite TTL:
+        //    rejected before DEL/HSET/EXPIRE, preserving exact bytes and remaining TTL.
+        foreach ($cases as $label => [$seed, $amount]) {
+            $logical = 'd44-expired-cur-' . ($overlay ? 'ov-' : 'dir-') . md5($label);
+            $rawKey = $this->rawKey('budget', $logical);
+            $this->executor->execute(['HSET', $rawKey, 'count', '9', 'epochStart', (string) (self::NOW - 600), 'epochDuration', '600']);
+            $this->executor->execute(['EXPIRE', $rawKey, '3600']);
+            $ttlBefore = $this->executor->execute(['TTL', $rawKey]);
+            self::assertIsInt($ttlBefore);
+            self::assertGreaterThan(3500, $ttlBefore);
+
+            $this->assertRejectedWithoutWrite(
+                'malformed budget seed count',
+                fn(): BudgetStateDTO => $this->through(
+                    $overlay,
+                    fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($logical, 600, $seed, $amount, $now),
+                ),
+            );
+            $ttlAfter = $this->executor->execute(['TTL', $rawKey]);
+            self::assertIsInt($ttlAfter);
+            self::assertGreaterThanOrEqual($ttlBefore - 2, $ttlAfter);
+            self::assertLessThanOrEqual($ttlBefore, $ttlAfter);
+        }
+
+        // 3. Positive control: active Current wins and ignores unused negative seed.
+        $activeKey = 'd44-active-cur-' . ($overlay ? 'ov' : 'dir');
+        $this->store->incrementBudgetAt($activeKey, 600, 2, self::NOW);
+        $afterActive = $this->through(
+            $overlay,
+            fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($activeKey, 600, new BudgetStateDTO(-5, self::NOW), 1, $now),
+        );
+        self::assertSame([3, self::NOW], [$afterActive->count, $afterActive->epochStart]);
+
+        // 4. Positive control: expired negative seed is not selected; fresh epoch starts at amount.
+        $expiredSeedKey = 'd44-expired-seed-' . ($overlay ? 'ov' : 'dir');
+        $fresh = $this->through(
+            $overlay,
+            fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($expiredSeedKey, 600, new BudgetStateDTO(-5, self::NOW - 600), 2, self::NOW),
+        );
+        self::assertSame([2, self::NOW], [$fresh->count, $fresh->epochStart]);
+
+        // 5. Positive controls: valid zero seed and positive seed both apply and preserve epochStart.
+        $zeroSeedKey = 'd44-zero-seed-' . ($overlay ? 'ov' : 'dir');
+        $fromZero = $this->through(
+            $overlay,
+            fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($zeroSeedKey, 600, new BudgetStateDTO(0, self::NOW), 1, $now),
+        );
+        self::assertSame([1, self::NOW], [$fromZero->count, $fromZero->epochStart]);
+
+        $posSeedKey = 'd44-pos-seed-' . ($overlay ? 'ov' : 'dir');
+        $fromPos = $this->through(
+            $overlay,
+            fn(): BudgetStateDTO => $this->store->incrementBudgetWithSeedAt($posSeedKey, 600, new BudgetStateDTO(4, self::NOW), 2, $now),
+        );
+        self::assertSame([6, self::NOW], [$fromPos->count, $fromPos->epochStart]);
+    }
+
+    /** U5-D44: Direct Lua `BUDGET_SEED` script also rejects non-canonical seed count and inconsistent/negative precomputed sum. */
+    public function testTheSeedScriptRejectsNonCanonicalOrInconsistentSelectedSeedCount(): void
+    {
+        $script = (new ReflectionClass(RedisFullCapabilityStore::class))->getConstant('BUDGET_SEED');
+        self::assertIsString($script);
+
+        $rawKey = $this->rawKey('budget', 'd44-script-direct');
+        // Non-canonical seed count ARGV[3]
+        foreach (['-5', '-1', '01', '1.5', '', '9223372036854775808'] as $badSeedCount) {
+            $this->assertRejectedWithoutWrite(
+                'malformed budget seed count',
+                fn() => $this->executor->execute(['EVAL', $script, '1', $rawKey, '600', (string) self::NOW, $badSeedCount, '1', '1', '0', self::max(), (string) (self::NOW + 1)]),
+            );
+        }
+
+        // Valid seed count ARGV[3]=4, amount ARGV[4]=1, but corrupt/mismatched ARGV[5]
+        foreach (['-4', '05', '999', ''] as $badSum) {
+            $this->assertRejectedWithoutWrite(
+                'malformed budget seed count',
+                fn() => $this->executor->execute(['EVAL', $script, '1', $rawKey, '600', (string) self::NOW, '4', '1', $badSum, '0', self::max(), (string) (self::NOW + 1)]),
+            );
+        }
+    }
 }

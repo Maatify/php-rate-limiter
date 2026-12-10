@@ -26,14 +26,18 @@ interface BudgetSeedStoreInterface extends RateLimitStoreInterface
      *   existing V2 count is incremented by $amount while the existing V2
      *   epochStart is preserved.
      * - If no valid V2 budget exists and the seed is still inside its epoch
-     *   (now < seed.epochStart + epochDurationSeconds), V2 is initialized with
-     *   count = seed.count + $amount and epochStart = seed.epochStart; the
-     *   epoch end stays fixed at seed.epochStart + epochDurationSeconds and is
-     *   never reset to now.
+     *   (now < seed.epochStart + epochDurationSeconds), the selected seed must
+     *   carry a canonical non-negative `seed.count` and a native-integer-
+     *   representable `seed.count + $amount` before any target mutation; when
+     *   valid, V2 is initialized with count = seed.count + $amount and
+     *   epochStart = seed.epochStart, and the epoch end stays fixed at
+     *   seed.epochStart + epochDurationSeconds (never reset to now).
      * - If the seed is expired
      *   (now >= seed.epochStart + epochDurationSeconds), a normal new epoch
-     *   starts: count = $amount, epochStart = now.
-     * - A conforming implementation rejects an unrepresentable or
+     *   starts: count = $amount, epochStart = now. An unused seed (active V2
+     *   wins or expired seed) is not rejected solely for an invalid count.
+     * - A conforming implementation rejects an invalid selected seed count,
+     *   an unrepresentable resulting counter, or an unrepresentable or
      *   backend-impossible fixed expiry before changing the target state;
      *   Previous remains read-only and byte/state-identical on that failure.
      *

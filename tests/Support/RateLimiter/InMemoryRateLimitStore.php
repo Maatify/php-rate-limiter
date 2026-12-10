@@ -18,6 +18,7 @@ use Maatify\RateLimiter\DTO\BlockStateDTO;
 use Maatify\RateLimiter\DTO\BudgetStateDTO;
 use Maatify\RateLimiter\DTO\RateLimitStateDTO;
 use Maatify\RateLimiter\Exception\BackendFailureException;
+use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 use Maatify\RateLimiter\Repository\CallerTimeBudgetSeedStoreInterface;
 use Maatify\RateLimiter\Repository\CallerTimePunishmentLifecycleStoreInterface;
@@ -437,13 +438,18 @@ class InMemoryRateLimitStore implements \Maatify\RateLimiter\Repository\E1Keyspa
         BudgetStateDTO $seed,
         int $amount = 1,
     ): BudgetStateDTO {
-        $this->writes++;
         $now = $this->currentTime();
         $current = $this->budgets[$key] ?? null;
 
         if ($current !== null && $now < $current['epochStart'] + $current['epochDuration']) {
             $current['count'] += $amount;
         } elseif ($now < $seed->epochStart + $epochDurationSeconds) {
+            if ($seed->count < 0) {
+                throw new RateLimiterException('Malformed budget seed count.');
+            }
+            if ($amount > PHP_INT_MAX - $seed->count) {
+                throw new RateLimiterException('Seeded budget count overflow.');
+            }
             $current = [
                 'count' => $seed->count + $amount,
                 'epochStart' => $seed->epochStart,
@@ -457,6 +463,7 @@ class InMemoryRateLimitStore implements \Maatify\RateLimiter\Repository\E1Keyspa
             ];
         }
 
+        $this->writes++;
         $this->budgets[$key] = $current;
 
         return new BudgetStateDTO(
