@@ -822,12 +822,22 @@ with its own decision record.
 ### 7.2 Retry-After Semantics
 
 For a score-threshold candidate when no early effective active **HARD** block
-return takes precedence and decay applies (normal `checkThresholds()` score
-evaluation, and `updateScores()` actual score crossing without WATCH escalation
-and without a fresh generation-bound K4 lifecycle hard block), candidate
-`retryAfter` before aggregation means the time until the score becomes strictly
-lower than the threshold that ends the current decision class:
+return takes precedence and decay applies, candidate `retryAfter` before
+aggregation means the time until the score becomes strictly lower than the
+threshold that ends the current decision class:
 
+* **When decay applies vs `PenaltyLadder` fallback:**
+  * On the normal/precheck threshold-evaluation path (`checkThresholds()`),
+    `DecayCalculator` applies whenever the scope has thresholds, stored score
+    state, and a key (otherwise the candidate falls back to `PenaltyLadder`).
+  * On the score-update path (`processUpdates()`), the candidate starts with
+    `PenaltyLadder` duration and replaces it with `DecayCalculator` only when
+    the post-update actual score level is positive (`actualScoreLevel > 0`,
+    whether newly crossing or already above threshold), scope thresholds are
+    present, the candidate was not WATCH-escalated, and it is not a fresh
+    generation-bound K4 lifecycle hard block; WATCH-escalated candidates and
+    fresh generation-bound K4 lifecycle hard candidates retain their
+    `PenaltyLadder` duration.
 * `SOFT_BLOCK` exits below L1.
 * `HARD_BLOCK` exits below L2 for both L2 and L3 score levels.
 * The calculation uses the raw stored score, `updatedAt`, the current block
@@ -843,23 +853,21 @@ lower than the threshold that ends the current decision class:
   §2.5), so it is not an unconditional real-time deadline.
 * A LOW-confidence API Heavy K3 decision reaching L2+ remains `HARD_BLOCK` L2
   (remapped to K2 for persistence, not downgraded to L1). When decay `retryAfter`
-  applies (an actual score crossing without WATCH escalation and without a fresh
-  generation-bound K4 lifecycle hard block), it is computed from the triggering
-  source scope (`K3` score state and `K3`'s `l2` exit threshold); WATCH-escalated
-  candidates and fresh generation-bound K4 lifecycle hard candidates retain their
-  `PenaltyLadder` duration instead of a decay wait. More generally, when decay
-  applies to a score candidate, it uses the triggering score's own scope and
-  `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK` L2/L3, `l1` for `SOFT_BLOCK` L1),
-  without altering `PenaltyLadder` persistence duration.
+  applies under the path conditions above, it is computed from the triggering
+  source scope (`K3` score state and `K3`'s `l2` exit threshold). More generally,
+  when decay applies to a score candidate, it uses the triggering score's own
+  scope and `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK` L2/L3, `l1` for
+  `SOFT_BLOCK` L1), without altering `PenaltyLadder` persistence duration.
 * If multiple eligible candidates participate in the winning decision class,
   aggregation selects the maximum effective `retryAfter` across all winning-class
   candidates (not decay waits alone when non-decay candidates also participate).
 
-An effective active persisted **HARD** block (L2+; L1 is not an early hard-block
-return) takes precedence on early active-block return and returns its remaining
-TTL; it is not combined with a decay wait. Score-derived response retry time
-does not change the `PenaltyLadder` persistence duration. Budget cooldown and
-all non-score candidates retain their existing retry semantics.
+Effective active persisted **HARD** blocks (L2+; L1 is not an early hard-block
+return) take precedence on early active-block return and return the longest
+remaining TTL across all effective active HARD blocks; this is not combined with
+a decay wait. Score-derived response retry time does not change the
+`PenaltyLadder` persistence duration. Budget cooldown and all non-score
+candidates retain their existing retry semantics.
 
 ### 7.3 Multiple-block-cycle Decay Pause
 
