@@ -699,7 +699,10 @@ The builder registers `login_protection`, `otp_protection`, and `api_heavy_prote
 Reusable behavior is selected by typed capability opt-in, not by policy name. A
 custom policy can implement `PolicyCapabilityProviderInterface` and return
 `PolicyCapabilityEnum` enum cases for credential spray, distributed-account
-correlation, trusted-authentication advisory behavior, or API overuse. A custom
+correlation, trusted-authentication advisory behavior, API overuse, or opt-in
+authentication-related `ADMISSION_RESERVATION` (DEC-024; also requires
+`AdmissionReservationPolicyInterface` and admission-capable storage, cannot be
+combined with `API_OVERUSE`, and is not declared by the three default presets). A custom
 policy that does not opt in receives base behavior only. `PostPunishmentReentryPolicyInterface`
 is a separate DEC-007 lifecycle capability; it requires K4, monotonic positive
 K4 thresholds, fail-closed semantics, and lifecycle-capable storage regardless

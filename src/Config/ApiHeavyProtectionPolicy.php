@@ -38,6 +38,21 @@ class ApiHeavyProtectionPolicy implements BlockPolicyInterface, PolicyCapability
     private array $limits;
 
     /**
+     * Configure optional per-scope score threshold overrides for the official API Heavy preset.
+     *
+     * Consumed keys and defaults:
+     * - `'k1'` (IP prefix, L3 hard block): default `600`
+     * - `'k2'` (IP + normalized user-agent, L1 soft block): default `120`
+     * - `'k3'` (IP + device fingerprint, L2 hard block): default `300`
+     *
+     * Partial overrides replace only the supplied keys via `array_merge`; unrecognized keys are
+     * ignored by {@see getScoreThresholds()}. Values are positive score thresholds in the native
+     * integer domain (not a guaranteed raw request count, since decay, request cost, active
+     * blocks, and WATCH flags affect crossing, and not backend-failure fallback settings, which
+     * are provided separately by {@see getFailureFallbackConfiguration()}). Threshold validity
+     * (positive, monotonic per-scope values) is enforced when the policy is registered with
+     * `RateLimiterEngine`, not in this constructor.
+     *
      * @param array<string, int> $limits
      */
     public function __construct(array $limits = [])
@@ -58,7 +73,21 @@ class ApiHeavyProtectionPolicy implements BlockPolicyInterface, PolicyCapability
     }
 
     /**
-     * Return the configured K1, K2, and K3 score thresholds.
+     * Return the configured K1, K2, and K3 score thresholds for the official preset.
+     *
+     * Scope ceiling contract across the full legal native-integer score domain (including
+     * `PHP_INT_MAX`):
+     * - `k1`: L1/L2/L3 all use the configured `k1` threshold (crossing selects L3).
+     * - `k2`: L1 uses `k2`; L2 and L3 are disabled (represented by `PHP_INT_MAX` sentinels
+     *   that the pipeline excludes from official-preset level selection and WATCH escalation,
+     *   so K2 score-based enforcement never exceeds L1 even at `score === PHP_INT_MAX`).
+     * - `k3`: L1 and L2 use `k3` (crossing selects L2, or K2 L2 under LOW confidence); L3 is
+     *   disabled (represented by `PHP_INT_MAX` and excluded from official-preset level selection
+     *   and WATCH escalation, so K3 score-based enforcement never exceeds L2 even at
+     *   `score === PHP_INT_MAX`).
+     *
+     * Subclasses that override this method define their own threshold contract and do not
+     * inherit the official preset's disabled-level sentinel suppression.
      */
     public function getScoreThresholds(): PolicyThresholdsDTO
     {

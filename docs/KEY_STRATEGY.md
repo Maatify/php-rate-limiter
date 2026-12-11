@@ -1069,16 +1069,21 @@ Rules:
 
 ### 5.3 API Heavy / Brute Endpoints
 
-Primary:
+Primary enforced scopes:
 
 * K2
 * K3
 
-Secondary:
+Secondary enforced scope:
 
 * K1
 
-Account keys optional based on endpoint nature.
+Context key derivation vs enforcement: a request context on an API endpoint may
+carry an optional `accountId`, and generic key derivation may receive it, but
+`API_OVERUSE` policies (including `api_heavy_protection`) enforce only `K1`,
+`K2`, and `K3`. They never enforce `K4` or `K5` thresholds, candidates, or
+blocks, and active `K4`/`K5` blocks do not block an `API_OVERUSE` request
+(`docs/DECISION_MATRIX.md` §4.1; `docs/POLICIES.md` §4).
 
 ---
 

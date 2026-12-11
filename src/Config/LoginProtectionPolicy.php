@@ -48,7 +48,7 @@ class LoginProtectionPolicy implements PostPunishmentReentryPolicyInterface, Kno
     }
 
     /**
-     * Return the K4 thresholds for soft and hard login blocking.
+     * Return the account-scoped K4 thresholds and the device-scoped known-device K5 thresholds.
      */
     public function getScoreThresholds(): PolicyThresholdsDTO
     {

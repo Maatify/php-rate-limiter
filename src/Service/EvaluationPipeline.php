@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\Service;
 
+use Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy;
 use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Enum\AdmissionLaneEnum;
 use Maatify\RateLimiter\Enum\PolicyCapabilityEnum;
@@ -2124,7 +2125,7 @@ class EvaluationPipeline
                 if ($thresholdsDto) {
                     // Check each represented threshold once. Equal threshold
                     // values imply the highest represented level.
-                    foreach ($this->normalizedWatchThresholds($thresholdsDto) as $thresh => $impliedLevel) {
+                    foreach ($this->normalizedWatchThresholds($thresholdsDto, $keyType, $policy) as $thresh => $impliedLevel) {
                         if ($newScore == $thresh - 1) {
                             $wKey = "watch:{$key}";
                             $flags = CallerTimeStore::incrementWatchFlag($this->correlationStore, $wKey, 1800, $this->clock->now());
@@ -3552,14 +3553,58 @@ class EvaluationPipeline
         };
     }
 
+    /** @var array<class-string<ApiHeavyProtectionPolicy>, bool> */
+    private static array $officialApiHeavyThresholdClasses = [];
+
+    private function usesOfficialApiHeavyThresholds(ApiHeavyProtectionPolicy $policy): bool
+    {
+        $class = $policy::class;
+        if (! isset(self::$officialApiHeavyThresholdClasses[$class])) {
+            $declaringClass = (new \ReflectionMethod($policy, 'getScoreThresholds'))
+                ->getDeclaringClass()
+                ->getName();
+            self::$officialApiHeavyThresholdClasses[$class] = $declaringClass === ApiHeavyProtectionPolicy::class;
+        }
+
+        return self::$officialApiHeavyThresholdClasses[$class];
+    }
+
+    private function isDisabledOfficialApiHeavyLevel(
+        BlockPolicyInterface $policy,
+        string $keyType,
+        int $level,
+        int $threshold,
+    ): bool {
+        if ($threshold !== PHP_INT_MAX || ! $policy instanceof ApiHeavyProtectionPolicy) {
+            return false;
+        }
+
+        if (! $this->usesOfficialApiHeavyThresholds($policy)) {
+            return false;
+        }
+
+        return ($keyType === 'k2' && ($level === 2 || $level === 3))
+            || ($keyType === 'k3' && $level === 3);
+    }
+
     /**
      * @return array<int, int>
      */
-    private function normalizedWatchThresholds(ScoreThresholdsDTO $thresholds): array
-    {
+    private function normalizedWatchThresholds(
+        ScoreThresholdsDTO $thresholds,
+        string $keyType,
+        BlockPolicyInterface $policy,
+    ): array {
+        $usesOfficialApiHeavyThresholds = $policy instanceof ApiHeavyProtectionPolicy
+            && $this->usesOfficialApiHeavyThresholds($policy);
+
         $levelsByThreshold = [];
         foreach ([1 => $thresholds->l1, 2 => $thresholds->l2, 3 => $thresholds->l3] as $level => $threshold) {
-            if ($threshold === PHP_INT_MAX) {
+            if ($usesOfficialApiHeavyThresholds) {
+                if ($this->isDisabledOfficialApiHeavyLevel($policy, $keyType, $level, $threshold)) {
+                    continue;
+                }
+            } elseif ($threshold === PHP_INT_MAX) {
                 continue;
             }
 
@@ -3576,10 +3621,10 @@ class EvaluationPipeline
             return 0;
         }
 
-        if ($score >= $dto->l3) {
+        if (! $this->isDisabledOfficialApiHeavyLevel($policy, $keyType, 3, $dto->l3) && $score >= $dto->l3) {
             return 3;
         }
-        if ($score >= $dto->l2) {
+        if (! $this->isDisabledOfficialApiHeavyLevel($policy, $keyType, 2, $dto->l2) && $score >= $dto->l2) {
             return 2;
         }
         if ($score >= $dto->l1) {

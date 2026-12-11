@@ -246,7 +246,7 @@ Login failures are **classified**, not all scored with K4 + K5 together:
 
 | Classification              | Scoring                                      | Budget eligibility                                        |
 | --------------------------- | -------------------------------------------- | --------------------------------------------------------- |
-| **Known device failure**    | K5 score delta applies (**+2**); K4 “new device” delta does **NOT** apply within the known-device account allowance (§2.2.2) and **also** applies beyond it | Budget-eligible **only after** `failed_login_count(K5) ≥ 8` within the fixed epoch (known-device micro-cap), or immediately once beyond the account allowance |
+| **Known device failure**    | K5 score delta applies (**+2**); K4 “new device” delta does **NOT** apply within the known-device account allowance (§2.2.2) and **also** applies beyond it | First 8 failures (`microCount ≤ 8`) within the fixed 24h epoch stay within the known-device micro-cap; subsequent failures strictly beyond 8 (`microCount > 8`, starting from the 9th) become budget-eligible via the micro-cap, alongside independently applicable K4 scoring (such as beyond the account allowance) |
 | **New / unverified device failure** | K4 new-device delta applies (**+3**) | Budget-eligible immediately |
 
 * “Known device” means `isKnownForAccount` (§0; `DEVICE_FINGERPRINT.md` §4.3).
@@ -262,8 +262,12 @@ Budget counters are counted at **K4 (AccountID)** and include:
 * Any failed login **without DeviceFP** (K2 missing fingerprint), and
 * Any failed login from a **known device (K5)** **after** a per-device micro-cap:
 
-    * If `failed_login_count(K5) ≥ 8 within 24h`, subsequent failures from that same `K5`
-      become budget-eligible.
+    * The first 8 known-device failures within the 24h epoch (`microCount ≤ 8`) stay within
+      the micro-cap; subsequent failures from that same `K5` strictly beyond 8
+      (`microCount > 8`, starting from the 9th) become budget-eligible via the micro-cap
+      (without affecting independently applicable K4 scoring such as exceeding the
+      known-device account allowance, and without claiming an official login flow reaches 9
+      verifier failures unaffected by other protections).
 
 This prevents “same-device equilibrium” from bypassing the budget indefinitely.
 
@@ -296,10 +300,12 @@ normal updates: it may join a normal `SOFT_BLOCK` in the `SOFT_BLOCK` class, may
 issued when the normal result is `ALLOW`, and MUST NOT be attempted when a normal or
 recovery `HARD_BLOCK` exists.
 
-The budget MUST NOT affect:
+The budget candidate is excluded from:
 
-* `recordSuccess(login_protection)` — a successful login MUST return `ALLOW` and MUST NOT
-  be blocked by an account budget.
+* `recordSuccess(login_protection)` — a successful login MUST NOT be blocked by an account
+  budget candidate. This rule excludes only the budget candidate; it is not an unconditional
+  `ALLOW` guarantee and does not bypass independent early active-block checks, normal
+  pipeline evaluation, or healthy opted-in admission outcome boundaries.
 
 The budget MUST NOT re-issue on a timer.
 
@@ -486,11 +492,13 @@ While OTP BudgetActive, the budget `SOFT_BLOCK` candidate is permitted **only** 
 
 * `recordFailure(otp_protection)`.
 
-Budget enforcement is **forbidden** on:
+Budget candidate enforcement is **forbidden** on:
 
 * `checkOnly(otp_protection)`, and
-* `recordSuccess(otp_protection)` — a successful OTP MUST return `ALLOW` and MUST NOT be
-  blocked by an account budget.
+* `recordSuccess(otp_protection)` — a successful OTP MUST NOT be blocked by an account
+  budget candidate. This excludes only the budget candidate; it is not an unconditional
+  `ALLOW` guarantee and does not bypass independent early active-block checks or normal
+  pipeline evaluation.
 
 #### 3.3.3 Cooldown
 
@@ -554,7 +562,13 @@ API Heavy persists each scope's own enforcement candidate. It does not create
 K4 or K5 thresholds, candidates, or blocks, and active current or previous K4
 or K5 blocks do not block an API Heavy request. It also does not create or read
 the account-only repeated-missing-fingerprint auxiliary marker. A LOW-confidence moderate K3
-signal remains `HARD_BLOCK` L2 but is persisted against K2, never K3.
+signal remains `HARD_BLOCK` L2 but is persisted against K2, never K3. For the
+official `ApiHeavyProtectionPolicy` preset (and subclasses inheriting its
+`getScoreThresholds()`), the locked scope ceilings (K2 max L1, K3 max L2, K1 L3)
+hold across the full legal native-integer score domain (including
+`score === PHP_INT_MAX`) across precheck, update, and WATCH paths; disabled K2
+L2/L3 and K3 L3 sentinels never activate at `PHP_INT_MAX`, while custom policies
+and overriding subclasses retain their own declared thresholds.
 
 ---
 
@@ -816,7 +830,12 @@ ends the current decision class:
   update ahead of now or an excess pause gives no decay credit, and clock skew
   or a backward step can move the actual crossing time (FAILURE_SEMANTICS.md
   §2.5), so it is not an unconditional real-time deadline.
-* A LOW-confidence K3 decision downgraded to effective L1 uses L1.
+* A LOW-confidence API Heavy K3 decision reaching L2+ remains `HARD_BLOCK` L2
+  (remapped to K2 for persistence, not downgraded to L1) and computes its decay
+  `retryAfter` from the triggering source scope (`K3` score state and `K3`'s
+  `l2` exit threshold). More generally, each score candidate uses the
+  triggering score's own scope and `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK`
+  L2/L3, `l1` for `SOFT_BLOCK` L1).
 * If multiple score scopes participate in the winning class, the longest
   applicable decay wait is selected within that class.
 

@@ -30,7 +30,13 @@ interface BlockPolicyInterface
     public function getScoreDeltas(): ScoreDeltasDTO;
 
     /**
-     * Return the backend-failure mode, normally `FAIL_CLOSED` or `FAIL_OPEN`.
+     * Return the backend-failure mode: `'FAIL_CLOSED'` or `'FAIL_OPEN'`.
+     *
+     * `RateLimiterEngine` rejects any other value at policy registration. `'FAIL_OPEN'` is
+     * permitted only for policies declaring `PolicyCapabilityEnum::API_OVERUSE` together with a
+     * valid bounded fallback configuration (`IP_PREFIX` and `IP_PREFIX_NORMALIZED_USER_AGENT`
+     * without `ACCOUNT`); authentication-related policies (including
+     * `PostPunishmentReentryPolicyInterface`) must use `'FAIL_CLOSED'`.
      */
     public function getFailureMode(): string;
 
