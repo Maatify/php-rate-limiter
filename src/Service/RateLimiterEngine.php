@@ -335,14 +335,17 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * T-5: one recovery step saved on its own, lease and state in one atomic save: both are stored or neither is,
-     * never one without the other. If that save fails with a backend failure, the step runs again with its lease and
-     * state kept in this process only, the way an outage keeps them.
+     * T-5: run one recovery step in its own conditional held save (`transactRequest()`, DEC-051) on the shared
+     * `RequestAtomicStoreInterface` so its held lease and state writes are committed together under the store's
+     * pre-write validation and conflict checks (a pre-write rejection, callback abort, or conflict exhaustion leaves
+     * held writes unsaved; no rollback is promised for Redis runtime errors after writes begin). If `transactRequest()`
+     * throws a typed `BackendFailureException`, the step reruns with its lease and state kept in this process only,
+     * the way an outage keeps them.
      *
-     * The failure does not establish that nothing was stored (RequestAtomicStoreInterface, DEC-051). Raised before the
-     * save was applied, it leaves nothing saved. Raised while awaiting the reply to the save, it leaves the outcome
-     * unknown: the save may have been applied completely. This method neither rolls the save back nor learns whether
-     * it was applied.
+     * A `BackendFailureException` does not establish that nothing was stored (`RequestAtomicStoreInterface`, DEC-051):
+     * raised before the save was applied, it leaves nothing saved; raised while awaiting the reply to the save, it
+     * leaves the outcome unknown (the save may have applied in full). This method neither rolls the save back nor
+     * learns whether it was applied.
      *
      * @param callable(bool): ?RateLimitResultDTO $recover
      */
@@ -445,8 +448,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         };
 
         if ($recovering && !$atomicRecovery) {
-            // After a failed request save the step is still all or nothing: its lease and its state are saved together,
-            // or neither is (a lease stored without its state change would block other probes for nothing).
+            // On the repeated recovery path over the same RequestAtomicStoreInterface, run the recovery step in its own
+            // conditional held save (DEC-051: pre-write rejection, callback abort, or conflict exhaustion leaves held
+            // writes unsaved; a lost commit reply remains an unknown outcome and no rollback is promised for runtime
+            // errors after writes begin). Otherwise run the direct sequential recovery path.
             $early = $this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore)
                 ? $this->recoverAllOrNothing($requestStore, $recover)
                 : $recover();

@@ -78,11 +78,14 @@ class CircuitBreaker implements OwnedResources
      * pruned rolling re-entry history within `RE_ENTRY_WINDOW` exceeds
      * `RE_ENTRY_LIMIT` while `$failClosedUntil <= $now` and activates the
      * fail-closed guard if so. On the fenced path (`CircuitBreakerStateCasStoreInterface`
-     * without active emergency state), `reportFailure()` catches any
-     * `BackendFailureException` thrown inside `reportFailureFenced()` (whether
-     * from store I/O or from post-`saveIfVersion()` `emit()`) and falls through
-     * to the non-fenced path, which re-reads via `loadState()` and acts on the
-     * observed state; other throwables escape unchanged.
+     * when no local emergency entry is present for the policy at branch selection,
+     * `!isset($this->emergencyStates[$policyName])` — checked before `loadState()`,
+     * so a quiescent retained local entry still takes the non-fenced path without
+     * re-entering CAS even if `loadState()` subsequently clears it), `reportFailure()`
+     * catches any `BackendFailureException` thrown inside `reportFailureFenced()`
+     * (whether from store I/O or from post-`saveIfVersion()` `emit()`) and falls
+     * through to the non-fenced path, which re-reads via `loadState()` and acts on
+     * the observed state; other throwables escape unchanged.
      *
      * @throws RateLimiterException When tripping activates the fail-closed guard
      *                              and `$now + self::FAIL_CLOSED_DURATION` is not
