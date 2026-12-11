@@ -461,6 +461,9 @@ final class SimpleThrottleExampleCircuitBreakerStore implements CircuitBreakerPr
 
     public function acquireProbeLease(string $policyName, int $now, int $leaseSeconds): bool
     {
+        if ($now < 0) {
+            throw new \Maatify\RateLimiter\Exception\RateLimiterException('Probe lease caller time must be non-negative.');
+        }
         if ($leaseSeconds <= 0) {
             throw new InvalidArgumentException('Circuit-breaker probe lease must be positive.');
         }
@@ -468,6 +471,9 @@ final class SimpleThrottleExampleCircuitBreakerStore implements CircuitBreakerPr
         $expiresAt = $this->probeLeases[$policyName] ?? 0;
         if ($expiresAt > $now) {
             return false;
+        }
+        if ($now > PHP_INT_MAX - $leaseSeconds) {
+            throw new \Maatify\RateLimiter\Exception\RateLimiterException('Probe lease expiry is not representable as a native integer.');
         }
 
         $this->probeLeases[$policyName] = $now + $leaseSeconds;

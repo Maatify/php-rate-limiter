@@ -753,21 +753,65 @@ the detailed contract.
 ### Circuit-breaker recovery
 
 The engine consults the circuit breaker before resolving device identity or
-running normal evaluation. `OPEN` and `HALF_OPEN` requests use the bounded
-local fallback and do not contact the shared backend. After the 300-second
-minimum `OPEN` duration, one request may acquire the atomic 120-second
-`CircuitBreakerProbeStoreInterface` lease and invoke
-`EvaluationPipeline::isBackendHealthy()`. This is a read-only delegation to
-`RateLimitStoreInterface::isHealthy()`; it does not read or write scores,
-blocks, budgets, correlation state, or device state.
+running normal evaluation. An active fail-closed guard returns a `FAIL_CLOSED`
+guard denial immediately (with `Retry-After` floored at `1` second and no local
+fallback allowance consumed). Otherwise, when preflight observes `OPEN` or
+`HALF_OPEN`, the request enters recovery preflight (reading circuit state and,
+when eligible and leased, running the read-only health probe), after which the
+engine re-checks the guard before testing the boolean permission return: an
+active guard returns `FAIL_CLOSED` without charging local fallback; `true`
+grants breaker permission to proceed to normal evaluation (either because
+`loadState()` observes an unguarded `CLOSED` state on the fast path, or because
+a leased `HALF_OPEN` probe closes the circuit — not a guarantee that the request
+itself will complete); and `false` routes to the degraded decision (where
+`FAIL_CLOSED` consumes no local fallback allowance and `FAIL_OPEN` /
+`DEGRADED_MODE` use the bounded local fallback). Persistent circuit state and
+probe leases follow the shared store supplied by the Host, whereas emergency
+fallback state and process-local probe leases (used during emergency/memory-only
+recovery or a typed `BackendFailureException` on lease acquisition) are scoped
+per `CircuitBreaker` instance and are never written back.
 
-The first healthy probe enters `HALF_OPEN` but remains degraded. After a further
-120-second healthy interval, the second healthy probe closes the circuit and the
-same request may continue normal evaluation. A missing probe capability at that
-eligibility point raises `RateLimiterException`; the package never probes
-without a lease. The re-entry guard has precedence over every circuit state,
-blocks both probing and normal backend work, emits its critical signal once, and
-returns the remaining guard duration as `Retry-After`.
+After the 300-second minimum `OPEN` duration, an eligible request requires
+`CircuitBreakerProbeStoreInterface` to attempt acquiring the 120-second probe
+lease and, if acquired, invoke `EvaluationPipeline::isBackendHealthy()`, which
+delegates only to `RateLimitStoreInterface::isHealthy()` without reading or
+writing scores, blocks, budgets, correlation state, or device state.
+`attemptRecoveryProbe()` returning `true` grants permission to proceed with
+normal evaluation — including the unguarded `CLOSED` fast path, which does not
+acquire a lease or run the probe callback — so `true` is not proof that a probe
+ran. Similarly, `getState()` defaults to `CLOSED` when persistent state is
+absent or a typed load failure occurs with no retained emergency state, so
+`getState()` alone is not proof of backend health.
+
+The first healthy probe enters `HALF_OPEN` and returns `false` (remaining
+degraded with no `CB_RECOVERED` signal). After a further 120-second healthy
+interval, the second healthy probe closes the circuit, signals `CB_RECOVERED`,
+and returns `true` so that same request may continue normal evaluation. A missing
+`CircuitBreakerProbeStoreInterface` at eligibility raises
+`RateLimiterException`; the package never probes without a lease. If a required
+local probe-lease expiry (`now + 120`) exceeds native PHP integer range,
+`CircuitBreaker` refuses explicitly with a non-backend `RateLimiterException`
+before recording an invalid local lease or invoking the probe callback; if
+activating the fail-closed guard (`transitionAt + 600`) after an unhealthy
+`HALF_OPEN` probe (or on a trip) exceeds native PHP integer range,
+`CircuitBreaker` refuses explicitly with a non-backend `RateLimiterException`
+before constructing/saving invalid transition state or emitting/holding
+transition signals (on a direct/local path any earlier acquired lease is not
+rolled back, while on a held `transactRequest()` path that attempt's deferred
+overlay writes remain unsaved without rolling back prior direct effects). The
+re-entry guard has precedence over every circuit state (including `CLOSED`),
+blocks both probing and normal backend evaluation without consuming local
+fallback allowance, returns `max(1, remaining)` as `Retry-After` with
+`CRITICAL_RE_ENTRY_VIOLATION` in guard-denial result metadata, and signals
+`CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface` at guard activation
+(following DEC-031 fenced saves, held-signal release on confirmed successful
+return from `transactRequest()` or completed in-memory recovery reruns — where
+pre-write rejection, callback abort, or conflict exhaustion leaves held writes
+unsaved, while dropping a held batch does not prove no persistent save occurred
+on a lost commit reply and no rollback is promised for runtime errors after
+writes begin per DEC-051 — or direct non-held emission where `enterOpen()`
+signals before `saveState()`, without promising global cluster-wide
+exactly-once delivery).
 
 ## Runnable Example
 

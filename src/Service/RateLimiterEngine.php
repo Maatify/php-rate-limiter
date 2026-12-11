@@ -335,14 +335,17 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * T-5: one recovery step saved on its own, lease and state in one atomic save: both are stored or neither is,
-     * never one without the other. If that save fails with a backend failure, the step runs again with its lease and
-     * state kept in this process only, the way an outage keeps them.
+     * T-5: run one recovery step in its own conditional held save (`transactRequest()`, DEC-051) on the shared
+     * `RequestAtomicStoreInterface` so its held lease and state writes are committed together under the store's
+     * pre-write validation and conflict checks (a pre-write rejection, callback abort, or conflict exhaustion leaves
+     * held writes unsaved; no rollback is promised for Redis runtime errors after writes begin). If `transactRequest()`
+     * throws a typed `BackendFailureException`, the step reruns with its lease and state kept in this process only,
+     * the way an outage keeps them.
      *
-     * The failure does not establish that nothing was stored (RequestAtomicStoreInterface, DEC-051). Raised before the
-     * save was applied, it leaves nothing saved. Raised while awaiting the reply to the save, it leaves the outcome
-     * unknown: the save may have been applied completely. This method neither rolls the save back nor learns whether
-     * it was applied.
+     * A `BackendFailureException` does not establish that nothing was stored (`RequestAtomicStoreInterface`, DEC-051):
+     * raised before the save was applied, it leaves nothing saved; raised while awaiting the reply to the save, it
+     * leaves the outcome unknown (the save may have applied in full). This method neither rolls the save back nor
+     * learns whether it was applied.
      *
      * @param callable(bool): ?RateLimitResultDTO $recover
      */
@@ -385,18 +388,32 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         // #185 F-185-11: the access charge must be a PHP int; checked before any I/O.
         ScoreArithmetic::product($this->hostPolicy(fn() => $policy->getScoreDeltas())->access, $request->cost, 'access delta × command cost');
 
-        // Circuit-breaker preflight must happen before identity resolution and
-        // normal evaluation so OPEN/HALF_OPEN requests cannot touch the shared
-        // backend. An eligible probe without the additive lease capability is a
-        // configuration failure and intentionally escapes generic failure logic.
+        // Circuit-breaker preflight happens before identity resolution and
+        // normal evaluation: an active guard denies with FAIL_CLOSED (without
+        // consuming local fallback allowance, retryAfter floored at 1s). When
+        // getState() observes OPEN/HALF_OPEN, recovery preflight runs
+        // attemptRecoveryProbe() (reading circuit state and, when eligible and
+        // leased, running the read-only health probe), then re-checks the guard
+        // before testing the boolean permission return: an active guard returns
+        // guardResult() (FAIL_CLOSED, no fallback charge); true grants breaker
+        // permission to proceed to normal evaluation (either unguarded CLOSED
+        // on loadState() fast path or a leased HALF_OPEN probe closing the
+        // circuit — not a guarantee the request itself will complete); false
+        // routes to degradedResult() (where FAIL_OPEN/DEGRADED_MODE charge
+        // local fallback once on the final answer). An eligible probe without
+        // the additive lease capability, or an unrepresentable local
+        // lease/guard expiry, raises RateLimiterException and escapes generic
+        // fallback logic.
         if ($this->circuitBreaker->isReEntryGuardViolated($policyName)) {
             return $this->guardResult($policyName);
         }
 
         $state = $this->circuitBreaker->getState($policyName);
         $recovering = $state->state !== \Maatify\RateLimiter\DTO\FailureStateDTO::STATE_CLOSED;
-        // T-5 (DEC-037): a recovery step (lease, state change) is saved with the request it belongs to, so a request that is
-        // rejected leaves it unsaved. Stores that cannot hold a request back keep the sequential writes.
+        // T-5 (DEC-051, superseding DEC-037): a recovery step's held writes (lease, state change) join the request's overlay so a pre-write
+        // rejection, callback abort, or conflict exhaustion leaves held writes unsaved (distinct from a normal returned denial, which may still
+        // commit); a lost commit reply remains an unknown outcome, and no rollback is promised for Redis runtime errors after writes begin.
+        // Stores that cannot hold a request back keep sequential writes.
         $requestStore = $recovering ? $this->pipeline->requestStore() : null;
         $atomicRecovery = !$this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore);
         $phase = 'before';
@@ -431,8 +448,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         };
 
         if ($recovering && !$atomicRecovery) {
-            // After a failed request save the step is still all or nothing: its lease and its state are saved together,
-            // or neither is (a lease stored without its state change would block other probes for nothing).
+            // On the repeated recovery path over the same RequestAtomicStoreInterface, run the recovery step in its own
+            // conditional held save (DEC-051: pre-write rejection, callback abort, or conflict exhaustion leaves held
+            // writes unsaved; a lost commit reply remains an unknown outcome and no rollback is promised for runtime
+            // errors after writes begin). Otherwise run the direct sequential recovery path.
             $early = $this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore)
                 ? $this->recoverAllOrNothing($requestStore, $recover)
                 : $recover();
