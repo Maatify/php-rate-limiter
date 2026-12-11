@@ -562,17 +562,21 @@ Duration:
 | Moderate limit exceeded | K3  | HARD_BLOCK / L2          |
 | Severe limit exceeded   | K1  | HARD_BLOCK / L3          |
 
-API Heavy persists each scope's own enforcement candidate. It does not create
-K4 or K5 thresholds, candidates, or blocks, and active current or previous K4
-or K5 blocks do not block an API Heavy request. It also does not create or read
-the account-only repeated-missing-fingerprint auxiliary marker. A LOW-confidence moderate K3
-signal remains `HARD_BLOCK` L2 but is persisted against K2, never K3. For the
-official `ApiHeavyProtectionPolicy` preset (and subclasses inheriting its
-`getScoreThresholds()`), the locked scope ceilings (K2 max L1, K3 max L2, K1 L3)
-hold across the full legal native-integer score domain (including
-`score === PHP_INT_MAX`) across precheck, update, and WATCH paths; disabled K2
-L2/L3 and K3 L3 sentinels never activate at `PHP_INT_MAX`, while custom policies
-and overriding subclasses retain their own declared thresholds.
+API Heavy persists each scope's own enforcement candidate. The official
+`api_heavy_protection` preset (`ApiHeavyProtectionPolicy`) does not create K4 or
+K5 thresholds, candidates, or blocks, and does not activate the account-only
+repeated-missing-fingerprint auxiliary marker; active current or previous K4 or
+K5 blocks do not block an `API_OVERUSE` request on early active-block checks. A
+LOW-confidence moderate K3 signal remains `HARD_BLOCK` L2 but is persisted
+against K2, never K3. For the official `ApiHeavyProtectionPolicy` preset (and
+subclasses inheriting its `getScoreThresholds()`, with effective `API_OVERUSE`
+capability for API-heavy routing and persistence), the locked per-scope
+score/WATCH candidate ceilings (K2 score/WATCH candidate max L1 — distinct from
+remapped LOW-confidence K3→K2 L2 persistence — K3 max L2, K1 L3) hold across the
+full legal native-integer score domain (including `score === PHP_INT_MAX`) across
+precheck, update, and WATCH paths; disabled K2 L2/L3 and K3 L3 sentinels never
+activate at `PHP_INT_MAX`, while custom policies and overriding subclasses retain
+their own declared thresholds.
 
 ---
 
@@ -817,9 +821,12 @@ with its own decision record.
 
 ### 7.2 Retry-After Semantics
 
-For a score-threshold candidate with no active persisted block, `retryAfter`
-means the time until the score becomes strictly lower than the threshold that
-ends the current decision class:
+For a score-threshold candidate when no early effective active **HARD** block
+return takes precedence and decay applies (normal `checkThresholds()` score
+evaluation, and `updateScores()` actual score crossing without WATCH escalation
+and without a fresh generation-bound K4 lifecycle hard block), candidate
+`retryAfter` before aggregation means the time until the score becomes strictly
+lower than the threshold that ends the current decision class:
 
 * `SOFT_BLOCK` exits below L1.
 * `HARD_BLOCK` exits below L2 for both L2 and L3 score levels.
@@ -844,13 +851,15 @@ ends the current decision class:
   applies to a score candidate, it uses the triggering score's own scope and
   `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK` L2/L3, `l1` for `SOFT_BLOCK` L1),
   without altering `PenaltyLadder` persistence duration.
-* If multiple score scopes participate in the winning class, the longest
-  applicable decay wait is selected within that class.
+* If multiple eligible candidates participate in the winning decision class,
+  aggregation selects the maximum effective `retryAfter` across all winning-class
+  candidates (not decay waits alone when non-decay candidates also participate).
 
-An active persisted block always takes precedence and returns its remaining TTL;
-it is not combined with the decay wait. Score-derived response retry time does
-not change the `PenaltyLadder` persistence duration. Budget cooldown and all
-non-score candidates retain their existing retry semantics.
+An effective active persisted **HARD** block (L2+; L1 is not an early hard-block
+return) takes precedence on early active-block return and returns its remaining
+TTL; it is not combined with a decay wait. Score-derived response retry time
+does not change the `PenaltyLadder` persistence duration. Budget cooldown and
+all non-score candidates retain their existing retry semantics.
 
 ### 7.3 Multiple-block-cycle Decay Pause
 

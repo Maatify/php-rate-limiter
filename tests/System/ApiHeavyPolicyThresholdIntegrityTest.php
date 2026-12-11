@@ -195,6 +195,36 @@ final class ApiHeavyPolicyThresholdIntegrityTest extends TestCase
         self::assertSame(3, $k3Second->blockLevel);
         self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($k3Store, $keys['k3']));
         self::assertSame(2, $this->blockLevel($k3Store, $keys['k3']));
+
+        // 3) Direct enabled exact-boundary crossing at score === PHP_INT_MAX (independent of WATCH):
+        // Single update with cost = PHP_INT_MAX on a clean store persists K1=L3, K2=L1, K3=L2.
+        $directClock = new FixedClock('2025-01-01 12:00:00');
+        $directStore = new InMemoryRateLimitStore($directClock);
+        $directEngine = $this->createEngine($directStore, new StatefulInMemoryCorrelationStore($directClock), $directClock, $policy, $this->fixedDeviceResolver('HIGH'));
+        $directUpdate = $directEngine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), PHP_INT_MAX));
+
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $directUpdate->decision);
+        self::assertSame(3, $directUpdate->blockLevel);
+        self::assertSame(3, $this->blockLevel($directStore, $keys['k1']));
+        self::assertSame(1, $this->blockLevel($directStore, $keys['k2']));
+        self::assertSame(2, $this->blockLevel($directStore, $keys['k3']));
+
+        // Isolated per-scope checkOnly precheck at score === PHP_INT_MAX (no WATCH path):
+        // K2 -> SOFT_BLOCK L1, K3 -> HARD_BLOCK L2, K1 -> HARD_BLOCK L3.
+        foreach ([
+            ['key' => $keys['k2'], 'decision' => RateLimitResultDTO::DECISION_SOFT_BLOCK, 'level' => 1],
+            ['key' => $keys['k3'], 'decision' => RateLimitResultDTO::DECISION_HARD_BLOCK, 'level' => 2],
+            ['key' => $keys['k1'], 'decision' => RateLimitResultDTO::DECISION_HARD_BLOCK, 'level' => 3],
+        ] as $case) {
+            $scopeStore = new InMemoryRateLimitStore($directClock);
+            ExpectedStoreLayout::forKey($scopeStore, $case['key'])->set($case['key'], PHP_INT_MAX, 3600);
+            $scopeEngine = $this->createEngine($scopeStore, new StatefulInMemoryCorrelationStore($directClock), $directClock, $policy, $this->fixedDeviceResolver('HIGH'));
+            $scopeResult = $scopeEngine->limit($context, RateLimitCommand::checkOnly($policy->getName()));
+
+            self::assertSame($case['decision'], $scopeResult->decision);
+            self::assertSame($case['level'], $scopeResult->blockLevel);
+            self::assertSame($case['level'], $this->blockLevel($scopeStore, $case['key']));
+        }
     }
 
     public function testOfficialApiHeavyDefaultLimitsDoNotWatchEscalateDisabledLevelsAtNativeMaxMinusOne(): void

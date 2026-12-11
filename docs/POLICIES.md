@@ -460,12 +460,14 @@ api_heavy_protection
 API Heavy has no K4 or K5 enforcement contract. A LOW-confidence moderate K3
 signal remains a `HARD_BLOCK` L2 decision, but its persisted enforcement target
 is K2 rather than K3. For the official `ApiHeavyProtectionPolicy` preset (and
-subclasses inheriting its `getScoreThresholds()`), these per-scope ceilings
-(K2 max L1, K3 max L2, K1 L3) hold across the full legal native-integer score
-domain — including `score === PHP_INT_MAX` — on read/precheck, update, and
-WATCH paths; disabled K2 L2/L3 and K3 L3 sentinels never activate at
-`PHP_INT_MAX`. Custom policies and subclasses overriding `getScoreThresholds()`
-retain their own declared thresholds.
+subclasses inheriting its `getScoreThresholds()`, with effective `API_OVERUSE`
+capability for API-heavy routing and persistence), these per-scope score/WATCH
+candidate ceilings (K2 score/WATCH candidate max L1 — distinct from remapped
+LOW-confidence K3→K2 L2 persistence — K3 max L2, K1 L3) hold across the full
+legal native-integer score domain — including `score === PHP_INT_MAX` — on
+read/precheck, update, and WATCH paths; disabled K2 L2/L3 and K3 L3 sentinels
+never activate at `PHP_INT_MAX`. Custom policies and subclasses overriding
+`getScoreThresholds()` retain their own declared thresholds.
 
 The API Heavy maximum enforced block level is **L3**.
 
