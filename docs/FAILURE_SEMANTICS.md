@@ -962,20 +962,22 @@ by the path taken:
 * **Fenced `reportFailure()` (`DEC-031`):** signals are emitted only after
   `saveIfVersion()` returns `true`; exhausted CAS misses drop the failure
   without emitting. Note that `reportFailure()` catches `BackendFailureException`
-  around `reportFailureFenced()` (continuing to the non-fenced/emergency path),
-  while other throwables escape.
+  around `reportFailureFenced()` — including post-`saveIfVersion()` `emit()` —
+  falling through to the non-fenced path that re-reads via `loadState()` and
+  acts on the observed state, while other throwables escape.
 * **Held-signal recovery paths (`holdSignals()` / `releaseSignals()`):** used
   both on request-atomic persistent recovery steps (`transactRequest()`,
   DEC-051) and on `RateLimiterEngine::recoverAllOrNothing()`'s in-memory
   fallback rerun. `releaseSignals($saved)` emits the held batch when `$saved`
   is `true` (after a confirmed successful return from `transactRequest()` or
   completion of the local rerun) and drops the held batch when `$saved` is
-  `false` (on error, conflict exhaustion, or a lost commit reply). Under
-  `DEC-051` §10 (`RequestAtomicStoreInterface`), a lost commit reply leaves an
-  unknown outcome, so a dropped held batch does not prove no persistent save
-  occurred, and no rollback is promised. `releaseSignals()` clears the held
-  buffer before iterating, so a throwing emitter stops remaining signals in
-  that batch.
+  `false`. Under `DEC-051` (`RequestAtomicStoreInterface`), pre-write rejection,
+  callback abort, or conflict exhaustion leaves held writes unsaved (distinct
+  from a normal returned denial, which may still commit), whereas a lost commit
+  reply leaves an unknown outcome and no rollback is promised for Redis runtime
+  errors after writes begin — so a dropped held batch does not prove no
+  persistent save occurred. `releaseSignals()` clears the held buffer before
+  iterating, so a throwing emitter stops remaining signals in that batch.
 * **Direct non-held and emergency paths:** signals are emitted directly via
   `signal()`. In `enterOpen()`, non-held `CB_OPENED` / `CB_RE_ENTRY_VIOLATION`
   signals are emitted before `saveState()`, so signal invocation alone does not

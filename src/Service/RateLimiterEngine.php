@@ -407,8 +407,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
 
         $state = $this->circuitBreaker->getState($policyName);
         $recovering = $state->state !== \Maatify\RateLimiter\DTO\FailureStateDTO::STATE_CLOSED;
-        // T-5 (DEC-051, superseding DEC-037): a recovery step's held writes (lease, state change) are saved with the request it belongs to, so a failed
-        // or rejected save attempt leaves them unsaved (a lost commit reply remains an unknown outcome). Stores that cannot hold a request back keep sequential writes.
+        // T-5 (DEC-051, superseding DEC-037): a recovery step's held writes (lease, state change) join the request's overlay so a pre-write
+        // rejection, callback abort, or conflict exhaustion leaves held writes unsaved (distinct from a normal returned denial, which may still
+        // commit); a lost commit reply remains an unknown outcome, and no rollback is promised for Redis runtime errors after writes begin.
+        // Stores that cannot hold a request back keep sequential writes.
         $requestStore = $recovering ? $this->pipeline->requestStore() : null;
         $atomicRecovery = !$this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore);
         $phase = 'before';

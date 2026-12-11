@@ -73,6 +73,22 @@ class CircuitBreaker implements OwnedResources
      *
      * Requests short-circuited by OPEN or HALF_OPEN are never sent here and are
      * deliberately ignored if a caller invokes this method directly.
+     *
+     * When tripping `CLOSED → OPEN`, `openTransition()` checks whether the
+     * pruned rolling re-entry history within `RE_ENTRY_WINDOW` exceeds
+     * `RE_ENTRY_LIMIT` while `$failClosedUntil <= $now` and activates the
+     * fail-closed guard if so. On the fenced path (`CircuitBreakerStateCasStoreInterface`
+     * without active emergency state), `reportFailure()` catches any
+     * `BackendFailureException` thrown inside `reportFailureFenced()` (whether
+     * from store I/O or from post-`saveIfVersion()` `emit()`) and falls through
+     * to the non-fenced path, which re-reads via `loadState()` and acts on the
+     * observed state; other throwables escape unchanged.
+     *
+     * @throws RateLimiterException When tripping activates the fail-closed guard
+     *                              and `$now + self::FAIL_CLOSED_DURATION` is not
+     *                              representable as a native integer (refused before
+     *                              constructing/saving invalid transition state or
+     *                              emitting/holding transition signals).
      */
     public function reportFailure(string $policyName): void
     {
@@ -82,7 +98,8 @@ class CircuitBreaker implements OwnedResources
 
                 return;
             } catch (BackendFailureException) {
-                // The store is down: the local emergency path below owns this failure, exactly as before.
+                // Any BackendFailureException from reportFailureFenced() (store I/O or post-saveIfVersion() emit())
+                // falls through to the non-fenced path below, which re-reads via loadState() and acts on the observed state.
             }
         }
 
@@ -126,10 +143,13 @@ class CircuitBreaker implements OwnedResources
      * while the stored version still matches what was read, preventing stale overwrites on applied saves rather than
      * guaranteeing every concurrent failure report is persisted. Makes at most FAILURE_REPORT_ATTEMPTS (3) total
      * attempts (re-reading on a miss if another attempt remains and returning if no longer CLOSED), computing an OPEN
-     * transition when TRIP_THRESHOLD is reached within TRIP_WINDOW. After 3 misses this report is dropped without an
-     * exception or transition signal (distinct from BackendFailureException, which reportFailure() catches to continue
-     * to the existing non-fenced/emergency fallback path). Transition signals for this fenced transition are emitted
-     * only after saveIfVersion() succeeds.
+     * transition when TRIP_THRESHOLD is reached within TRIP_WINDOW. If that trip activates the fail-closed guard and
+     * `$now + self::FAIL_CLOSED_DURATION` exceeds native integer range, `openTransition()` throws non-backend
+     * `RateLimiterException` before constructing state, calling `saveIfVersion()`, or emitting signals. After 3 misses
+     * this report is dropped without an exception or transition signal. Transition signals for this fenced transition
+     * are emitted only after `saveIfVersion()` returns `true` (note that `reportFailure()` wraps this whole method in
+     * `catch (BackendFailureException)`, including post-`saveIfVersion()` `emit()`, falling through to the non-fenced
+     * `loadState()` path on `BackendFailureException` while other throwables escape).
      */
     private function reportFailureFenced(CircuitBreakerStateCasStoreInterface $store, string $policyName): void
     {
@@ -649,13 +669,14 @@ class CircuitBreaker implements OwnedResources
     /**
      * T-5: release held transition signals when `$saved` is true (after a
      * confirmed successful return from `transactRequest()` or after a completed
-     * in-memory recovery rerun), or drop them when `$saved` is false (on error,
-     * conflict exhaustion, or a lost commit reply — per DEC-051 unknown outcome,
-     * dropping a held batch does not prove no persistent save occurred). Clears
-     * the held buffer before iterating, so a throw from
-     * `FailureSignalEmitterInterface::emit()` stops emission of any remaining
-     * held signals in that batch; does not guarantee cluster-wide exactly-once
-     * delivery.
+     * in-memory recovery rerun), or drop them when `$saved` is false (on
+     * pre-write rejection, callback abort, conflict exhaustion, lost commit
+     * reply, or post-write Redis runtime error — per DEC-051, dropping a held
+     * batch does not prove no persistent save occurred and no rollback is
+     * promised for runtime errors after writes begin). Clears the held buffer
+     * before iterating, so a throw from `FailureSignalEmitterInterface::emit()`
+     * stops emission of any remaining held signals in that batch; does not
+     * guarantee cluster-wide exactly-once delivery.
      */
     public function releaseSignals(bool $saved): void
     {

@@ -1177,10 +1177,12 @@ without consuming local fallback allowance, returns `max(1, remaining)` as
 metadata), and signals `CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface`
 at guard activation (following DEC-031 fenced saves, held-signal release on
 confirmed successful return from `transactRequest()` or completed in-memory
-recovery reruns — where dropping a held batch does not prove no persistent save
-occurred on a lost commit reply per DEC-051 — or direct non-held emission where
-`enterOpen()` signals before `saveState()`, without promising global
-cluster-wide exactly-once delivery).
+recovery reruns — where pre-write rejection, callback abort, or conflict
+exhaustion leaves held writes unsaved, while dropping a held batch does not
+prove no persistent save occurred on a lost commit reply and no rollback is
+promised for runtime errors after writes begin per DEC-051 — or direct non-held
+emission where `enterOpen()` signals before `saveState()`, without promising
+global cluster-wide exactly-once delivery).
 
 ---
 
