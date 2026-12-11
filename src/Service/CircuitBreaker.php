@@ -191,10 +191,12 @@ class CircuitBreaker implements OwnedResources
      * Return value semantics: `true` grants permission to proceed with normal
      * backend evaluation (it is NOT proof that `$probe` ran or that a lease was
      * acquired). Specifically:
-     * - When an active fail-closed guard (`failClosedUntil > now`) is in effect,
-     *   returns `false` immediately without acquiring a lease, invoking `$probe`,
-     *   or mutating state — regardless of whether the state is `CLOSED`, `OPEN`,
-     *   or `HALF_OPEN`.
+     * - `loadState()` runs first (which may release quiescent pre-trip local
+     *   emergency state/lease or clear a stale local lease after a successful
+     *   persistent load). When an active fail-closed guard (`failClosedUntil > now`)
+     *   is then in effect, returns `false` immediately without acquiring a lease,
+     *   invoking `$probe`, or performing a state transition — regardless of
+     *   whether the observed state is `CLOSED`, `OPEN`, or `HALF_OPEN`.
      * - When the circuit is `CLOSED` with no active guard, takes the fast path
      *   and returns `true` without acquiring a lease or invoking `$probe`.
      * - When `OPEN` or `HALF_OPEN` and ineligible (minimum degraded/healthy
@@ -207,21 +209,28 @@ class CircuitBreaker implements OwnedResources
      * - An explicit `false` result or typed `BackendFailureException` from
      *   `$probe` is an unhealthy probe (`false`); unknown exceptions, programming
      *   errors, `TypeError`, or a throwing `FailureSignalEmitterInterface::emit()`
-     *   preserve their provenance and propagate unchanged.
+     *   are not caught by `CircuitBreaker` and propagate out of this method
+     *   (callers such as `RateLimiterEngine` may still wrap recovery in outer
+     *   `RateLimitConcurrencyException` / `BackendFailureException` handlers).
      * - A healthy probe from `OPEN` transitions to `HALF_OPEN` and returns
      *   `false` (the request stays degraded and no `CB_RECOVERED` is signaled).
-     *   A healthy probe from `HALF_OPEN` closes the circuit, clears any local
-     *   emergency state/lease for the policy, signals `CB_RECOVERED` (held until
-     *   commit when `holdSignals()` is active, or emitted directly otherwise),
-     *   and returns `true`.
+     *   A healthy probe from `HALF_OPEN` closes the circuit, clears any remaining
+     *   local emergency state/lease for the policy when emergency state is still
+     *   present after `saveState()`, signals `CB_RECOVERED` (held until
+     *   `releaseSignals()` when `holdSignals()` is active, or emitted directly
+     *   otherwise), and returns `true`.
      *
      * @param callable():bool $probe Read-only backend health probe.
-     * @throws RateLimiterException When an eligible probe lacks `CircuitBreakerProbeStoreInterface`,
-     *                              or when a required local probe-lease expiry (`now + 120`) or
-     *                              fail-closed guard expiry (`now + 600`) is not representable as
-     *                              a native integer (refused before recording an invalid lease,
-     *                              invoking `$probe`, saving invalid state, or emitting/holding
-     *                              guard transition signals).
+     * @throws RateLimiterException When an eligible probe lacks `CircuitBreakerProbeStoreInterface`;
+     *                              when a required local probe-lease expiry (`now + 120`) is not
+     *                              representable as a native integer (refused before recording an
+     *                              invalid lease or invoking `$probe`); or when activating the
+     *                              fail-closed guard (`transitionAt + 600`) after an unhealthy
+     *                              `HALF_OPEN` probe is not representable as a native integer
+     *                              (refused after the earlier lease acquisition and `$probe` call,
+     *                              before constructing/saving invalid transition state or
+     *                              emitting/holding transition signals; does not roll back an
+     *                              already-acquired lease).
      */
     public function attemptRecoveryProbe(string $policyName, callable $probe): bool
     {
@@ -610,13 +619,26 @@ class CircuitBreaker implements OwnedResources
         return $this->store === $store;
     }
 
-    /** T-5: start holding transition signals of a recovery step saved with its request (drops earlier held ones); direct and emergency paths emit immediately without holding. */
+    /**
+     * T-5: start holding transition signals of a recovery step until `releaseSignals()`
+     * is called (drops earlier held ones). Used both for request-atomic persistent
+     * recovery steps and for `RateLimiterEngine::recoverAllOrNothing()`'s in-memory
+     * rerun; non-held direct and emergency calls emit immediately via `signal()`
+     * (note: in `enterOpen()`, non-held signals are emitted before `saveState()`).
+     */
     public function holdSignals(): void
     {
         $this->heldSignals = [];
     }
 
-    /** T-5: emit held transition signals once the request save commits, or drop them when it did not (does not guarantee cluster-wide exactly-once delivery). */
+    /**
+     * T-5: release held transition signals when `$saved` is true (either after a
+     * committed request save or after an in-memory recovery step completed), or
+     * drop them when `$saved` is false. Clears the held buffer before iterating,
+     * so a throw from `FailureSignalEmitterInterface::emit()` stops emission of
+     * any remaining held signals in that batch; does not guarantee cluster-wide
+     * exactly-once delivery.
+     */
     public function releaseSignals(bool $saved): void
     {
         $held = $this->heldSignals ?? [];

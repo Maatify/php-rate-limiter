@@ -29,6 +29,7 @@ use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitte
 use Maatify\RateLimiter\Tests\Support\RateLimiter\InMemoryRateLimitStore;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 
 final class CircuitBreakerStateMachineTest extends TestCase
 {
@@ -1012,7 +1013,8 @@ final class CircuitBreakerStateMachineTest extends TestCase
         );
     }
 
-    public function testMemoryOnlyProbeLeaseRefusesUnrepresentableExpiryWithoutRecordingLeaseOrCallingProbe(): void
+    #[Group('php32')]
+    public function testMemoryOnlyProbeLeaseRefusesUnrepresentableExpiryWithoutCallingProbe(): void
     {
         $now = PHP_INT_MAX - 60;
         $initial = new CircuitBreakerStateDTO(
@@ -1045,31 +1047,12 @@ final class CircuitBreakerStateMachineTest extends TestCase
         self::assertSame($saveCount, $this->store->saveCount());
         self::assertSame([], $this->signalTypes());
         self::assertSame($initial, $this->store->load('api'));
-
-        // No invalid local lease was recorded: a representable probe at PHP_INT_MAX - 120 succeeds.
-        $representableNow = PHP_INT_MAX - 120;
-        $this->clock->setNow(new \DateTimeImmutable('@' . $representableNow));
-        $this->store->save('api', new CircuitBreakerStateDTO(
-            FailureStateDTO::STATE_HALF_OPEN,
-            [1, 2, 3],
-            $representableNow - 300,
-            $representableNow - 300,
-            $representableNow - 120,
-            [],
-            0,
-        ));
-        self::assertTrue($this->circuitBreaker->attemptRecoveryProbeInMemory('api', function () use (&$probeCalls): bool {
-            $probeCalls++;
-
-            return true;
-        }));
-        self::assertSame(1, $probeCalls);
-        self::assertSame([FailureSignalDTO::TYPE_CB_RECOVERED], $this->signalTypes());
     }
 
-    public function testEmergencyStateProbeLeaseRefusesUnrepresentableExpiryWithoutCallingProbe(): void
+    #[Group('php32')]
+    public function testEmergencyStateProbeLeaseRefusesUnrepresentableExpiryWithoutRecordingLeaseOrCallingProbe(): void
     {
-        $tripAt = PHP_INT_MAX - 360;
+        $tripAt = PHP_INT_MAX - 480;
         $this->clock->setNow(new \DateTimeImmutable('@' . $tripAt));
         $this->store->available = false;
         $this->circuitBreaker->reportFailure('api');
@@ -1096,8 +1079,20 @@ final class CircuitBreakerStateMachineTest extends TestCase
         self::assertSame(0, $probeCalls);
         self::assertSame(FailureStateDTO::STATE_OPEN, $this->circuitBreaker->getState('api')->state);
         self::assertSame([FailureSignalDTO::TYPE_CB_OPENED], $this->signalTypes());
+
+        // Store remains unavailable so loadState() returns emergency state without persistent-load lease cleanup:
+        // a representable eligible probe at PHP_INT_MAX - 120 succeeds, proving no invalid lease was recorded.
+        $this->clock->setNow(new \DateTimeImmutable('@' . (PHP_INT_MAX - 120)));
+        self::assertFalse($this->circuitBreaker->attemptRecoveryProbe('api', function () use (&$probeCalls): bool {
+            $probeCalls++;
+
+            return true;
+        }));
+        self::assertSame(1, $probeCalls);
+        self::assertSame(FailureStateDTO::STATE_HALF_OPEN, $this->circuitBreaker->getState('api')->state);
     }
 
+    #[Group('php32')]
     public function testTypedLeaseFailureFallbackRefusesUnrepresentableLocalExpiryWithoutCallingProbe(): void
     {
         $now = PHP_INT_MAX - 60;
@@ -1133,43 +1128,53 @@ final class CircuitBreakerStateMachineTest extends TestCase
         self::assertSame($initial, $leaseFailingStore->load('api'));
     }
 
-    public function testLocalLeaseExactBoundarySucceedsAndActiveLeaseSuppressesOverflowingProbe(): void
+    #[Group('php32')]
+    public function testLocalLeaseExactBoundarySucceedsAndActiveLeaseSuppressesEligibleOverflowingProbe(): void
     {
+        // Trip emergency OPEN at PHP_INT_MAX - 420 so OPEN remains eligible (>= 300s) at all timestamps >= PHP_INT_MAX - 120,
+        // and store stays unavailable so loadState() never clears emergencyProbeLeases via a persistent read.
+        $tripAt = PHP_INT_MAX - 420;
+        $this->clock->setNow(new \DateTimeImmutable('@' . $tripAt));
+        $this->store->available = false;
+        $this->circuitBreaker->reportFailure('api');
+        $this->circuitBreaker->reportFailure('api');
+        $this->circuitBreaker->reportFailure('api');
+
         $exactBoundaryNow = PHP_INT_MAX - 120;
-        $this->store->save('api', new CircuitBreakerStateDTO(
-            FailureStateDTO::STATE_OPEN,
-            [1, 2, 3],
-            $exactBoundaryNow - 300,
-            $exactBoundaryNow - 300,
-            0,
-            [],
-            0,
-        ));
         $this->clock->setNow(new \DateTimeImmutable('@' . $exactBoundaryNow));
         $probeCalls = 0;
 
         // Exact representable boundary: now + 120 === PHP_INT_MAX.
-        self::assertFalse($this->circuitBreaker->attemptRecoveryProbeInMemory('api', function () use (&$probeCalls): bool {
-            $probeCalls++;
+        // Probe throws a non-backend RuntimeException so the lease (expiresAt === PHP_INT_MAX) stays active
+        // while OPEN state keeps openSince === PHP_INT_MAX - 420 (eligible at PHP_INT_MAX - 1 and PHP_INT_MAX).
+        try {
+            $this->circuitBreaker->attemptRecoveryProbe('api', function () use (&$probeCalls): bool {
+                $probeCalls++;
 
-            return true;
-        }));
+                throw new \RuntimeException('Simulated non-backend probe abort.');
+            });
+            self::fail('Expected RuntimeException from probe callback.');
+        } catch (\RuntimeException) {
+            // Expected: lease was acquired at exact boundary before callback aborted.
+        }
         self::assertSame(1, $probeCalls);
-        self::assertSame(FailureStateDTO::STATE_HALF_OPEN, $this->circuitBreaker->getState('api')->state);
+        self::assertSame(FailureStateDTO::STATE_OPEN, $this->circuitBreaker->getState('api')->state);
 
-        // Active local lease (expiresAt === PHP_INT_MAX > now) suppresses acquisition without needing arithmetic.
+        // At PHP_INT_MAX - 1, OPEN is eligible (elapsed = 419 >= 300), and active local lease (PHP_INT_MAX > now)
+        // suppresses acquisition before overflow arithmetic is ever needed.
         $this->clock->setNow(new \DateTimeImmutable('@' . (PHP_INT_MAX - 1)));
-        self::assertFalse($this->circuitBreaker->attemptRecoveryProbeInMemory('api', function () use (&$probeCalls): bool {
+        self::assertFalse($this->circuitBreaker->attemptRecoveryProbe('api', function () use (&$probeCalls): bool {
             $probeCalls++;
 
             return true;
         }));
         self::assertSame(1, $probeCalls);
 
-        // At exact expiry (now === PHP_INT_MAX), the lease is expired and recalculation is refused explicitly.
+        // At exact expiry (now === PHP_INT_MAX), OPEN is eligible (elapsed = 420 >= 300), lease is expired
+        // (PHP_INT_MAX > PHP_INT_MAX is false), and recalculation is refused explicitly before calling probe.
         $this->clock->setNow(new \DateTimeImmutable('@' . PHP_INT_MAX));
         try {
-            $this->circuitBreaker->attemptRecoveryProbeInMemory('api', function () use (&$probeCalls): bool {
+            $this->circuitBreaker->attemptRecoveryProbe('api', function () use (&$probeCalls): bool {
                 $probeCalls++;
 
                 return true;
@@ -1181,6 +1186,7 @@ final class CircuitBreakerStateMachineTest extends TestCase
         self::assertSame(1, $probeCalls);
     }
 
+    #[Group('php32')]
     public function testGuardActivationRefusesUnrepresentableExpiryBeforeEmittingSignalsOrSavingState(): void
     {
         $now = PHP_INT_MAX - 300;
@@ -1215,6 +1221,7 @@ final class CircuitBreakerStateMachineTest extends TestCase
         self::assertFalse($this->circuitBreaker->isReEntryGuardViolated('api'));
     }
 
+    #[Group('php32')]
     public function testGuardExactRepresentableBoundaryAndNonActivatingPathsNearIntMax(): void
     {
         // Exact representable guard boundary: now = PHP_INT_MAX - 600 => failClosedUntil = PHP_INT_MAX.
@@ -1289,6 +1296,25 @@ final class CircuitBreakerStateMachineTest extends TestCase
             return true;
         }));
         self::assertSame(0, $probeCalls);
+    }
+
+    #[Group('php32')]
+    public function testInMemoryCircuitBreakerStoreRefusesUnrepresentableProbeLeaseExpiry(): void
+    {
+        try {
+            $this->store->acquireProbeLease('overflow', PHP_INT_MAX - 60, 120);
+            self::fail('Expected RateLimiterException for unrepresentable InMemoryCircuitBreakerStore lease expiry.');
+        } catch (\Throwable $exception) {
+            self::assertSame(RateLimiterException::class, $exception::class);
+        }
+
+        self::assertNull($this->store->probeLeaseExpiresAt('overflow'));
+        self::assertSame(0, $this->store->probeAcquisitionCount());
+
+        self::assertTrue($this->store->acquireProbeLease('exact', PHP_INT_MAX - 120, 120));
+        self::assertSame(PHP_INT_MAX, $this->store->probeLeaseExpiresAt('exact'));
+        self::assertFalse($this->store->acquireProbeLease('exact', PHP_INT_MAX - 1, 120));
+        self::assertSame(1, $this->store->probeAcquisitionCount());
     }
 }
 

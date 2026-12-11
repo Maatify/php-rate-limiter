@@ -8,6 +8,7 @@ use Maatify\RateLimiter\DTO\CircuitBreakerStateDTO;
 use Maatify\RateLimiter\Repository\CircuitBreakerProbeStoreInterface;
 use Maatify\RateLimiter\Repository\CircuitBreakerStateCasStoreInterface;
 use Maatify\RateLimiter\Exception\BackendFailureException;
+use Maatify\RateLimiter\Exception\RateLimiterException;
 
 class InMemoryCircuitBreakerStore implements CircuitBreakerProbeStoreInterface, CircuitBreakerStateCasStoreInterface
 {
@@ -73,9 +74,19 @@ class InMemoryCircuitBreakerStore implements CircuitBreakerProbeStoreInterface, 
     {
         $this->assertAvailable();
 
+        if ($now < 0) {
+            throw new RateLimiterException('Probe lease caller time must be non-negative.');
+        }
+        if ($leaseSeconds <= 0) {
+            throw new RateLimiterException('Probe lease duration must be positive.');
+        }
+
         $expiresAt = $this->probeLeases[$policyName] ?? 0;
         if ($expiresAt > $now) {
             return false;
+        }
+        if ($now > PHP_INT_MAX - $leaseSeconds) {
+            throw new RateLimiterException('Probe lease expiry is not representable as a native integer.');
         }
 
         $this->probeLeases[$policyName] = $now + $leaseSeconds;

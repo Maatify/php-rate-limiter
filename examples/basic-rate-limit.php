@@ -805,9 +805,16 @@ final class ExampleCircuitBreakerStore implements CircuitBreakerProbeStoreInterf
 
     public function acquireProbeLease(string $policyName, int $now, int $leaseSeconds): bool
     {
+        if ($now < 0 || $leaseSeconds <= 0) {
+            throw new \Maatify\RateLimiter\Exception\RateLimiterException('Probe lease parameters must be non-negative timestamp and positive duration.');
+        }
+
         $expiresAt = $this->probeLeases[$policyName] ?? 0;
         if ($expiresAt > $now) {
             return false;
+        }
+        if ($now > PHP_INT_MAX - $leaseSeconds) {
+            throw new \Maatify\RateLimiter\Exception\RateLimiterException('Probe lease expiry is not representable as a native integer.');
         }
 
         $this->probeLeases[$policyName] = $now + $leaseSeconds;

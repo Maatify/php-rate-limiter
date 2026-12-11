@@ -386,13 +386,14 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         ScoreArithmetic::product($this->hostPolicy(fn() => $policy->getScoreDeltas())->access, $request->cost, 'access delta × command cost');
 
         // Circuit-breaker preflight happens before identity resolution and
-        // normal evaluation so OPEN/HALF_OPEN requests skip normal evaluation
-        // traffic against the shared backend (preflight itself still reads
-        // circuit state and, when a probe is eligible, acquires a probe lease
-        // and runs the read-only health probe). An eligible probe without the
-        // additive lease capability, or an unrepresentable local lease/guard
-        // expiry, is a contract/configuration failure and intentionally escapes
-        // generic fallback logic.
+        // normal evaluation: an active guard denies with FAIL_CLOSED, while
+        // OPEN/HALF_OPEN requests run recovery preflight (reading circuit state
+        // and, when eligible and leased, running the read-only health probe)
+        // and either stay degraded on bounded local fallback or—only when a
+        // leased HALF_OPEN probe closes the circuit—proceed to normal
+        // evaluation. An eligible probe without the additive lease capability,
+        // or an unrepresentable local lease/guard expiry, raises
+        // RateLimiterException and escapes generic fallback logic.
         if ($this->circuitBreaker->isReEntryGuardViolated($policyName)) {
             return $this->guardResult($policyName);
         }
