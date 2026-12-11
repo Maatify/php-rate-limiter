@@ -1080,10 +1080,15 @@ Secondary enforced scope:
 
 Context key derivation vs enforcement: a request context on an API endpoint may
 carry an optional `accountId`, and generic key derivation may receive it, but
-`API_OVERUSE` policies (including `api_heavy_protection`) enforce only `K1`,
-`K2`, and `K3`. They never enforce `K4` or `K5` thresholds, candidates, or
-blocks, and active `K4`/`K5` blocks do not block an `API_OVERUSE` request
-(`docs/DECISION_MATRIX.md` §4.1; `docs/POLICIES.md` §4).
+the official `api_heavy_protection` preset (`ApiHeavyProtectionPolicy`) declares
+only `K1`, `K2`, and `K3` thresholds (no `K4` or `K5` thresholds) and therefore
+enforces only `K1`, `K2`, and `K3` (`docs/DECISION_MATRIX.md` §4.1;
+`docs/POLICIES.md` §4). For any policy declaring `PolicyCapabilityEnum::API_OVERUSE`,
+early active-block checks and score-update candidate/persistence generation
+filter to `K1`/`K2`/`K3` (ignoring active `K4`/`K5` blocks and account-only
+repeated-missing-fingerprint auxiliary markers), whereas policy registration
+does not forbid a custom `API_OVERUSE` policy from declaring `K4`/`K5`
+thresholds and precheck threshold evaluation reads any declared scope thresholds.
 
 ---
 

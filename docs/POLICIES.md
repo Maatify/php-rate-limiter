@@ -184,14 +184,16 @@ Account-level keys (K4) are authoritative.
   resolve by highest level and longest duration within the `SOFT_BLOCK` class only.
 * Requests from **trusted session devices** downgrade the applied level by **one step**,
   never below the trusted floor **L2**.
-* **Known-device** failures stay exempt from the micro-cap for the first 8
-  failures (`microCount ≤ 8`) within the 24h epoch; subsequent known-device
-  failures strictly beyond 8 (`microCount > 8`, i.e., starting from the 9th
-  failure on that device in the epoch) become budget-eligible through the
-  micro-cap, while independently applicable K4 scoring (such as exceeding the
-  known-device account allowance) and missing-fingerprint rules continue to
-  apply without claiming an official login flow reaches 9 verifier failures
-  unaffected by other protections. **New/unverified-device** failures are
+* **Known-device** failures beyond the known-device account allowance add the
+  K4 failure delta and are **immediately** budget-eligible (without waiting to
+  exhaust any per-device micro-cap), and missing-fingerprint failures are also
+  independently budget-eligible. For the per-device micro-cap branch itself (as
+  isolated on the documented custom fixture under DEC-026), the first 8
+  known-device failures (`microCount ≤ 8`) within the 24h epoch stay exempt, and
+  subsequent failures strictly beyond 8 (`microCount > 8`, starting from the 9th
+  failure on that device in the epoch) become budget-eligible via the micro-cap
+  (without claiming an official login flow reaches 9 verifier failures
+  unaffected by other protections). **New/unverified-device** failures are
   budget-eligible immediately (`DECISION_MATRIX.md` §2.4.1).
 * Cooldown: **60 minutes**; budget `retryAfter` = remaining budget cooldown, not the epoch
   remainder. The cooldown is acquired only when a budget `SOFT_BLOCK` can actually be

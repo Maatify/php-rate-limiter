@@ -144,57 +144,104 @@ final class ApiHeavyPolicyThresholdIntegrityTest extends TestCase
 
     public function testOfficialApiHeavyConfiguredAtNativeMaxHonorsEnabledThresholdsAndWatch(): void
     {
-        $clock = new FixedClock('2025-01-01 12:00:00');
-        $store = new InMemoryRateLimitStore($clock);
-        $correlation = new StatefulInMemoryCorrelationStore($clock);
         $policy = new ApiHeavyProtectionPolicy([
             'k1' => PHP_INT_MAX,
             'k2' => PHP_INT_MAX,
             'k3' => PHP_INT_MAX,
         ]);
-        $engine = $this->createEngine($store, $correlation, $clock, $policy, $this->fixedDeviceResolver('HIGH'));
         $context = new RateLimitContextDTO(self::IP, self::UA);
         $keys = $this->apiKeys($policy->getName());
 
-        // First hit at PHP_INT_MAX - 1: below enabled thresholds, arms watch flags (count = 1).
+        // 1) IP-scoped K1 and K2 (RATE_IP = 180s): first hit lands at PHP_INT_MAX - 1 (ALLOW, watch=1).
+        $clock = new FixedClock('2025-01-01 12:00:00');
+        $store = new InMemoryRateLimitStore($clock);
+        $correlation = new StatefulInMemoryCorrelationStore($clock);
+        $engine = $this->createEngine($store, $correlation, $clock, $policy, $this->fixedDeviceResolver('HIGH'));
+
         $first = $engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), PHP_INT_MAX - 1));
         self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $first->decision);
         self::assertSame(0, $first->blockLevel);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k1']));
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k2']));
 
-        // Advance 3 minutes so IP score decays by 1 (to PHP_INT_MAX - 2), then add cost=1 to land at PHP_INT_MAX - 1 again.
+        // Advance 180s (1 IP decay step): K1 and K2 decay to PHP_INT_MAX - 2, then +1 lands on PHP_INT_MAX - 1 again.
+        // Neither K1 nor K2 reaches PHP_INT_MAX, so escalation proves WATCH (not ordinary threshold crossing).
         $clock->setNow($clock->now()->modify('+180 seconds'));
         $second = $engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
 
-        // Second watch at PHP_INT_MAX - 1 escalates each scope only to its enabled level: K1=L3, K2=L1, K3=L2.
         self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $second->decision);
         self::assertSame(3, $second->blockLevel);
-        self::assertSame(3, ExpectedStoreLayout::forKey($store, $keys['k1'])->checkBlock($keys['k1'])?->level);
-        self::assertSame(1, ExpectedStoreLayout::forKey($store, $keys['k2'])->checkBlock($keys['k2'])?->level);
-        self::assertSame(2, ExpectedStoreLayout::forKey($store, $keys['k3'])->checkBlock($keys['k3'])?->level);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k1']));
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k2']));
+        self::assertSame(3, $this->blockLevel($store, $keys['k1']));
+        self::assertSame(1, $this->blockLevel($store, $keys['k2']));
+
+        // 2) Device-scoped K3 (RATE_DEVICE = 300s): isolated store proving K3 WATCH escalates to L2 (not L3)
+        // while K3 score remains strictly below PHP_INT_MAX.
+        $k3Clock = new FixedClock('2025-01-01 12:00:00');
+        $k3Store = new InMemoryRateLimitStore($k3Clock);
+        $k3Correlation = new StatefulInMemoryCorrelationStore($k3Clock);
+        $k3Engine = $this->createEngine($k3Store, $k3Correlation, $k3Clock, $policy, $this->fixedDeviceResolver('HIGH'));
+
+        $k3First = $k3Engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), PHP_INT_MAX - 1));
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $k3First->decision);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($k3Store, $keys['k3']));
+
+        // Advance 300s (1 device decay step): K3 decays from PHP_INT_MAX - 1 to PHP_INT_MAX - 2, then +1 lands on PHP_INT_MAX - 1.
+        $k3Clock->setNow($k3Clock->now()->modify('+300 seconds'));
+        $k3Second = $k3Engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
+
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $k3Second->decision);
+        self::assertSame(3, $k3Second->blockLevel);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($k3Store, $keys['k3']));
+        self::assertSame(2, $this->blockLevel($k3Store, $keys['k3']));
     }
 
     public function testOfficialApiHeavyDefaultLimitsDoNotWatchEscalateDisabledLevelsAtNativeMaxMinusOne(): void
     {
-        $clock = new FixedClock('2025-01-01 12:00:00');
-        $store = new InMemoryRateLimitStore($clock);
-        $correlation = new StatefulInMemoryCorrelationStore($clock);
         $policy = new ApiHeavyProtectionPolicy();
-        $engine = $this->createEngine($store, $correlation, $clock, $policy, $this->fixedDeviceResolver('HIGH'));
         $context = new RateLimitContextDTO(self::IP, self::UA);
         $keys = $this->apiKeys($policy->getName());
 
-        // Seed K2 at PHP_INT_MAX - 2; two updates of cost=1 (with 3-minute decay between them) land on PHP_INT_MAX - 1 twice.
+        // K2 (RATE_IP = 180s): seed at PHP_INT_MAX - 2, hit PHP_INT_MAX - 1 twice (L1 PenaltyLadder duration is 15s,
+        // already expired at +180s so active block level is 0 and 1 IP decay step occurs).
+        $clock = new FixedClock('2025-01-01 12:00:00');
+        $store = new InMemoryRateLimitStore($clock);
+        $correlation = new StatefulInMemoryCorrelationStore($clock);
+        $engine = $this->createEngine($store, $correlation, $clock, $policy, $this->fixedDeviceResolver('HIGH'));
+
         ExpectedStoreLayout::forKey($store, $keys['k2'])->set($keys['k2'], PHP_INT_MAX - 2, 3600);
         $engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k2']));
         self::assertSame(1, $this->blockLevel($store, $keys['k2']));
 
-        // Expire the 30s L1 block and decay score by 1 (180s), then land at PHP_INT_MAX - 1 again.
         $clock->setNow($clock->now()->modify('+180 seconds'));
         $second = $engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
 
         self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $second->decision);
         self::assertSame(1, $second->blockLevel);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store, $keys['k2']));
         self::assertSame(1, $this->blockLevel($store, $keys['k2']));
+
+        // K3 (RATE_DEVICE = 300s): seed at PHP_INT_MAX - 2, hit PHP_INT_MAX - 1 twice (L2 PenaltyLadder duration is 60s,
+        // already expired at +300s so active block level is 0 and 1 device decay step occurs).
+        $k3Clock = new FixedClock('2025-01-01 12:00:00');
+        $k3Store = new InMemoryRateLimitStore($k3Clock);
+        $k3Correlation = new StatefulInMemoryCorrelationStore($k3Clock);
+        $k3Engine = $this->createEngine($k3Store, $k3Correlation, $k3Clock, $policy, $this->fixedDeviceResolver('HIGH'));
+
+        ExpectedStoreLayout::forKey($k3Store, $keys['k3'])->set($keys['k3'], PHP_INT_MAX - 2, 3600);
+        $k3Engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($k3Store, $keys['k3']));
+        self::assertSame(2, $this->blockLevel($k3Store, $keys['k3']));
+
+        $k3Clock->setNow($k3Clock->now()->modify('+300 seconds'));
+        $k3Second = $k3Engine->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
+
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $k3Second->decision);
+        self::assertSame(2, $k3Second->blockLevel);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($k3Store, $keys['k3']));
+        self::assertSame(2, $this->blockLevel($k3Store, $keys['k3']));
     }
 
     public function testApiHeavySubclassOverridingThresholdsPreservesCustomLevels(): void
@@ -318,18 +365,21 @@ final class ApiHeavyPolicyThresholdIntegrityTest extends TestCase
         self::assertSame(3, ExpectedStoreLayout::forKey($store, $keys['k2'])->checkBlock($keys['k2'])?->level);
 
         // Update path: K2 score=PHP_INT_MAX - 1 twice does not WATCH-escalate custom PHP_INT_MAX threshold (unchanged baseline).
+        // L2 PenaltyLadder duration is 60s, so at +180s the L2 block is expired (active block level = 0, no first-cycle pause)
+        // and IP decay uses base RATE_IP = 180s (decaying by 1 to PHP_INT_MAX - 2 before +1 lands back at PHP_INT_MAX - 1).
         $clock2 = new FixedClock('2025-01-01 12:00:00');
         $store2 = new InMemoryRateLimitStore($clock2);
         $engine2 = $this->createEngine($store2, new StatefulInMemoryCorrelationStore($clock2), $clock2, $policy, $this->fixedDeviceResolver('HIGH'));
         ExpectedStoreLayout::forKey($store2, $keys['k2'])->set($keys['k2'], PHP_INT_MAX - 2, 3600);
         $engine2->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store2, $keys['k2']));
         self::assertSame(2, $this->blockLevel($store2, $keys['k2']));
 
-        // Advance past L2 block (60s) and decay score by 1 (360s at L2 half-rate), then land at PHP_INT_MAX - 1 again.
-        $clock2->setNow($clock2->now()->modify('+360 seconds'));
+        $clock2->setNow($clock2->now()->modify('+180 seconds'));
         $second = $engine2->limit($context, RateLimitCommand::recordSuccess($policy->getName(), 1));
         self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $second->decision);
         self::assertSame(2, $second->blockLevel);
+        self::assertSame(PHP_INT_MAX - 1, $this->scoreValue($store2, $keys['k2']));
         self::assertSame(2, $this->blockLevel($store2, $keys['k2']));
     }
 
@@ -337,6 +387,12 @@ final class ApiHeavyPolicyThresholdIntegrityTest extends TestCase
     private function blockLevel(InMemoryRateLimitStore $store, string $key): ?int
     {
         return ExpectedStoreLayout::forKey($store, $key)->checkBlock($key)?->level;
+    }
+
+    /** @phpstan-impure */
+    private function scoreValue(InMemoryRateLimitStore $store, string $key): ?int
+    {
+        return ExpectedStoreLayout::forKey($store, $key)->get($key)?->value;
     }
 
     /**

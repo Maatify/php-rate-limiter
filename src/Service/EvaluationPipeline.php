@@ -3553,9 +3553,21 @@ class EvaluationPipeline
         };
     }
 
-    /** @var array<class-string<ApiHeavyProtectionPolicy>, bool> */
+    /**
+     * Per-class reflection cache tracking whether an `ApiHeavyProtectionPolicy` class inherits
+     * `ApiHeavyProtectionPolicy::getScoreThresholds()` unmodified rather than overriding it.
+     *
+     * @var array<class-string<ApiHeavyProtectionPolicy>, bool>
+     */
     private static array $officialApiHeavyThresholdClasses = [];
 
+    /**
+     * Determine whether `$policy` uses the unmodified official `ApiHeavyProtectionPolicy::getScoreThresholds()`.
+     *
+     * Method declaring-class ownership (rather than `instanceof` or policy name alone) preserves
+     * subclasses that override `getScoreThresholds()` with custom levels, while still covering
+     * subclasses that only override metadata such as `getName()`.
+     */
     private function usesOfficialApiHeavyThresholds(ApiHeavyProtectionPolicy $policy): bool
     {
         $class = $policy::class;
@@ -3569,6 +3581,14 @@ class EvaluationPipeline
         return self::$officialApiHeavyThresholdClasses[$class];
     }
 
+    /**
+     * Return true only for the official `ApiHeavyProtectionPolicy` disabled-level sentinels:
+     * `k2` L2/L3 and `k3` L3 carrying `PHP_INT_MAX` when `getScoreThresholds()` is inherited.
+     *
+     * Enabled official thresholds (including explicit `PHP_INT_MAX` constructor overrides on
+     * `k1`, `k2` L1, or `k3` L1/L2) and any custom or overridden policy thresholds return false
+     * so they remain reachable in `determineLevel()`.
+     */
     private function isDisabledOfficialApiHeavyLevel(
         BlockPolicyInterface $policy,
         string $keyType,
@@ -3588,6 +3608,15 @@ class EvaluationPipeline
     }
 
     /**
+     * Map each watchable threshold value to the highest level it implies.
+     *
+     * For inherited official `ApiHeavyProtectionPolicy` thresholds, only the locked disabled
+     * sentinels (`k2` L2/L3, `k3` L3) are excluded, so an enabled official threshold configured
+     * at `PHP_INT_MAX` still participates in WATCH consistently with `determineLevel()`.
+     * For custom policies and overriding subclasses, `PHP_INT_MAX` continues to be skipped in
+     * WATCH (preserving existing baseline WATCH behavior) while remaining a valid reachable
+     * threshold in `determineLevel()`.
+     *
      * @return array<int, int>
      */
     private function normalizedWatchThresholds(

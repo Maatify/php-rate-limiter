@@ -246,7 +246,7 @@ Login failures are **classified**, not all scored with K4 + K5 together:
 
 | Classification              | Scoring                                      | Budget eligibility                                        |
 | --------------------------- | -------------------------------------------- | --------------------------------------------------------- |
-| **Known device failure**    | K5 score delta applies (**+2**); K4 “new device” delta does **NOT** apply within the known-device account allowance (§2.2.2) and **also** applies beyond it | First 8 failures (`microCount ≤ 8`) within the fixed 24h epoch stay within the known-device micro-cap; subsequent failures strictly beyond 8 (`microCount > 8`, starting from the 9th) become budget-eligible via the micro-cap, alongside independently applicable K4 scoring (such as beyond the account allowance) |
+| **Known device failure**    | K5 score delta applies (**+2**); K4 “new device” delta does **NOT** apply within the known-device account allowance (§2.2.2) and **also** applies beyond it | **Immediately** budget-eligible once beyond the known-device account allowance (because K4 delta applies directly); within the allowance, the first 8 failures (`microCount ≤ 8`) stay exempt from the per-device micro-cap and subsequent failures strictly beyond 8 (`microCount > 8`, starting from the 9th) become budget-eligible via the micro-cap |
 | **New / unverified device failure** | K4 new-device delta applies (**+3**) | Budget-eligible immediately |
 
 * “Known device” means `isKnownForAccount` (§0; `DEVICE_FINGERPRINT.md` §4.3).
@@ -262,12 +262,16 @@ Budget counters are counted at **K4 (AccountID)** and include:
 * Any failed login **without DeviceFP** (K2 missing fingerprint), and
 * Any failed login from a **known device (K5)** **after** a per-device micro-cap:
 
-    * The first 8 known-device failures within the 24h epoch (`microCount ≤ 8`) stay within
-      the micro-cap; subsequent failures from that same `K5` strictly beyond 8
-      (`microCount > 8`, starting from the 9th) become budget-eligible via the micro-cap
-      (without affecting independently applicable K4 scoring such as exceeding the
-      known-device account allowance, and without claiming an official login flow reaches 9
-      verifier failures unaffected by other protections).
+    * The micro-cap governs only its own budget-eligibility branch (as isolated on the
+      documented custom fixture under DEC-026): the first 8 known-device failures within
+      the 24h epoch (`microCount ≤ 8`) stay within the micro-cap, and subsequent failures
+      from that same `K5` strictly beyond 8 (`microCount > 8`, starting from the 9th)
+      become budget-eligible via the micro-cap.
+    * Independent eligibility branches still apply immediately without waiting to exhaust
+      any per-device micro-cap: any failure that adds a K4 delta (including known-device
+      failures beyond the known-device account allowance) and any missing-fingerprint
+      failure are budget-eligible directly (without claiming an official login flow reaches
+      9 verifier failures unaffected by other protections).
 
 This prevents “same-device equilibrium” from bypassing the budget indefinitely.
 
@@ -831,11 +835,15 @@ ends the current decision class:
   or a backward step can move the actual crossing time (FAILURE_SEMANTICS.md
   §2.5), so it is not an unconditional real-time deadline.
 * A LOW-confidence API Heavy K3 decision reaching L2+ remains `HARD_BLOCK` L2
-  (remapped to K2 for persistence, not downgraded to L1) and computes its decay
-  `retryAfter` from the triggering source scope (`K3` score state and `K3`'s
-  `l2` exit threshold). More generally, each score candidate uses the
-  triggering score's own scope and `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK`
-  L2/L3, `l1` for `SOFT_BLOCK` L1).
+  (remapped to K2 for persistence, not downgraded to L1). When decay `retryAfter`
+  applies (an actual score crossing without WATCH escalation and without a fresh
+  generation-bound K4 lifecycle hard block), it is computed from the triggering
+  source scope (`K3` score state and `K3`'s `l2` exit threshold); WATCH-escalated
+  candidates and fresh generation-bound K4 lifecycle hard candidates retain their
+  `PenaltyLadder` duration instead of a decay wait. More generally, when decay
+  applies to a score candidate, it uses the triggering score's own scope and
+  `ScoreThresholdsDTO` (`l2` for `HARD_BLOCK` L2/L3, `l1` for `SOFT_BLOCK` L1),
+  without altering `PenaltyLadder` persistence duration.
 * If multiple score scopes participate in the winning class, the longest
   applicable decay wait is selected within that class.
 
