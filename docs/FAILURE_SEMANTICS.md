@@ -758,16 +758,20 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
 * While the circuit is recovering (`OPEN` past its interval, or `HALF_OPEN`), on the initial `atomicRecovery` path —
   which requires the rate-limit store, correlation store, and circuit-breaker store to be the exact same
   `RequestAtomicStoreInterface` object (`EvaluationPipeline::requestStore()` and `CircuitBreaker::usesStore()`,
-  DEC-051) — the recovery step's held writes join the request overlay (after a backend failure during atomic recovery,
-  a repeated recovery-only `transactRequest()` runs separately via `recoverAllOrNothing()`, and compositions not
-  sharing one `RequestAtomicStoreInterface` object use direct/sequential recovery). On this `atomicRecovery` path,
-  `CLAIM_WITH_OUTCOME` is not held in the overlay: if recovery preflight grants permission to proceed (rather than
-  returning early with a guard denial or degraded answer), `CLAIM_WITH_OUTCOME` executes as its own independent atomic
-  command **during the evaluation, before score processing** (DEC-036, DEC-051 item 9 — formerly DEC-037 item 7). Once
-  reached and accepted, that independent claim stays `CLAIMED` with its admission effects once regardless of what
-  happens to the held evaluation afterward (#258). Beyond a normal returned result whose held writes commit, a
-  non-completing evaluation ends under DEC-051 boundaries (affecting held writes and held signals only, while any
-  already-committed independent claim remains):
+  DEC-051) — the recovery step's held writes join the request overlay (a typed `BackendFailureException` during the
+  probe or early-answered recovery phase triggers a re-evaluation that uses a separate recovery-only `transactRequest()`
+  via `recoverAllOrNothing()` only if recovery is still required after re-checking guard/state and the same-store
+  composition still applies, whereas a backend failure during normal processing on a closing request enters
+  failure-mode handling, and compositions not sharing one `RequestAtomicStoreInterface` object use direct/sequential
+  recovery). On this `atomicRecovery` path, `CLAIM_WITH_OUTCOME` is not held in the overlay: if recovery preflight
+  grants permission to proceed (rather than returning early with a guard denial or degraded answer) and evaluation
+  reaches an opted-in permit-bearing outcome whose pre-store verification passes without an already-recorded `$settled`
+  claim, `CLAIM_WITH_OUTCOME` executes as its own independent atomic command **during the evaluation, before score
+  processing** (DEC-036, DEC-051 item 9 — formerly DEC-037 item 7; recovery permission alone does not imply
+  `CLAIM_WITH_OUTCOME` is invoked or that score processing completes). Once reached and accepted, that independent
+  claim stays `CLAIMED` with its admission effects once regardless of what happens to the held evaluation afterward
+  (#258). Beyond a normal returned result whose held writes commit, a non-completing evaluation ends under DEC-051
+  boundaries (affecting held writes and held signals only, while any already-committed independent claim remains):
   * **A pre-write rejection or callback abort** (an error over current state before commit): none of the evaluation's
     held writes (held score writes, held probe lease, or held circuit state change) are saved, and its held signals are
     dropped.
