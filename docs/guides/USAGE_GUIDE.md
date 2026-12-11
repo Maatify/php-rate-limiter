@@ -753,21 +753,44 @@ the detailed contract.
 ### Circuit-breaker recovery
 
 The engine consults the circuit breaker before resolving device identity or
-running normal evaluation. `OPEN` and `HALF_OPEN` requests use the bounded
-local fallback and do not contact the shared backend. After the 300-second
-minimum `OPEN` duration, one request may acquire the atomic 120-second
-`CircuitBreakerProbeStoreInterface` lease and invoke
-`EvaluationPipeline::isBackendHealthy()`. This is a read-only delegation to
-`RateLimitStoreInterface::isHealthy()`; it does not read or write scores,
-blocks, budgets, correlation state, or device state.
+running normal evaluation. `OPEN` and `HALF_OPEN` requests skip normal
+evaluation traffic and use the bounded local fallback; preflight itself still
+reads circuit state and, when a probe is eligible, runs the leased read-only
+health probe. Persistent circuit state and probe leases follow the shared store
+supplied by the Host, whereas emergency fallback state and process-local probe
+leases (used during emergency/memory-only recovery or a typed
+`BackendFailureException` on lease acquisition) are scoped per `CircuitBreaker`
+instance and are never written back.
 
-The first healthy probe enters `HALF_OPEN` but remains degraded. After a further
-120-second healthy interval, the second healthy probe closes the circuit and the
-same request may continue normal evaluation. A missing probe capability at that
-eligibility point raises `RateLimiterException`; the package never probes
-without a lease. The re-entry guard has precedence over every circuit state,
-blocks both probing and normal backend work, emits its critical signal once, and
-returns the remaining guard duration as `Retry-After`.
+After the 300-second minimum `OPEN` duration, an eligible request requires
+`CircuitBreakerProbeStoreInterface` to acquire the 120-second probe lease and
+invoke `EvaluationPipeline::isBackendHealthy()`, which delegates only to
+`RateLimitStoreInterface::isHealthy()` without reading or writing scores,
+blocks, budgets, correlation state, or device state. `attemptRecoveryProbe()`
+returning `true` grants permission to proceed with normal evaluation — including
+the unguarded `CLOSED` fast path, which does not acquire a lease or run the
+probe callback — so `true` is not proof that a probe ran. Similarly,
+`getState()` defaults to `CLOSED` when persistent state is absent or a typed
+load failure occurs with no retained emergency state, so `getState()` alone is
+not proof of backend health.
+
+The first healthy probe enters `HALF_OPEN` and returns `false` (remaining
+degraded with no `CB_RECOVERED` signal). After a further 120-second healthy
+interval, the second healthy probe closes the circuit, signals `CB_RECOVERED`
+for that transition, and returns `true` so that same request may continue normal
+evaluation. A missing `CircuitBreakerProbeStoreInterface` at eligibility, or an
+unrepresentable local lease (`now + 120`) or fail-closed guard (`now + 600`)
+expiry outside native PHP integer range, raises a non-backend
+`RateLimiterException` before recording an invalid lease, invoking the probe
+callback, saving invalid state, or signaling the guard transition; the package
+never probes without a lease. The re-entry guard has precedence over every
+circuit state (including `CLOSED`), blocks both probing and normal backend
+evaluation, returns the remaining guard duration as `Retry-After` with
+`CRITICAL_RE_ENTRY_VIOLATION` in guard-denial result metadata, and signals
+`CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface` at actual guard
+activation (after committed save on fenced/held-request paths per DEC-031 /
+DEC-051, or directly on direct/emergency paths — without promising global
+cluster-wide exactly-once delivery).
 
 ## Runnable Example
 

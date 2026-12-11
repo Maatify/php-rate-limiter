@@ -385,17 +385,21 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         // #185 F-185-11: the access charge must be a PHP int; checked before any I/O.
         ScoreArithmetic::product($this->hostPolicy(fn() => $policy->getScoreDeltas())->access, $request->cost, 'access delta × command cost');
 
-        // Circuit-breaker preflight must happen before identity resolution and
-        // normal evaluation so OPEN/HALF_OPEN requests cannot touch the shared
-        // backend. An eligible probe without the additive lease capability is a
-        // configuration failure and intentionally escapes generic failure logic.
+        // Circuit-breaker preflight happens before identity resolution and
+        // normal evaluation so OPEN/HALF_OPEN requests skip normal evaluation
+        // traffic against the shared backend (preflight itself still reads
+        // circuit state and, when a probe is eligible, acquires a probe lease
+        // and runs the read-only health probe). An eligible probe without the
+        // additive lease capability, or an unrepresentable local lease/guard
+        // expiry, is a contract/configuration failure and intentionally escapes
+        // generic fallback logic.
         if ($this->circuitBreaker->isReEntryGuardViolated($policyName)) {
             return $this->guardResult($policyName);
         }
 
         $state = $this->circuitBreaker->getState($policyName);
         $recovering = $state->state !== \Maatify\RateLimiter\DTO\FailureStateDTO::STATE_CLOSED;
-        // T-5 (DEC-037): a recovery step (lease, state change) is saved with the request it belongs to, so a request that is
+        // T-5 (DEC-051, superseding DEC-037): a recovery step (lease, state change) is saved with the request it belongs to, so a request that is
         // rejected leaves it unsaved. Stores that cannot hold a request back keep the sequential writes.
         $requestStore = $recovering ? $this->pipeline->requestStore() : null;
         $atomicRecovery = !$this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore);

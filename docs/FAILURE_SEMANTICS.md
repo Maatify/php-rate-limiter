@@ -809,7 +809,10 @@ To prevent exploitation of failure behavior:
 
 ### 5.1 LOCKED Circuit Breaker Constants (v1.2.0)
 
-Per policy, per node:
+Per policy (persistent state and persistent probe leases follow the shared
+`CircuitBreakerStoreInterface` supplied by the Host; emergency fallback state
+and process-local probe leases are scoped per `CircuitBreaker` instance in
+process memory and are never reconciled or written back):
 
 * **Trip Threshold:** 3 backend failures within 10 seconds
 * **Minimum Degraded Duration:** 5 minutes
@@ -831,23 +834,54 @@ HALF_OPEN --second healthy probe after >=120s--> CLOSED
 HALF_OPEN --failed probe--> OPEN
 ```
 
-Normal shared-backend evaluation is allowed only while `CLOSED`. An `OPEN`
-request is short-circuited before device resolution and normal pipeline work and
-is served through the existing bounded local fallback. `OPEN` remains degraded
-for at least 300 seconds. At or after that boundary, exactly one request may
-acquire the atomic per-policy 120-second probe lease and call the read-only
-`RateLimitStoreInterface::isHealthy()` boundary. A missing
-`CircuitBreakerProbeStoreInterface` at probe eligibility is an explicit
-`RateLimiterException`; probing without the lease is forbidden.
+Normal shared-backend evaluation is allowed only while `CLOSED` (with no active
+fail-closed guard). An `OPEN` or `HALF_OPEN` request skips device resolution and
+normal pipeline evaluation and is served through the existing bounded local
+fallback; circuit-breaker preflight itself still reads circuit state and, when a
+probe is eligible, runs the leased read-only health probe.
+
+`CircuitBreaker::attemptRecoveryProbe()` returning `true` grants permission to
+proceed with normal evaluation — it is **not** proof that a health probe ran or
+that a lease was acquired:
+
+* An active fail-closed guard (`failClosedUntil > now`) takes precedence over
+  every state (including `CLOSED`) and returns `false` without probing or
+  mutating state.
+* When `CLOSED` with no active guard, `attemptRecoveryProbe()` takes the fast
+  path and returns `true` without acquiring a lease or invoking the probe
+  callback.
+* `OPEN` remains degraded for at least 300 seconds, and `HALF_OPEN` requires at
+  least 120 seconds since `lastSuccess`; ineligible calls or refused lease
+  acquisitions return `false` without invoking the probe callback.
+* At eligibility, one request acquires the 120-second probe lease — atomically
+  through `CircuitBreakerProbeStoreInterface::acquireProbeLease()` on the
+  healthy persistent path, or via an instance-local in-memory lease during
+  emergency/memory-only recovery or a typed `BackendFailureException` on lease
+  acquisition — and invokes the read-only `RateLimitStoreInterface::isHealthy()`
+  boundary. A missing `CircuitBreakerProbeStoreInterface` at probe eligibility
+  is an explicit `RateLimiterException`; probing without a lease is forbidden.
+* If computing a required local probe-lease expiry (`now + 120`) exceeds native
+  PHP integer range, `CircuitBreaker` refuses explicitly with a non-backend
+  `RateLimiterException` before recording an invalid lease or invoking the probe
+  callback (matching the persistent Redis store's native-range lease check).
+
+`CircuitBreaker::getState()` observes retained instance-local emergency state
+first and otherwise reads persistent state, returning a fresh `CLOSED` default
+when persistent state is absent or when a typed `BackendFailureException` occurs
+on persistent load with no retained emergency state. Accordingly, `getState()`
+returning `CLOSED` alone is neither proof of backend health nor a cluster-wide
+snapshot across workers.
 
 The first healthy probe changes `OPEN` to `HALF_OPEN`, records `lastSuccess` as
-the healthy-interval anchor, and keeps the current request degraded. No normal
-pipeline runs and no `CB_RECOVERED` signal is emitted at that point. After a
-further 120 seconds, a second leased healthy probe changes `HALF_OPEN` to
-`CLOSED`, clears the active trip/open epoch, emits `CB_RECOVERED` once, and may
-allow that same request to continue through normal evaluation. An explicit
-`false` result or typed `BackendFailureException` is a failed probe. An
-unknown/untyped exception or `TypeError` propagates unchanged and is not
+the healthy-interval anchor, keeps the current request degraded, and returns
+`false`. No normal pipeline runs and no `CB_RECOVERED` signal is invoked at that
+point. After a further 120 seconds, a second leased healthy probe changes
+`HALF_OPEN` to `CLOSED`, clears the active trip/open epoch (and any local
+emergency state/lease for that policy), signals `CB_RECOVERED` for that
+transition, and returns `true` so that same request may continue through normal
+evaluation. An explicit `false` result or typed `BackendFailureException` is a
+failed probe. An unknown/untyped exception, programming error, `TypeError`, or a
+throwing `FailureSignalEmitterInterface::emit()` propagates unchanged and is not
 converted into failed-probe, circuit, or degraded semantics.
 
 For the official Redis store, a healthy `PING` is exactly `'PONG'` or exactly
@@ -858,28 +892,42 @@ error such as `WRONGTYPE` is an explicit `RateLimiterException`, never absent
 state, never `BackendFailureException`, and never fallback.
 
 Probe failure while already `OPEN` keeps the circuit `OPEN`, clears the healthy
-anchor, restarts `openSince`, and does not append a re-entry or emit another
+anchor, restarts `openSince`, and does not append a re-entry or signal another
 `CB_OPENED`. Probe failure while `HALF_OPEN` is a genuine transition back to
-`OPEN`, appends one entry, emits one `CB_OPENED`, and starts a fresh 300-second
-degraded interval.
+`OPEN`, appends one entry, signals `CB_OPENED` for that transition, and starts a
+fresh 300-second degraded interval.
 
 ### 5.3 Re-Entry Guard Action
 
-If the re-entry guard is violated:
+If the re-entry guard is violated (more than 2 qualifying re-entries within 30
+minutes while `failClosedUntil <= now`):
 
-* The policy MUST enter `FAIL_CLOSED` until `failClosedUntil` (10 minutes from
-  activation),
-* and MUST emit one observable critical signal to the host application at guard
-  activation.
+* The policy MUST enter `FAIL_CLOSED` until `failClosedUntil` (`now + 600`
+  seconds from activation). If `now + 600` is not representable as a native PHP
+  integer, `CircuitBreaker` refuses explicitly with a non-backend
+  `RateLimiterException` before constructing or saving invalid state or
+  signaling the transition.
+* And MUST invoke `FailureSignalEmitterInterface::emit()` with
+  `FailureSignalDTO::TYPE_CB_RE_ENTRY_VIOLATION` (`CB_RE_ENTRY_VIOLATION`) for
+  that guard activation (distinct from the `CRITICAL_RE_ENTRY_VIOLATION` reason
+  recorded in guard-denial `RateLimitResultDTO` metadata).
 
-The active guard is authoritative regardless of whether the persisted circuit
-state is `CLOSED`, `OPEN`, or `HALF_OPEN`. It prevents both health probes and
-normal backend evaluation. Guard denials return the remaining
-`failClosedUntil - now` as `Retry-After`; repeated requests do not reset the
-duration or emit the critical signal again.
+The active guard is authoritative regardless of whether the circuit state is
+`CLOSED`, `OPEN`, or `HALF_OPEN`. It prevents both health probes and normal
+backend evaluation. Guard denials return the remaining `failClosedUntil - now`
+as `Retry-After`; repeated requests do not reset the duration or re-invoke the
+activation signal.
 
-`CB_OPENED` is emitted once per actual `CLOSED → OPEN` or `HALF_OPEN → OPEN`
-transition. `CB_RECOVERED` is emitted once only for `HALF_OPEN → CLOSED`.
+Transition signal boundaries (`DEC-015`, `DEC-031`, `DEC-041`, `DEC-051`):
+`CB_OPENED` is invoked once per actual `CLOSED → OPEN` or `HALF_OPEN → OPEN`
+transition, `CB_RE_ENTRY_VIOLATION` once per actual guard activation, and
+`CB_RECOVERED` once per actual `HALF_OPEN → CLOSED` transition. On fenced
+`reportFailure()` (`DEC-031`), signals are emitted only after `saveIfVersion()`
+applies; on request-held recovery steps (`DEC-051`), signals are held and
+emitted only after the request save commits (or dropped if it does not); on
+direct non-held and emergency paths, signals are emitted directly during the
+transition. None of these paths promises global cluster-wide exactly-once
+delivery across worker crashes or concurrent emergency instances.
 
 This prevents deliberate “flap to harvest” cycles.
 

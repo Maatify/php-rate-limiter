@@ -185,17 +185,43 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * Attempt the next eligible read-only recovery probe.
+     * Evaluate whether the caller may proceed with normal backend traffic, running
+     * the next eligible read-only recovery probe when the circuit is degraded.
      *
-     * The callback is invoked only after the minimum degraded/healthy interval
-     * and after atomic lease acquisition. An explicit false result or a typed
-     * BackendFailureException is an unhealthy probe; unknown exceptions,
-     * programming errors, and TypeError preserve their provenance and escape.
-     * The return value is true only when a HALF_OPEN probe has closed the
-     * circuit and the current request may continue normally.
+     * Return value semantics: `true` grants permission to proceed with normal
+     * backend evaluation (it is NOT proof that `$probe` ran or that a lease was
+     * acquired). Specifically:
+     * - When an active fail-closed guard (`failClosedUntil > now`) is in effect,
+     *   returns `false` immediately without acquiring a lease, invoking `$probe`,
+     *   or mutating state — regardless of whether the state is `CLOSED`, `OPEN`,
+     *   or `HALF_OPEN`.
+     * - When the circuit is `CLOSED` with no active guard, takes the fast path
+     *   and returns `true` without acquiring a lease or invoking `$probe`.
+     * - When `OPEN` or `HALF_OPEN` and ineligible (minimum degraded/healthy
+     *   interval not elapsed) or probe-lease acquisition is refused, returns
+     *   `false` without invoking `$probe`.
+     * - When eligible, requires `CircuitBreakerProbeStoreInterface` and acquires
+     *   a 120-second probe lease — persistent via the shared store when healthy,
+     *   or instance-local during emergency/memory-only recovery or a typed
+     *   `BackendFailureException` on lease acquisition — then invokes `$probe`.
+     * - An explicit `false` result or typed `BackendFailureException` from
+     *   `$probe` is an unhealthy probe (`false`); unknown exceptions, programming
+     *   errors, `TypeError`, or a throwing `FailureSignalEmitterInterface::emit()`
+     *   preserve their provenance and propagate unchanged.
+     * - A healthy probe from `OPEN` transitions to `HALF_OPEN` and returns
+     *   `false` (the request stays degraded and no `CB_RECOVERED` is signaled).
+     *   A healthy probe from `HALF_OPEN` closes the circuit, clears any local
+     *   emergency state/lease for the policy, signals `CB_RECOVERED` (held until
+     *   commit when `holdSignals()` is active, or emitted directly otherwise),
+     *   and returns `true`.
      *
      * @param callable():bool $probe Read-only backend health probe.
-     * @throws RateLimiterException When an eligible probe lacks the lease capability.
+     * @throws RateLimiterException When an eligible probe lacks `CircuitBreakerProbeStoreInterface`,
+     *                              or when a required local probe-lease expiry (`now + 120`) or
+     *                              fail-closed guard expiry (`now + 600`) is not representable as
+     *                              a native integer (refused before recording an invalid lease,
+     *                              invoking `$probe`, saving invalid state, or emitting/holding
+     *                              guard transition signals).
      */
     public function attemptRecoveryProbe(string $policyName, callable $probe): bool
     {
@@ -278,7 +304,13 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * Return the summarized state consumed by failure-mode resolution.
+     * Return the summarized state observed via `loadState()` for failure-mode resolution.
+     *
+     * Because `loadState()` returns retained instance-local emergency state first,
+     * and otherwise falls back to a fresh `CLOSED` default when persistent state
+     * is absent or a typed `BackendFailureException` occurs on persistent load,
+     * a `CLOSED` result from `getState()` alone is neither proof of backend health
+     * nor a cluster-wide snapshot across workers.
      */
     public function getState(string $policyName): FailureStateDTO
     {
@@ -381,9 +413,13 @@ class CircuitBreaker implements OwnedResources
      * The open transition without its side effects: the re-entry history, the fail-closed guard, and the signal types
      * to emit, in order (#185, F-185-18).
      *
+     * When the third qualifying re-entry activates the guard (`failClosedUntil <= $now`), checks that
+     * `$now + self::FAIL_CLOSED_DURATION` fits a native PHP integer before returning transition state or signals.
+     *
      * @param array<int, int> $reEntries
      *
      * @return array{0: list<int>, 1: int, 2: list<string>}
+     * @throws RateLimiterException When activating the fail-closed guard would exceed native integer range.
      */
     private function openTransition(array $reEntries, int $failClosedUntil, int $now, bool $isReEntry): array
     {
@@ -397,7 +433,11 @@ class CircuitBreaker implements OwnedResources
 
         $signals = [FailureSignalDTO::TYPE_CB_OPENED];
         if (count($reEntries) > self::RE_ENTRY_LIMIT && $failClosedUntil <= $now) {
-            $failClosedUntil = $now + self::FAIL_CLOSED_DURATION;
+            $failClosedUntil = $this->checkedFutureTimestamp(
+                $now,
+                self::FAIL_CLOSED_DURATION,
+                'Circuit-breaker fail-closed guard expiry is not representable as a native integer.',
+            );
             $signals[] = FailureSignalDTO::TYPE_CB_RE_ENTRY_VIOLATION;
         }
 
@@ -411,7 +451,10 @@ class CircuitBreaker implements OwnedResources
      * Pre-trip CLOSED state stays local while its inclusive rolling failure
      * evidence or active local protection remains; once quiescent, this same
      * load operation releases it and resumes the persistent path. No
-     * reconciliation or writeback occurs.
+     * reconciliation or writeback occurs. When no retained emergency state is
+     * active, absent persistent state or a typed `BackendFailureException` on
+     * persistent load returns a fresh `CLOSED` default (not proof of backend
+     * health).
      */
     private function loadState(string $policyName): CircuitBreakerStateDTO
     {
@@ -475,6 +518,17 @@ class CircuitBreaker implements OwnedResources
         }
     }
 
+    /**
+     * Acquire the per-policy recovery probe lease.
+     *
+     * Uses the shared store's atomic lease when healthy and not in emergency or
+     * memory-only mode; otherwise falls back to an instance-local in-memory
+     * lease. Refuses explicitly with `RateLimiterException` if computing a new
+     * local lease expiry (`$now + self::PROBE_LEASE`) exceeds native integer
+     * range, without recording an invalid lease or invoking the probe callback.
+     *
+     * @throws RateLimiterException When a required local probe-lease expiry exceeds native integer range.
+     */
     private function acquireProbeLease(string $policyName, int $now): bool
     {
         if ($this->memoryOnly || isset($this->emergencyStates[$policyName])) {
@@ -483,7 +537,11 @@ class CircuitBreaker implements OwnedResources
                 return false;
             }
 
-            $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
+            $this->emergencyProbeLeases[$policyName] = $this->checkedFutureTimestamp(
+                $now,
+                self::PROBE_LEASE,
+                'Circuit-breaker local probe lease expiry is not representable as a native integer.',
+            );
 
             return true;
         }
@@ -499,17 +557,42 @@ class CircuitBreaker implements OwnedResources
             if ($expiresAt > $now) {
                 return false;
             }
-            $this->emergencyProbeLeases[$policyName] = $now + self::PROBE_LEASE;
+
+            $this->emergencyProbeLeases[$policyName] = $this->checkedFutureTimestamp(
+                $now,
+                self::PROBE_LEASE,
+                'Circuit-breaker local probe lease expiry is not representable as a native integer.',
+            );
 
             return true;
         }
     }
 
     /**
-     * T-5: the recovery step with its lease and state kept in this process, the way an outage keeps them. Used when the
-     * all-or-nothing save of the step failed with a backend failure: a lease without its state change must not be stored.
+     * Compute `$now + $durationSeconds` within native PHP integer bounds.
      *
-     * @param callable():bool $probe
+     * @throws RateLimiterException When the absolute expiry cannot be represented as a native integer.
+     */
+    private function checkedFutureTimestamp(int $now, int $durationSeconds, string $message): int
+    {
+        if ($now > PHP_INT_MAX - $durationSeconds) {
+            throw new RateLimiterException($message);
+        }
+
+        return $now + $durationSeconds;
+    }
+
+    /**
+     * T-5: run the recovery step under the same `attemptRecoveryProbe()` contract
+     * with its lease and state kept in this process only (nothing is written to
+     * the store). Used when the all-or-nothing save of a recovery step failed
+     * with a typed backend failure so a persistent lease is not stored without
+     * its state change.
+     *
+     * @param callable():bool $probe Read-only backend health probe.
+     * @throws RateLimiterException When an eligible probe lacks `CircuitBreakerProbeStoreInterface`
+     *                              or when a required local lease or fail-closed guard expiry is not
+     *                              representable as a native integer.
      */
     public function attemptRecoveryProbeInMemory(string $policyName, callable $probe): bool
     {
@@ -521,19 +604,19 @@ class CircuitBreaker implements OwnedResources
         }
     }
 
-    /** T-5 (DEC-037): whether state is saved through this exact store object, so a request save can include the recovery step. */
+    /** T-5 (DEC-051, superseding DEC-037): whether state is saved through this exact store object, so a request save can include the recovery step. */
     public function usesStore(object $store): bool
     {
         return $this->store === $store;
     }
 
-    /** T-5: start holding the transition signals of a recovery step that is saved with its request; drops earlier held ones. */
+    /** T-5: start holding transition signals of a recovery step saved with its request (drops earlier held ones); direct and emergency paths emit immediately without holding. */
     public function holdSignals(): void
     {
         $this->heldSignals = [];
     }
 
-    /** T-5: emit the held signals once the request was saved, or drop them when it was not. */
+    /** T-5: emit held transition signals once the request save commits, or drop them when it did not (does not guarantee cluster-wide exactly-once delivery). */
     public function releaseSignals(bool $saved): void
     {
         $held = $this->heldSignals ?? [];
