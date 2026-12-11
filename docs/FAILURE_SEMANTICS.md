@@ -755,18 +755,29 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
   retry still needs the normal admission path to be available. Integration evidence for the
   interruption cases is tracked in the
   [#203 Lead review](https://github.com/Maatify/php-rate-limiter/pull/203#pullrequestreview-5855986519).
-* While the circuit is recovering (`OPEN` past its interval, or `HALF_OPEN`), the recovery step is saved with the request and the
-  outcome claim is not: `CLAIM_WITH_OUTCOME` is sent as its own command before the evaluation, as with a closed circuit (DEC-036,
-  DEC-037 item 7), and the permit stays `CLAIMED` with its admission effects once, whatever happens to the evaluation after it (#258).
-  The evaluation then ends in one of three ways:
-  * **A classified rejection** (an error over current state): nothing of the evaluation is saved, so neither the score, nor the probe
-    lease, nor the state change, and no signal is sent.
-  * **A Redis conflict** (the save finds that a key it read has changed): that attempt saves nothing, neither its score effects nor its
-    recovery step. The request is evaluated again from fresh state without claiming again. Only the final evaluation that completes
-    is saved: its score effects once and, if the circuit still needs it, the recovery step with them, and its signal follows that
-    save. If another request has moved the circuit in the meantime, the re-evaluation sees the new state and saves no step of its own.
-  * **Retries exhausted** (`RateLimitConcurrencyException`): nothing is saved and the engine answers with the concurrency block; the
-    claim stays, so a retry with the same permit receives `permit_duplicate`.
+* While the circuit is recovering (`OPEN` past its interval, or `HALF_OPEN`), when the circuit breaker and evaluation
+  pipeline share the same `RequestAtomicStoreInterface` object (`atomicRecovery`, DEC-051), the recovery step's held
+  writes join the request overlay while the independent outcome claim does not: `CLAIM_WITH_OUTCOME` is sent as its own
+  command before the held evaluation, as with a closed circuit (DEC-036, DEC-051 item 9 — formerly DEC-037 item 7), and
+  the permit stays `CLAIMED` with its admission effects once, whatever happens to the evaluation after it (#258). (When
+  the stores do not share a `RequestAtomicStoreInterface` object, recovery uses the direct/sequential path instead of
+  request-held recovery.) On the shared-store held path, beyond a normal returned result whose held writes commit, a
+  non-completing evaluation ends under DEC-051 boundaries:
+  * **A pre-write rejection or callback abort** (an error over current state before commit): none of the evaluation's
+    held writes (held score writes, held probe lease, or held circuit state change) are saved, and its held signals are
+    dropped.
+  * **A verified Redis conflict** (the save finds that a key in its complete read set changed): that attempt saves none
+    of its held writes (neither its held score effects nor its held recovery step). The request is evaluated again from
+    fresh state without claiming again. Only a final evaluation that completes commits its held writes (its score
+    effects once and, if the circuit still needs it, the recovery step with them), and held signals are released only
+    after a confirmed successful return. If another request has moved the circuit in the meantime, the re-evaluation
+    sees the new state and holds no step of its own.
+  * **Retries exhausted** (`RateLimitConcurrencyException`): none of the held writes are saved, held signals are
+    dropped, and the engine answers with the concurrency block; the independent claim stays, so a retry with the same
+    permit receives `permit_duplicate`.
+  * **Lost commit reply or post-write runtime error** (DEC-051 §10): a `BackendFailureException` while awaiting the
+    commit reply leaves an unknown outcome (held signals are dropped, which does not prove no persistent save
+    occurred), and no rollback is promised for Redis runtime errors after writes begin.
 
   A claim reply lost after the operation completed leaves the permit claimed, as in the second interruption case above.
 * Under DEC-033, windowed counters and failure sets operate as sliding sorted sets scored by element
