@@ -835,14 +835,19 @@ HALF_OPEN --failed probe--> OPEN
 ```
 
 Normal shared-backend evaluation proceeds when preflight observes an unguarded
-`CLOSED` state or when `attemptRecoveryProbe()` returns `true` (which occurs
-either because `loadState()` observes an unguarded `CLOSED` state on the fast
-path, or because a leased healthy `HALF_OPEN` probe closes the circuit).
-Otherwise, `OPEN` and `HALF_OPEN` requests skip device resolution and normal
-pipeline evaluation and either return a `FAIL_CLOSED` guard denial (when the
-re-entry guard is active) or use the existing bounded local fallback;
-circuit-breaker preflight itself still reads circuit state and, when eligible
-and lease acquisition succeeds, runs the read-only health probe.
+`CLOSED` state or when recovery preflight finds no active guard and
+`attemptRecoveryProbe()` returns `true` (breaker permission to proceed — either
+because `loadState()` observes an unguarded `CLOSED` state on the fast path, or
+because a leased healthy `HALF_OPEN` probe closes the circuit; not a guarantee
+that the request itself will complete). After `attemptRecoveryProbe()`,
+`RateLimiterEngine` re-checks the re-entry guard before checking the permission
+return: an active guard returns `FAIL_CLOSED` (`guardResult()`, `Retry-After`
+floored at `1` second, no local fallback allowance consumed), while remaining
+non-recovered outcomes route to `degradedResult()` (where `FAIL_CLOSED` consumes
+no local fallback allowance and `FAIL_OPEN` / `DEGRADED_MODE` use the existing
+bounded local fallback). Circuit-breaker preflight itself still reads circuit
+state and, when eligible and lease acquisition succeeds, runs the read-only
+health probe.
 
 `CircuitBreaker::attemptRecoveryProbe()` returning `true` grants permission to
 proceed with normal evaluation — it is **not** proof that a health probe ran or
@@ -890,17 +895,21 @@ point. After a further 120 seconds, a second leased healthy probe changes
 emergency state/lease if emergency state is still present after `saveState()`),
 signals `CB_RECOVERED`, and returns `true` so that same request may continue
 through normal evaluation. An explicit `false` result or typed
-`BackendFailureException` is a failed probe. Inside `CircuitBreaker`, an unknown/untyped exception, programming error,
-`TypeError`, or a throwing `FailureSignalEmitterInterface::emit()` is not caught
-and propagates out of the breaker method without being converted into
-failed-probe, circuit, or degraded semantics. In `RateLimiterEngine`, emitter
-throwables do not have one uniform catch or propagation rule across all routes:
-on the atomic-recovery path (`$atomicRecovery`), `releaseSignals()` runs in
-`finally` inside the `try` block guarded by `catch (RateLimitConcurrencyException)`
-and `catch (BackendFailureException)` (other throwables propagate); on
-sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
-`reportFailure()` inside the `BackendFailureException` catch block, emitter
-throwables are not caught by `evaluate()`.
+`BackendFailureException` is a failed probe. Inside `CircuitBreaker::attemptRecoveryProbe()` and `releaseSignals()`, an
+unknown/untyped exception, programming error, `TypeError`, or a throwing
+`FailureSignalEmitterInterface::emit()` is not caught and propagates out of
+those methods without being converted into failed-probe, circuit, or degraded
+semantics. (Separately, `CircuitBreaker::reportFailure()` wraps its fenced
+`reportFailureFenced()` call — including its post-`saveIfVersion()` `emit()` —
+in `catch (BackendFailureException)`, while other throwables escape.) In
+`RateLimiterEngine`, emitter throwables do not have one uniform catch or
+propagation rule across all routes: on the atomic-recovery path
+(`$atomicRecovery`), `releaseSignals()` runs in `finally` inside the `try` block
+guarded by `catch (RateLimitConcurrencyException)` and
+`catch (BackendFailureException)` (other throwables propagate); on sequential
+`recoverAllOrNothing()`, direct non-atomic recovery, and `reportFailure()`
+inside the `BackendFailureException` catch block, `evaluate()` adds no extra
+catch around emitter throwables.
 
 For the official Redis store, a healthy `PING` is exactly `'PONG'` or exactly
 `true` (ext-redis `rawCommand()` representation, DEC-018); any other result is
@@ -927,8 +936,10 @@ minutes while `failClosedUntil <= now`):
   explicitly with a non-backend `RateLimiterException` **before** constructing
   or saving invalid transition state or emitting/holding transition signals
   (on a `HALF_OPEN` probe path, the earlier probe lease acquisition and probe
-  callback have already occurred and are not rolled back; on a held
-  `transactRequest()` path, deferred overlay writes remain unsaved).
+  callback have already occurred: on a direct/local path that lease is not
+  rolled back, while on a held `transactRequest()` path that attempt's deferred
+  overlay writes remain unsaved without implying a held lease became persistent
+  or rolling back earlier direct effects).
 * And MUST signal `FailureSignalDTO::TYPE_CB_RE_ENTRY_VIOLATION`
   (`CB_RE_ENTRY_VIOLATION`) to `FailureSignalEmitterInterface` for that guard
   activation (distinct from the `CRITICAL_RE_ENTRY_VIOLATION` reason recorded
@@ -936,37 +947,47 @@ minutes while `failClosedUntil <= now`):
 
 The active guard is authoritative regardless of whether the circuit state is
 `CLOSED`, `OPEN`, or `HALF_OPEN`. It prevents both health probes and normal
-backend evaluation. Guard denials return the remaining `failClosedUntil - now`
-as `Retry-After`; repeated requests do not reset the duration or re-invoke the
-activation signal.
+backend evaluation, and does not consume local fallback allowance. Guard
+denials return `max(1, failClosedUntil - now)` as `Retry-After` (floored at 1
+second in `guardResult()`); repeated requests do not reset the duration or
+re-invoke the activation signal.
 
 Transition signal boundaries (`DEC-015`, `DEC-031`, `DEC-041`, `DEC-051`):
-signal types correspond to actual transitions (`CB_OPENED` for `CLOSED → OPEN`
-or `HALF_OPEN → OPEN`, `CB_RE_ENTRY_VIOLATION` for guard activation, and
-`CB_RECOVERED` for `HALF_OPEN → CLOSED`), with delivery timing governed by the
-path taken:
+signal types represent transition events per their path (`CB_OPENED` for
+`CLOSED → OPEN` or `HALF_OPEN → OPEN`, `CB_RE_ENTRY_VIOLATION` for guard
+activation, and `CB_RECOVERED` for `HALF_OPEN → CLOSED`) and do not by
+themselves prove that a transition was persisted; delivery timing is governed
+by the path taken:
 
 * **Fenced `reportFailure()` (`DEC-031`):** signals are emitted only after
   `saveIfVersion()` returns `true`; exhausted CAS misses drop the failure
-  without emitting.
+  without emitting. Note that `reportFailure()` catches `BackendFailureException`
+  around `reportFailureFenced()` (continuing to the non-fenced/emergency path),
+  while other throwables escape.
 * **Held-signal recovery paths (`holdSignals()` / `releaseSignals()`):** used
   both on request-atomic persistent recovery steps (`transactRequest()`,
-  DEC-051 — released after commit or dropped if not committed) and on
-  `RateLimiterEngine::recoverAllOrNothing()`'s in-memory fallback rerun
-  (released when the local recovery step completes). `releaseSignals()` clears
-  the held buffer before iterating, so a throwing emitter stops remaining
-  signals in that batch.
+  DEC-051) and on `RateLimiterEngine::recoverAllOrNothing()`'s in-memory
+  fallback rerun. `releaseSignals($saved)` emits the held batch when `$saved`
+  is `true` (after a confirmed successful return from `transactRequest()` or
+  completion of the local rerun) and drops the held batch when `$saved` is
+  `false` (on error, conflict exhaustion, or a lost commit reply). Under
+  `DEC-051` §10 (`RequestAtomicStoreInterface`), a lost commit reply leaves an
+  unknown outcome, so a dropped held batch does not prove no persistent save
+  occurred, and no rollback is promised. `releaseSignals()` clears the held
+  buffer before iterating, so a throwing emitter stops remaining signals in
+  that batch.
 * **Direct non-held and emergency paths:** signals are emitted directly via
   `signal()`. In `enterOpen()`, non-held `CB_OPENED` / `CB_RE_ENTRY_VIOLATION`
   signals are emitted before `saveState()`, so signal invocation alone does not
   prove the transition was persisted; on `HALF_OPEN → CLOSED`, `saveState()`
-  runs before `signal(CB_RECOVERED)`. Inside `CircuitBreaker`, throwables from
-  `FailureSignalEmitterInterface::emit()` are not caught; in
-  `RateLimiterEngine`, atomic-recovery `releaseSignals()` sits inside outer
+  runs before `signal(CB_RECOVERED)`. Throwables from
+  `FailureSignalEmitterInterface::emit()` are not caught by
+  `attemptRecoveryProbe()` or `releaseSignals()`; in `RateLimiterEngine`,
+  atomic-recovery `releaseSignals()` sits inside outer
   `RateLimitConcurrencyException` / `BackendFailureException` handlers while
   sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
-  `reportFailure()` inside the `BackendFailureException` catch block do not
-  catch emitter throwables.
+  `reportFailure()` inside the `BackendFailureException` catch block add no
+  extra catch around emitter throwables.
 
 None of these paths promises global cluster-wide exactly-once delivery across
 worker crashes, emitter throws, or concurrent emergency instances.

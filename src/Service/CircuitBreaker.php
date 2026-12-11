@@ -209,14 +209,17 @@ class CircuitBreaker implements OwnedResources
      * - An explicit `false` result or typed `BackendFailureException` from
      *   `$probe` is an unhealthy probe (`false`); unknown exceptions, programming
      *   errors, `TypeError`, or a throwing `FailureSignalEmitterInterface::emit()`
-     *   are not caught by `CircuitBreaker` and propagate out of this method.
-     *   Whether a caller catches a throwable from `emit()` depends on the route:
-     *   in `RateLimiterEngine`, `releaseSignals()` on the atomic-recovery path
-     *   runs inside `try` guarded by `RateLimitConcurrencyException` and
-     *   `BackendFailureException` handlers (other throwables propagate), whereas
-     *   sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
-     *   `reportFailure()` inside the `BackendFailureException` handler do not
-     *   catch emitter throwables.
+     *   are not caught by `attemptRecoveryProbe()` or `releaseSignals()` and
+     *   propagate out of those methods. (Separately, in `reportFailure()`, the
+     *   fenced `reportFailureFenced()` call — including its post-`saveIfVersion()`
+     *   `emit()` — is wrapped in `catch (BackendFailureException)`, while other
+     *   throwables escape.) In `RateLimiterEngine`, `releaseSignals()` on the
+     *   atomic-recovery path runs inside `try` guarded by
+     *   `RateLimitConcurrencyException` and `BackendFailureException` handlers
+     *   (other throwables propagate), whereas sequential `recoverAllOrNothing()`,
+     *   direct non-atomic recovery, and `reportFailure()` inside the
+     *   `BackendFailureException` handler add no extra catch around emitter
+     *   throwables.
      * - A healthy probe from `OPEN` transitions to `HALF_OPEN` and returns
      *   `false` (the request stays degraded and no `CB_RECOVERED` is signaled).
      *   A healthy probe from `HALF_OPEN` closes the circuit, clears any remaining
@@ -234,8 +237,10 @@ class CircuitBreaker implements OwnedResources
      *                              `HALF_OPEN` probe is not representable as a native integer
      *                              (refused after the earlier lease acquisition and `$probe` call,
      *                              before constructing/saving invalid transition state or
-     *                              emitting/holding transition signals; does not roll back an
-     *                              already-acquired lease).
+     *                              emitting/holding transition signals; on a direct/local path
+     *                              the earlier acquired lease is not rolled back, while on a
+     *                              held `transactRequest()` path that attempt's deferred overlay
+     *                              writes remain unsaved without rolling back prior direct effects).
      */
     public function attemptRecoveryProbe(string $policyName, callable $probe): bool
     {
@@ -642,12 +647,15 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * T-5: release held transition signals when `$saved` is true (either after a
-     * committed request save or after an in-memory recovery step completed), or
-     * drop them when `$saved` is false. Clears the held buffer before iterating,
-     * so a throw from `FailureSignalEmitterInterface::emit()` stops emission of
-     * any remaining held signals in that batch; does not guarantee cluster-wide
-     * exactly-once delivery.
+     * T-5: release held transition signals when `$saved` is true (after a
+     * confirmed successful return from `transactRequest()` or after a completed
+     * in-memory recovery rerun), or drop them when `$saved` is false (on error,
+     * conflict exhaustion, or a lost commit reply — per DEC-051 unknown outcome,
+     * dropping a held batch does not prove no persistent save occurred). Clears
+     * the held buffer before iterating, so a throw from
+     * `FailureSignalEmitterInterface::emit()` stops emission of any remaining
+     * held signals in that batch; does not guarantee cluster-wide exactly-once
+     * delivery.
      */
     public function releaseSignals(bool $saved): void
     {

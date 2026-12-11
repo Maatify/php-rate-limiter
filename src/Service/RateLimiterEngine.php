@@ -386,24 +386,29 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         ScoreArithmetic::product($this->hostPolicy(fn() => $policy->getScoreDeltas())->access, $request->cost, 'access delta × command cost');
 
         // Circuit-breaker preflight happens before identity resolution and
-        // normal evaluation: an active guard denies with FAIL_CLOSED, while
-        // OPEN/HALF_OPEN observed at getState() enters recovery preflight
-        // (reading circuit state and, when eligible and leased, running the
-        // read-only health probe). Requests proceed to normal evaluation when
-        // attemptRecoveryProbe() returns true (either because loadState()
-        // observes an unguarded CLOSED state on the fast path, or because a
-        // leased HALF_OPEN probe closes the circuit) and stay degraded on
-        // bounded local fallback otherwise. An eligible probe without the
-        // additive lease capability, or an unrepresentable local lease/guard
-        // expiry, raises RateLimiterException and escapes generic fallback logic.
+        // normal evaluation: an active guard denies with FAIL_CLOSED (without
+        // consuming local fallback allowance, retryAfter floored at 1s). When
+        // getState() observes OPEN/HALF_OPEN, recovery preflight runs
+        // attemptRecoveryProbe() (reading circuit state and, when eligible and
+        // leased, running the read-only health probe), then re-checks the guard
+        // before testing the boolean permission return: an active guard returns
+        // guardResult() (FAIL_CLOSED, no fallback charge); true grants breaker
+        // permission to proceed to normal evaluation (either unguarded CLOSED
+        // on loadState() fast path or a leased HALF_OPEN probe closing the
+        // circuit — not a guarantee the request itself will complete); false
+        // routes to degradedResult() (where FAIL_OPEN/DEGRADED_MODE charge
+        // local fallback once on the final answer). An eligible probe without
+        // the additive lease capability, or an unrepresentable local
+        // lease/guard expiry, raises RateLimiterException and escapes generic
+        // fallback logic.
         if ($this->circuitBreaker->isReEntryGuardViolated($policyName)) {
             return $this->guardResult($policyName);
         }
 
         $state = $this->circuitBreaker->getState($policyName);
         $recovering = $state->state !== \Maatify\RateLimiter\DTO\FailureStateDTO::STATE_CLOSED;
-        // T-5 (DEC-051, superseding DEC-037): a recovery step (lease, state change) is saved with the request it belongs to, so a request that is
-        // rejected leaves it unsaved. Stores that cannot hold a request back keep the sequential writes.
+        // T-5 (DEC-051, superseding DEC-037): a recovery step's held writes (lease, state change) are saved with the request it belongs to, so a failed
+        // or rejected save attempt leaves them unsaved (a lost commit reply remains an unknown outcome). Stores that cannot hold a request back keep sequential writes.
         $requestStore = $recovering ? $this->pipeline->requestStore() : null;
         $atomicRecovery = !$this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore);
         $phase = 'before';

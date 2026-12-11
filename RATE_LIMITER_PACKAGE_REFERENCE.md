@@ -1135,15 +1135,20 @@ The package is only acceptable if tests prove:
 
 Circuit-breaker recovery uses the public `CLOSED`, `OPEN`, and `HALF_OPEN` states.
 When preflight observes an active fail-closed guard, the request is denied with
-`FAIL_CLOSED`; when preflight observes `OPEN` or `HALF_OPEN`, the request runs
+`FAIL_CLOSED` (`Retry-After` floored at `1` second, no local fallback allowance
+consumed); when preflight observes `OPEN` or `HALF_OPEN`, the request runs
 recovery preflight (reading circuit state and, when eligible and leased, running
 the read-only probe through `EvaluationPipeline::isBackendHealthy()`, which
 delegates only to `RateLimitStoreInterface::isHealthy()` and performs no score,
-block, budget, correlation, or device work) and proceeds to normal evaluation
-when `attemptRecoveryProbe()` returns `true` (either because `loadState()`
-observes an unguarded `CLOSED` state on the fast path, or because a leased
-`HALF_OPEN` probe closes the circuit) or remains degraded on bounded local
-fallback otherwise. `CircuitBreaker::attemptRecoveryProbe()`
+block, budget, correlation, or device work), after which the engine re-checks
+the guard before testing the permission return: an active guard denies with
+`FAIL_CLOSED` (no fallback charge), `true` grants breaker permission to proceed
+to normal evaluation (either because `loadState()` observes an unguarded
+`CLOSED` state on the fast path, or because a leased `HALF_OPEN` probe closes
+the circuit — not a guarantee that the request itself will complete), and
+`false` routes to the degraded decision (where `FAIL_CLOSED` consumes no local
+fallback allowance and `FAIL_OPEN` / `DEGRADED_MODE` use bounded local
+fallback). `CircuitBreaker::attemptRecoveryProbe()`
 returning `true` grants permission to proceed normally (including the unguarded
 `CLOSED` fast path without acquiring a lease or invoking the probe callback) and
 is not proof that a probe ran; `getState()` defaults to `CLOSED` on absent
@@ -1162,15 +1167,19 @@ an invalid local lease or invoking the probe callback; unrepresentable
 fail-closed guard expiry (`now + 600`) is refused explicitly with non-backend
 `RateLimiterException` before constructing/saving invalid transition state or
 emitting/holding transition signals (after any earlier probe lease acquisition
-and probe callback on a `HALF_OPEN` probe failure, without rolling back that
-earlier lease). The rolling re-entry guard has precedence over every circuit
-state (including `CLOSED`), suppresses probing and normal backend evaluation,
-returns the remaining guard duration as `Retry-After` (with
-`CRITICAL_RE_ENTRY_VIOLATION` in guard-denial result metadata), and signals
-`CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface` at guard activation
-(following DEC-031 fenced saves, held-signal release after committed request
-saves or completed in-memory recovery reruns, or direct non-held emission where
-`enterOpen()` signals before `saveState()` — without promising global
+and probe callback on a `HALF_OPEN` probe failure: on a direct/local path that
+lease is not rolled back, while on a held `transactRequest()` path that
+attempt's deferred overlay writes remain unsaved without rolling back prior
+direct effects). The rolling re-entry guard has precedence over every circuit
+state (including `CLOSED`), suppresses probing and normal backend evaluation
+without consuming local fallback allowance, returns `max(1, remaining)` as
+`Retry-After` (with `CRITICAL_RE_ENTRY_VIOLATION` in guard-denial result
+metadata), and signals `CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface`
+at guard activation (following DEC-031 fenced saves, held-signal release on
+confirmed successful return from `transactRequest()` or completed in-memory
+recovery reruns — where dropping a held batch does not prove no persistent save
+occurred on a lost commit reply per DEC-051 — or direct non-held emission where
+`enterOpen()` signals before `saveState()`, without promising global
 cluster-wide exactly-once delivery).
 
 ---

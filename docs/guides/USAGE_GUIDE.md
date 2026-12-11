@@ -754,17 +754,22 @@ the detailed contract.
 
 The engine consults the circuit breaker before resolving device identity or
 running normal evaluation. An active fail-closed guard returns a `FAIL_CLOSED`
-guard denial immediately; otherwise, when preflight observes `OPEN` or
+guard denial immediately (with `Retry-After` floored at `1` second and no local
+fallback allowance consumed). Otherwise, when preflight observes `OPEN` or
 `HALF_OPEN`, the request enters recovery preflight (reading circuit state and,
-when eligible and leased, running the read-only health probe) and proceeds to
-normal evaluation if `attemptRecoveryProbe()` returns `true` (either because
+when eligible and leased, running the read-only health probe), after which the
+engine re-checks the guard before testing the boolean permission return: an
+active guard returns `FAIL_CLOSED` without charging local fallback; `true`
+grants breaker permission to proceed to normal evaluation (either because
 `loadState()` observes an unguarded `CLOSED` state on the fast path, or because
-a leased `HALF_OPEN` probe closes the circuit) or stays degraded on the bounded
-local fallback otherwise. Persistent circuit state and probe leases
-follow the shared store supplied by the Host, whereas emergency fallback state
-and process-local probe leases (used during emergency/memory-only recovery or a
-typed `BackendFailureException` on lease acquisition) are scoped per
-`CircuitBreaker` instance and are never written back.
+a leased `HALF_OPEN` probe closes the circuit — not a guarantee that the request
+itself will complete); and `false` routes to the degraded decision (where
+`FAIL_CLOSED` consumes no local fallback allowance and `FAIL_OPEN` /
+`DEGRADED_MODE` use the bounded local fallback). Persistent circuit state and
+probe leases follow the shared store supplied by the Host, whereas emergency
+fallback state and process-local probe leases (used during emergency/memory-only
+recovery or a typed `BackendFailureException` on lease acquisition) are scoped
+per `CircuitBreaker` instance and are never written back.
 
 After the 300-second minimum `OPEN` duration, an eligible request requires
 `CircuitBreakerProbeStoreInterface` to attempt acquiring the 120-second probe
@@ -791,15 +796,20 @@ activating the fail-closed guard (`transitionAt + 600`) after an unhealthy
 `HALF_OPEN` probe (or on a trip) exceeds native PHP integer range,
 `CircuitBreaker` refuses explicitly with a non-backend `RateLimiterException`
 before constructing/saving invalid transition state or emitting/holding
-transition signals (without rolling back any earlier acquired lease or probe
-execution). The re-entry guard has precedence over every circuit state
-(including `CLOSED`), blocks both probing and normal backend evaluation, returns
-the remaining guard duration as `Retry-After` with `CRITICAL_RE_ENTRY_VIOLATION`
-in guard-denial result metadata, and signals `CB_RE_ENTRY_VIOLATION` to
-`FailureSignalEmitterInterface` at guard activation (following DEC-031 fenced
-saves, held-signal release after committed request saves or completed in-memory
-recovery reruns, or direct non-held emission where `enterOpen()` signals before
-`saveState()` — without promising global cluster-wide exactly-once delivery).
+transition signals (on a direct/local path any earlier acquired lease is not
+rolled back, while on a held `transactRequest()` path that attempt's deferred
+overlay writes remain unsaved without rolling back prior direct effects). The
+re-entry guard has precedence over every circuit state (including `CLOSED`),
+blocks both probing and normal backend evaluation without consuming local
+fallback allowance, returns `max(1, remaining)` as `Retry-After` with
+`CRITICAL_RE_ENTRY_VIOLATION` in guard-denial result metadata, and signals
+`CB_RE_ENTRY_VIOLATION` to `FailureSignalEmitterInterface` at guard activation
+(following DEC-031 fenced saves, held-signal release on confirmed successful
+return from `transactRequest()` or completed in-memory recovery reruns — where
+dropping a held batch does not prove no persistent save occurred on a lost
+commit reply per DEC-051 — or direct non-held emission where `enterOpen()`
+signals before `saveState()`, without promising global cluster-wide
+exactly-once delivery).
 
 ## Runnable Example
 
