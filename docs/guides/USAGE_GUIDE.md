@@ -754,11 +754,13 @@ the detailed contract.
 
 The engine consults the circuit breaker before resolving device identity or
 running normal evaluation. An active fail-closed guard returns a `FAIL_CLOSED`
-guard denial immediately; otherwise `OPEN` and `HALF_OPEN` requests run recovery
-preflight (reading circuit state and, when eligible and leased, running the
-read-only health probe) and either stay degraded on the bounded local fallback
-or — only when a leased `HALF_OPEN` probe closes the circuit — proceed to normal
-evaluation on that same request. Persistent circuit state and probe leases
+guard denial immediately; otherwise, when preflight observes `OPEN` or
+`HALF_OPEN`, the request enters recovery preflight (reading circuit state and,
+when eligible and leased, running the read-only health probe) and proceeds to
+normal evaluation if `attemptRecoveryProbe()` returns `true` (either because
+`loadState()` observes an unguarded `CLOSED` state on the fast path, or because
+a leased `HALF_OPEN` probe closes the circuit) or stays degraded on the bounded
+local fallback otherwise. Persistent circuit state and probe leases
 follow the shared store supplied by the Host, whereas emergency fallback state
 and process-local probe leases (used during emergency/memory-only recovery or a
 typed `BackendFailureException` on lease acquisition) are scoped per

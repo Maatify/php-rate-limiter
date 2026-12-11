@@ -209,9 +209,14 @@ class CircuitBreaker implements OwnedResources
      * - An explicit `false` result or typed `BackendFailureException` from
      *   `$probe` is an unhealthy probe (`false`); unknown exceptions, programming
      *   errors, `TypeError`, or a throwing `FailureSignalEmitterInterface::emit()`
-     *   are not caught by `CircuitBreaker` and propagate out of this method
-     *   (callers such as `RateLimiterEngine` may still wrap recovery in outer
-     *   `RateLimitConcurrencyException` / `BackendFailureException` handlers).
+     *   are not caught by `CircuitBreaker` and propagate out of this method.
+     *   Whether a caller catches a throwable from `emit()` depends on the route:
+     *   in `RateLimiterEngine`, `releaseSignals()` on the atomic-recovery path
+     *   runs inside `try` guarded by `RateLimitConcurrencyException` and
+     *   `BackendFailureException` handlers (other throwables propagate), whereas
+     *   sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
+     *   `reportFailure()` inside the `BackendFailureException` handler do not
+     *   catch emitter throwables.
      * - A healthy probe from `OPEN` transitions to `HALF_OPEN` and returns
      *   `false` (the request stays degraded and no `CB_RECOVERED` is signaled).
      *   A healthy probe from `HALF_OPEN` closes the circuit, clears any remaining
@@ -237,10 +242,13 @@ class CircuitBreaker implements OwnedResources
         $state = $this->loadState($policyName);
         $probeStartedAt = $this->clock->now()->getTimestamp();
 
-        // The persisted guard is authoritative inside the state machine too.
+        // The guard is authoritative inside the state machine too.
         // Check it before every recovery fast path and before the additive
-        // capability/lease boundaries so a guarded policy cannot probe or
-        // mutate state even when the caller bypasses Engine preflight.
+        // capability/lease boundaries so a guarded policy cannot acquire a
+        // lease, run a probe, or perform a state transition even when the
+        // caller bypasses Engine preflight (note that loadState() above may
+        // have already cleared quiescent pre-trip local state or a stale local
+        // lease on a successful persistent load).
         if ($state->failClosedUntil > $probeStartedAt) {
             return false;
         }
@@ -397,8 +405,9 @@ class CircuitBreaker implements OwnedResources
     }
 
     /**
-     * Enter OPEN exactly once for the current transition and activate the guard
-     * only when the third qualifying entry is observed.
+     * Enter OPEN for the current transition and activate the fail-closed guard
+     * whenever the pruned rolling re-entry history within `RE_ENTRY_WINDOW`
+     * exceeds `RE_ENTRY_LIMIT` while no guard is currently active (`$failClosedUntil <= $now`).
      *
      * @param array<int, int> $reEntries
      * @return array{array<int, int>, int}
@@ -422,8 +431,9 @@ class CircuitBreaker implements OwnedResources
      * The open transition without its side effects: the re-entry history, the fail-closed guard, and the signal types
      * to emit, in order (#185, F-185-18).
      *
-     * When the third qualifying re-entry activates the guard (`failClosedUntil <= $now`), checks that
-     * `$now + self::FAIL_CLOSED_DURATION` fits a native PHP integer before returning transition state or signals.
+     * Whenever the pruned rolling re-entry history within `RE_ENTRY_WINDOW` exceeds `RE_ENTRY_LIMIT` while no guard is
+     * currently active (`$failClosedUntil <= $now`), checks that `$now + self::FAIL_CLOSED_DURATION` fits a native PHP
+     * integer before returning transition state or signals.
      *
      * @param array<int, int> $reEntries
      *

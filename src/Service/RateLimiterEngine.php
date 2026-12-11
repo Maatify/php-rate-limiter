@@ -387,13 +387,15 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
 
         // Circuit-breaker preflight happens before identity resolution and
         // normal evaluation: an active guard denies with FAIL_CLOSED, while
-        // OPEN/HALF_OPEN requests run recovery preflight (reading circuit state
-        // and, when eligible and leased, running the read-only health probe)
-        // and either stay degraded on bounded local fallback or—only when a
-        // leased HALF_OPEN probe closes the circuit—proceed to normal
-        // evaluation. An eligible probe without the additive lease capability,
-        // or an unrepresentable local lease/guard expiry, raises
-        // RateLimiterException and escapes generic fallback logic.
+        // OPEN/HALF_OPEN observed at getState() enters recovery preflight
+        // (reading circuit state and, when eligible and leased, running the
+        // read-only health probe). Requests proceed to normal evaluation when
+        // attemptRecoveryProbe() returns true (either because loadState()
+        // observes an unguarded CLOSED state on the fast path, or because a
+        // leased HALF_OPEN probe closes the circuit) and stay degraded on
+        // bounded local fallback otherwise. An eligible probe without the
+        // additive lease capability, or an unrepresentable local lease/guard
+        // expiry, raises RateLimiterException and escapes generic fallback logic.
         if ($this->circuitBreaker->isReEntryGuardViolated($policyName)) {
             return $this->guardResult($policyName);
         }

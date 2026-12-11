@@ -1134,14 +1134,16 @@ The package is only acceptable if tests prove:
 - Failure semantics correctness (including circuit breaker constants and re-entry guard)
 
 Circuit-breaker recovery uses the public `CLOSED`, `OPEN`, and `HALF_OPEN` states.
-Outside `CLOSED`, an active fail-closed guard denies with `FAIL_CLOSED`, while
-`OPEN` and `HALF_OPEN` requests run recovery preflight (reading circuit state
-and, when eligible and leased, running the read-only probe through
-`EvaluationPipeline::isBackendHealthy()`, which delegates only to
-`RateLimitStoreInterface::isHealthy()` and performs no score, block, budget,
-correlation, or device work) and either remain degraded on bounded local
-fallback or — only when a leased `HALF_OPEN` probe closes the circuit — continue
-to normal evaluation on that same request. `CircuitBreaker::attemptRecoveryProbe()`
+When preflight observes an active fail-closed guard, the request is denied with
+`FAIL_CLOSED`; when preflight observes `OPEN` or `HALF_OPEN`, the request runs
+recovery preflight (reading circuit state and, when eligible and leased, running
+the read-only probe through `EvaluationPipeline::isBackendHealthy()`, which
+delegates only to `RateLimitStoreInterface::isHealthy()` and performs no score,
+block, budget, correlation, or device work) and proceeds to normal evaluation
+when `attemptRecoveryProbe()` returns `true` (either because `loadState()`
+observes an unguarded `CLOSED` state on the fast path, or because a leased
+`HALF_OPEN` probe closes the circuit) or remains degraded on bounded local
+fallback otherwise. `CircuitBreaker::attemptRecoveryProbe()`
 returning `true` grants permission to proceed normally (including the unguarded
 `CLOSED` fast path without acquiring a lease or invoking the probe callback) and
 is not proof that a probe ran; `getState()` defaults to `CLOSED` on absent

@@ -834,13 +834,15 @@ HALF_OPEN --second healthy probe after >=120s--> CLOSED
 HALF_OPEN --failed probe--> OPEN
 ```
 
-Normal shared-backend evaluation is allowed only while `CLOSED` (with no active
-fail-closed guard) or on the specific `HALF_OPEN` request whose leased healthy
-probe closes the circuit. Otherwise, `OPEN` and `HALF_OPEN` requests skip device
-resolution and normal pipeline evaluation and either return a `FAIL_CLOSED`
-guard denial (when the re-entry guard is active) or use the existing bounded
-local fallback; circuit-breaker preflight itself still reads circuit state and,
-when eligible and lease acquisition succeeds, runs the read-only health probe.
+Normal shared-backend evaluation proceeds when preflight observes an unguarded
+`CLOSED` state or when `attemptRecoveryProbe()` returns `true` (which occurs
+either because `loadState()` observes an unguarded `CLOSED` state on the fast
+path, or because a leased healthy `HALF_OPEN` probe closes the circuit).
+Otherwise, `OPEN` and `HALF_OPEN` requests skip device resolution and normal
+pipeline evaluation and either return a `FAIL_CLOSED` guard denial (when the
+re-entry guard is active) or use the existing bounded local fallback;
+circuit-breaker preflight itself still reads circuit state and, when eligible
+and lease acquisition succeeds, runs the read-only health probe.
 
 `CircuitBreaker::attemptRecoveryProbe()` returning `true` grants permission to
 proceed with normal evaluation — it is **not** proof that a health probe ran or
@@ -888,13 +890,17 @@ point. After a further 120 seconds, a second leased healthy probe changes
 emergency state/lease if emergency state is still present after `saveState()`),
 signals `CB_RECOVERED`, and returns `true` so that same request may continue
 through normal evaluation. An explicit `false` result or typed
-`BackendFailureException` is a failed probe. Inside `CircuitBreaker`, an
-unknown/untyped exception, programming error, `TypeError`, or a throwing
-`FailureSignalEmitterInterface::emit()` is not caught and propagates out of the
-breaker without being converted into failed-probe, circuit, or degraded
-semantics (in `RateLimiterEngine`, `releaseSignals()` runs in `finally` blocks
-within outer `RateLimitConcurrencyException` and `BackendFailureException`
-handlers).
+`BackendFailureException` is a failed probe. Inside `CircuitBreaker`, an unknown/untyped exception, programming error,
+`TypeError`, or a throwing `FailureSignalEmitterInterface::emit()` is not caught
+and propagates out of the breaker method without being converted into
+failed-probe, circuit, or degraded semantics. In `RateLimiterEngine`, emitter
+throwables do not have one uniform catch or propagation rule across all routes:
+on the atomic-recovery path (`$atomicRecovery`), `releaseSignals()` runs in
+`finally` inside the `try` block guarded by `catch (RateLimitConcurrencyException)`
+and `catch (BackendFailureException)` (other throwables propagate); on
+sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
+`reportFailure()` inside the `BackendFailureException` catch block, emitter
+throwables are not caught by `evaluate()`.
 
 For the official Redis store, a healthy `PING` is exactly `'PONG'` or exactly
 `true` (ext-redis `rawCommand()` representation, DEC-018); any other result is
@@ -954,7 +960,13 @@ path taken:
   `signal()`. In `enterOpen()`, non-held `CB_OPENED` / `CB_RE_ENTRY_VIOLATION`
   signals are emitted before `saveState()`, so signal invocation alone does not
   prove the transition was persisted; on `HALF_OPEN → CLOSED`, `saveState()`
-  runs before `signal(CB_RECOVERED)`.
+  runs before `signal(CB_RECOVERED)`. Inside `CircuitBreaker`, throwables from
+  `FailureSignalEmitterInterface::emit()` are not caught; in
+  `RateLimiterEngine`, atomic-recovery `releaseSignals()` sits inside outer
+  `RateLimitConcurrencyException` / `BackendFailureException` handlers while
+  sequential `recoverAllOrNothing()`, direct non-atomic recovery, and
+  `reportFailure()` inside the `BackendFailureException` catch block do not
+  catch emitter throwables.
 
 None of these paths promises global cluster-wide exactly-once delivery across
 worker crashes, emitter throws, or concurrent emergency instances.
