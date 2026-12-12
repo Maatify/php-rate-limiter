@@ -47,11 +47,29 @@ class LocalFallbackLimiter
     /** @var array<string, array<string, true>> */
     private static array $trackedSubjects = [];
 
-    /** @var array<string, array{createdAt: int, lifetime: int}> */
+    /**
+     * Retained solely for backward compatibility with existing reflection-based
+     * test-state resets; NOT consulted as an expiry authority. Counter expiry is
+     * governed exclusively by each counter's own `(createdAt, lifetime)` in
+     * {@see self::$counters}, and population membership in
+     * {@see self::$trackedSubjects} is reconciled directly against surviving
+     * counters in {@see self::gc()}.
+     *
+     * @var array<string, array{createdAt: int, lifetime: int}>
+     */
     private static array $trackedSubjectExpiries = [];
 
     /**
      * Evaluate and consume the process-local fallback window for the request.
+     *
+     * Precondition: callers pass a supported policy whose
+     * {@see FailureFallbackConfigurationDTO} (when provided via
+     * {@see FailureFallbackConfigurationProviderInterface}) has already been
+     * validated by DTO construction and {@see RateLimiterEngine} policy
+     * registration (DEC-011). This helper is NOT a policy/configuration
+     * validator and does not perform registration-time capability or
+     * configuration validation (which belongs to {@see RateLimiterEngine} and
+     * raises `RateLimiterException` on invalid configuration).
      *
      * When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`, this method delegates
      * to {@see self::evaluate()}, runs expired-entry GC, and mutates
@@ -66,14 +84,16 @@ class LocalFallbackLimiter
      * returns `null` without applying any fallback quota, so this method
      * returns `true`; that return value is not a `'FAIL_CLOSED'` allow
      * decision. When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'` and the
-     * policy has no valid bounded fallback configuration or no applicable rule
-     * for the request context, it denies conservatively (`false`) without
-     * consuming a counter.
+     * policy has no fallback configuration (`null`), an empty rule list, or no
+     * rule applicable to the request context, it denies conservatively
+     * (`false`) without consuming a counter.
      *
      * Each applicable rule in the policy's effective configuration is evaluated
-     * independently and namespaced by policy identity, so different reusable
-     * policies never share process-local counters even when their numeric
-     * values are identical.
+     * independently and namespaced by policy name
+     * (`BlockPolicyInterface::getName()`, DEC-011 / #262), so policies with
+     * different policy names never share process-local counters even when their
+     * numeric values are identical, whereas policies sharing the same policy
+     * name in one PHP process share one fallback namespace.
      */
     public static function check(ClockInterface $clock, BlockPolicyInterface $policy, string $mode, string $ip, ?string $accountId = null, string $ua = ''): bool
     {
@@ -82,6 +102,11 @@ class LocalFallbackLimiter
 
     /**
      * Evaluate and consume every applicable fallback rule once and return the Retry-After hint.
+     *
+     * Precondition: expects a supported policy whose fallback configuration
+     * (when present) satisfies DTO and {@see RateLimiterEngine} registration
+     * validation (DEC-011); this collaborator does not validate policy
+     * registration rules.
      *
      * Runs expired-entry GC on every call. Fallback quotas apply only when
      * `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`: for any other `$mode`
@@ -98,9 +123,9 @@ class LocalFallbackLimiter
      * that the next request is accepted. Each applicable rule's counter is
      * mutated/consumed exactly once per evaluation, so callers must use this
      * method instead of {@see self::check()} followed by a second query. When
-     * no valid bounded configuration or applicable rule exists for the request
-     * context, the conservative windowless denial (`60`) is returned and
-     * nothing is counted (#283).
+     * the policy has no fallback configuration (`null`), an empty rule list, or
+     * no rule applicable to the request context, the conservative windowless
+     * denial (`60`) is returned and nothing is counted (#283).
      *
      * @internal Runtime collaborator of {@see RateLimiterEngine}.
      *
@@ -239,6 +264,27 @@ class LocalFallbackLimiter
         return $now - $createdAt >= $lifetime;
     }
 
+    /**
+     * Collect expired counters and reconcile population membership against surviving counters.
+     *
+     * Invariant: every subject added to {@see self::$trackedSubjects} has its
+     * corresponding per-subject counter created in {@see self::$counters} during
+     * the same {@see self::incrementAndCheck()} call, and this method is the
+     * sole remover of entries from {@see self::$counters}.
+     *
+     * Expiry authority: each counter's own `(createdAt, lifetime)` in
+     * {@see self::$counters} is the sole expiry authority (DEC-015, D51).
+     *
+     * Fast path: when no counter expires in the first pass (`$expiredAny === false`),
+     * every tracked subject in {@see self::$trackedSubjects} still has a live
+     * counter in {@see self::$counters}, so membership reconciliation is skipped
+     * without scanning active populations. When one or more counters expire,
+     * membership is pruned per subject against surviving counters so expired
+     * subjects are reclaimed without forgetting still-active counters in
+     * mixed-window populations; an empty population (and its retained
+     * {@see self::$trackedSubjectExpiries} entry) is removed only once no
+     * tracked subjects remain in it.
+     */
     private static function gc(ClockInterface $clock): void
     {
         $now = $clock->now()->getTimestamp();

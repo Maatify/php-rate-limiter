@@ -543,8 +543,8 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 FAIL_OPEN MUST still be **bounded**:
 
-* Implementations MUST apply process-local coarse throttles (per PHP process, not an aggregated multi-worker node cap) on K1/K2,
-* with static caps defined below.
+* Implementations MUST apply process-local coarse throttles (per PHP process, not an aggregated multi-worker node cap) on the policy's required bounded dimensions (K1/K2 for `API_OVERUSE` / `FAIL_OPEN` policies),
+* using the official static preset caps defined in §4.3 for `ApiHeavyProtectionPolicy` or a valid Host-owned typed `FailureFallbackConfigurationDTO` (DEC-011) for a direct custom policy.
 
 ---
 
@@ -667,14 +667,14 @@ FAIL_OPEN
 * FAIL_OPEN MUST NOT escalate shared penalties
 * FAIL_OPEN MUST be observable
 
-**Mandatory Local Guardrails (v1.2.0):**
+**Mandatory Local Guardrails (v1.2.0 — official `ApiHeavyProtectionPolicy` preset):**
 
-Even in FAIL_OPEN, apply process-local coarse throttles (per PHP process, not aggregated across separate worker processes):
+Even in FAIL_OPEN, apply process-local coarse throttles (per PHP process, not aggregated across separate worker processes). For the official `ApiHeavyProtectionPolicy` (`API_OVERUSE` preset), the locked caps are:
 
 * Per `IP_PREFIX` (K1): max **120** requests per **minute**
 * Per `IP_PREFIX + UA` (K2): max **60** requests per **minute**
 
-These guardrails are best-effort, stored in static process-local memory, and do not require shared storage. Exceeding a guardrail returns `HARD_BLOCK` (block level 2, positive `retryAfter`, reason `fallback_limit_exceeded`) while `failureMode` remains `FAIL_OPEN`.
+Direct custom `FAIL_OPEN` / `API_OVERUSE` policies may declare their own positive bounded K1/K2 caps via a validated `FailureFallbackConfigurationDTO` (DEC-011) instead of reusing these preset numbers. These guardrails are best-effort, stored in static process-local memory, and do not require shared storage. Exceeding a guardrail returns `HARD_BLOCK` (block level 2, positive `retryAfter`, reason `fallback_limit_exceeded`) while `failureMode` remains `FAIL_OPEN`.
 
 **Forbidden:**
 
