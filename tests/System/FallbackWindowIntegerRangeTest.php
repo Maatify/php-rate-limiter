@@ -152,6 +152,40 @@ final class FallbackWindowIntegerRangeTest extends TestCase
         $this->assertNull(LocalFallbackLimiter::evaluate($clock, $second, 'DEGRADED_MODE', self::IP, 'acct', self::UA), 'the counter is collected at its own window end');
     }
 
+    public function testMixedWindowPopulationPreservesActiveCounterLifetimeAndOverflowAfterShortExpiry(): void
+    {
+        $longPolicy = $this->policy([[FailureFallbackDimensionEnum::ACCOUNT, 1, 90]]);
+        $shortPolicy = $this->policy([[FailureFallbackDimensionEnum::ACCOUNT, 1, 60]]);
+        $clock = new FixedClock('@10');
+
+        for ($i = 0; $i < 4095; $i++) {
+            $this->assertNull(LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'acct-' . $i, self::UA));
+        }
+        $this->assertNull(LocalFallbackLimiter::evaluate($clock, $shortPolicy, 'DEGRADED_MODE', self::IP, 'short-acct', self::UA));
+
+        // At t=60, the 60s subject expires while the 4095 90s counters remain active with 30s left.
+        $clock->setNow(new \DateTimeImmutable('@60'));
+        $this->assertNull(LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'replacement-acct', self::UA));
+        $this->assertSame(30, LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'acct-0', self::UA));
+
+        // 4097th+ unseen subjects share the conservative overflow bucket and stay bounded at 4096 tracked subjects.
+        $this->assertNull(LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'overflow-a', self::UA));
+        $this->assertSame(30, LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'overflow-b', self::UA));
+
+        $reflection = new \ReflectionClass(LocalFallbackLimiter::class);
+        /** @var array<string, array<string, true>> $tracked */
+        $tracked = $reflection->getProperty('trackedSubjects')->getValue();
+        /** @var array<string, mixed> $counters */
+        $counters = $reflection->getProperty('counters')->getValue();
+        $this->assertSame(4096, array_sum(array_map('count', $tracked)));
+        $this->assertCount(4097, $counters, '4096 tracked subject counters plus 1 overflow counter');
+
+        // At t=90, the 90s bucket expires and all previous counters and tracked entries are collected.
+        $clock->setNow(new \DateTimeImmutable('@90'));
+        $this->assertNull(LocalFallbackLimiter::evaluate($clock, $longPolicy, 'DEGRADED_MODE', self::IP, 'after-expiry', self::UA));
+        $this->assertSame([1], $this->counterValues());
+    }
+
     /**
      * @param list<array{FailureFallbackDimensionEnum, int, int}> $rules
      */

@@ -104,7 +104,8 @@ Each policy/dimension fallback population tracks at most 4096 active subjects.
 There is no active-entry eviction. Once full, previously unseen subjects share
 one conservative overflow bucket for the applicable window. The overflow
 bucket cannot create allowance or reset any tracked subject, and expired
-populations are collected during fallback activity.
+counters and their population membership are collected during fallback activity
+without evicting or forgetting still-active counters in the same population.
 
 A `fallback_limit_exceeded` denial (`HARD_BLOCK`, block level 2) reports
 `retryAfter` as the largest remaining fixed-window time among the fallback
@@ -527,7 +528,8 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 **Definition:**
 
-* The action is allowed.
+* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: when a process-local guardrail cap is exceeded—or when no valid applicable fallback rule exists—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN`).
+* Within the process-local guardrail budget, the action is allowed.
 * No shared counters are incremented.
 * No shared penalties are escalated.
 
@@ -541,7 +543,7 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 FAIL_OPEN MUST still be **bounded**:
 
-* Implementations MUST apply local coarse throttles (per node) on K1/K2,
+* Implementations MUST apply process-local coarse throttles (per PHP process, not an aggregated multi-worker node cap) on K1/K2,
 * with static caps defined below.
 
 ---
@@ -551,12 +553,12 @@ FAIL_OPEN MUST still be **bounded**:
 **Definition:**
 A temporary, explicit, and strictly bounded mode entered when the primary backend is unhealthy.
 
-DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**.
+DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**. `failureMode` is reported as `DEGRADED_MODE`, distinct from the final `decision` field: within the process-local fallback budget the action is `ALLOW`, and once a process-local fallback cap is exceeded (or when no valid applicable fallback rule exists) the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `DEGRADED_MODE`.
 
 **Core Properties:**
 
-* Time-bounded
-* Scope-bounded
+* Time-bounded (each process-local counter follows its own fixed-window lifetime and expires naturally at the end of its window; counters are never reset by successful requests or evicted while active)
+* Scope-bounded (process-local per PHP process, not aggregated across separate worker processes)
 * Non-persistent to shared stores
 * Observable
 * Exit is mandatory
@@ -583,7 +585,7 @@ FAIL_CLOSED
 If storage failures persist beyond a short bounded interval:
 
 * Enter `DEGRADED_MODE`
-* Apply coarse, local, in-memory limits:
+* Apply coarse, process-local, in-memory limits (per PHP process):
 
   * Per IP prefix (K1)
   * Per AccountID (K4) if resolvable
@@ -601,7 +603,7 @@ If storage failures persist beyond a short bounded interval:
 
 **Anti-Reset Guard (v1.2.0):**
 
-While in DEGRADED_MODE, the local in-memory counters MUST persist for the entire degraded epoch and MUST NOT reset on successful requests. This prevents “clean slate” harvesting within the same degraded period.
+While in DEGRADED_MODE, process-local in-memory counters MUST NOT reset on successful requests or be prematurely evicted while their fixed window is active (each counter naturally expires at the end of its own fixed window—e.g. 10 minutes for Login—and expired counters and their population membership are collected during fallback activity without forgetting still-active counters). This prevents “clean slate” harvesting within an active degraded window.
 
 **Explicit Guarantees:**
 
@@ -667,12 +669,12 @@ FAIL_OPEN
 
 **Mandatory Local Guardrails (v1.2.0):**
 
-Even in FAIL_OPEN, apply per-node coarse throttles:
+Even in FAIL_OPEN, apply process-local coarse throttles (per PHP process, not aggregated across separate worker processes):
 
 * Per `IP_PREFIX` (K1): max **120** requests per **minute**
 * Per `IP_PREFIX + UA` (K2): max **60** requests per **minute**
 
-These guardrails are best-effort and do not require shared storage.
+These guardrails are best-effort, stored in static process-local memory, and do not require shared storage. Exceeding a guardrail returns `HARD_BLOCK` (block level 2, positive `retryAfter`, reason `fallback_limit_exceeded`) while `failureMode` remains `FAIL_OPEN`.
 
 **Forbidden:**
 

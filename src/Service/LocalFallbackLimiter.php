@@ -51,9 +51,26 @@ class LocalFallbackLimiter
     private static array $trackedSubjectExpiries = [];
 
     /**
-     * Return whether the fallback window still permits the request.
+     * Evaluate and consume the process-local fallback window for the request.
      *
-     * Each rule in the policy's effective configuration is evaluated
+     * When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`, this method delegates
+     * to {@see self::evaluate()}, runs expired-entry GC, and mutates
+     * process-local fallback counters (consuming each applicable rule once). It
+     * is NOT a read-only pre-check, must not be used in a check-then-consume
+     * pattern, and is NOT a standalone final policy decision:
+     * {@see RateLimiterEngine} owns the final decision and handles
+     * `'FAIL_CLOSED'` without calling this service.
+     *
+     * When `$mode` is neither `'DEGRADED_MODE'` nor `'FAIL_OPEN'` (including
+     * `'FAIL_CLOSED'`), {@see self::evaluate()} performs expired-entry GC and
+     * returns `null` without applying any fallback quota, so this method
+     * returns `true`; that return value is not a `'FAIL_CLOSED'` allow
+     * decision. When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'` and the
+     * policy has no valid bounded fallback configuration or no applicable rule
+     * for the request context, it denies conservatively (`false`) without
+     * consuming a counter.
+     *
+     * Each applicable rule in the policy's effective configuration is evaluated
      * independently and namespaced by policy identity, so different reusable
      * policies never share process-local counters even when their numeric
      * values are identical.
@@ -64,17 +81,26 @@ class LocalFallbackLimiter
     }
 
     /**
-     * Evaluate every applicable rule once and return the Retry-After hint.
+     * Evaluate and consume every applicable fallback rule once and return the Retry-After hint.
      *
-     * Returns `null` when the request is permitted. When denied, returns the
-     * largest remaining fixed-window time, in seconds, among the dimensions
-     * that denied this same evaluation, assuming no further requests arrive.
-     * It is a wait hint, not a guarantee that the next request is accepted.
-     * Each rule's counter is consumed exactly once per evaluation, so callers
-     * must use this method instead of {@see self::check()} followed by a
-     * second query. A request is permitted only after at least one rule has
-     * been applied to it; when no rule applies the conservative windowless
-     * denial is returned and nothing is counted (#283).
+     * Runs expired-entry GC on every call. Fallback quotas apply only when
+     * `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`: for any other `$mode`
+     * (including `'FAIL_CLOSED'`), this method returns `null` without applying
+     * fallback rules or granting a `'FAIL_CLOSED'` allowance
+     * ({@see RateLimiterEngine} handles `'FAIL_CLOSED'` without calling this
+     * service).
+     *
+     * Within `'DEGRADED_MODE'` or `'FAIL_OPEN'`, returns `null` when the
+     * request is permitted (only after at least one rule has been applied and
+     * consumed). When denied, returns the largest remaining fixed-window time,
+     * in seconds, among the dimensions that denied this same evaluation,
+     * assuming no further requests arrive. It is a wait hint, not a guarantee
+     * that the next request is accepted. Each applicable rule's counter is
+     * mutated/consumed exactly once per evaluation, so callers must use this
+     * method instead of {@see self::check()} followed by a second query. When
+     * no valid bounded configuration or applicable rule exists for the request
+     * context, the conservative windowless denial (`60`) is returned and
+     * nothing is counted (#283).
      *
      * @internal Runtime collaborator of {@see RateLimiterEngine}.
      *
@@ -216,14 +242,24 @@ class LocalFallbackLimiter
     private static function gc(ClockInterface $clock): void
     {
         $now = $clock->now()->getTimestamp();
+        $expiredAny = false;
         foreach (self::$counters as $bucketKey => $counter) {
             if (self::hasExpired($now, $counter['createdAt'], $counter['lifetime'])) {
                 unset(self::$counters[$bucketKey]);
+                $expiredAny = true;
             }
         }
-        foreach (self::$trackedSubjects as $populationKey => $_subjects) {
-            $expiry = self::$trackedSubjectExpiries[$populationKey] ?? null;
-            if ($expiry === null || self::hasExpired($now, $expiry['createdAt'], $expiry['lifetime'])) {
+        if (!$expiredAny) {
+            return;
+        }
+        foreach (self::$trackedSubjects as $populationKey => $subjects) {
+            foreach ($subjects as $subject => $_) {
+                $bucketKey = "{$populationKey}:subject:" . hash('sha256', $subject);
+                if (!isset(self::$counters[$bucketKey])) {
+                    unset(self::$trackedSubjects[$populationKey][$subject]);
+                }
+            }
+            if (self::$trackedSubjects[$populationKey] === []) {
                 unset(self::$trackedSubjects[$populationKey]);
                 unset(self::$trackedSubjectExpiries[$populationKey]);
             }
