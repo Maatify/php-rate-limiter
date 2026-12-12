@@ -195,7 +195,6 @@ final class FamilyGuardsTest extends TestCase
 
         $ctx = self::context('198.51.100.77', 'acct-d102', 'dev-d102', known: true);
         $k4Key = FamilyLab::deriver()->derive('k4', 'login_protection', 'acct-d102', self::SECRET);
-        $k5Key = FamilyLab::deriver()->derive('k5', 'login_protection', 'acct-d102', self::SECRET, hash_hmac('sha256', 'dev-d102', self::SECRET));
 
         $u = $this->lab(AdmissionLaneEnum::U);
         $oracle = $this->lab(AdmissionLaneEnum::U, policy: $k5OnlyPolicy);
@@ -235,6 +234,8 @@ final class FamilyGuardsTest extends TestCase
         $oracleSoft = $oracle->result($ctx, 'fail');
         $nonUHard = $nonU->result($ctx, 'fail');
 
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_SOFT_BLOCK, $oracleSoft->decision);
+        self::assertSame(1, $oracleSoft->blockLevel);
         self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_SOFT_BLOCK, $uSoft->decision);
         self::assertSame(1, $uSoft->blockLevel);
         self::assertGreaterThan(15, $oracleSoft->retryAfter, 'K5 L1 decay horizon must exceed ladder duration (15s)');
@@ -250,12 +251,6 @@ final class FamilyGuardsTest extends TestCase
         self::assertSame(2, $nonUHard->blockLevel);
         self::assertSame(2, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($nonU->store, $k4Key)->checkBlock($k4Key)?->level);
 
-        // Active block TTL control on lane U: immediate check while K5 L1 block is active.
-        $uCheckDuringSoft = $u->result($ctx, 'check');
-        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_SOFT_BLOCK, $uCheckDuringSoft->decision);
-        self::assertSame(1, $uCheckDuringSoft->blockLevel);
-        self::assertGreaterThanOrEqual(15, $uCheckDuringSoft->retryAfter);
-
         // Failure 12 (+16s): K5 = 10 (L1 SOFT), K4 = 12 (L3 HARD).
         // Failure 13 (+16s): K5 = 12 (L2 HARD, decay retryAfter = 300s > ladder 60s), K4 = 15 (L3 HARD).
         $t += 16;
@@ -270,6 +265,8 @@ final class FamilyGuardsTest extends TestCase
         $uHard = $u->result($ctx, 'fail');
         $oracleHard = $oracle->result($ctx, 'fail');
 
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $oracleHard->decision);
+        self::assertSame(2, $oracleHard->blockLevel);
         self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $uHard->decision);
         self::assertSame(2, $uHard->blockLevel);
         self::assertGreaterThan(60, $oracleHard->retryAfter, 'K5 L2 decay horizon must exceed ladder duration (60s)');
@@ -279,6 +276,14 @@ final class FamilyGuardsTest extends TestCase
         self::assertNotNull($uK5HardBlock);
         self::assertSame(2, $uK5HardBlock->level);
         self::assertSame($u->clock->now()->getTimestamp() + 60, $uK5HardBlock->expiresAt, 'K5 L2 persistence duration must remain ladder 60s');
+
+        // Active HARD block remaining-TTL control (Decision Matrix §7.2): 10s into
+        // the 60s K5 L2 HARD block, an early check returns exact remaining TTL (50s).
+        $u->at($t + 10);
+        $uCheckDuringHard = $u->result($ctx, 'check');
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $uCheckDuringHard->decision);
+        self::assertSame(2, $uCheckDuringHard->blockLevel);
+        self::assertSame(50, $uCheckDuringHard->retryAfter);
     }
 
     public function testG5K4PHasItsOwnAccountKeyAndRuleAHasNoScope(): void

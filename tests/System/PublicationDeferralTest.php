@@ -304,16 +304,23 @@ final class PublicationDeferralTest extends TestCase
      */
     public function testD101DroppedK4InMixedHardAndSoftK5RecordsDeviceWatcherOnly(): void
     {
-        [$pipeline, $store, $correlation, $keys] = $this->mixedHardK4SoftK5Scenario();
+        $k5OnlyOracle = $this->k5OnlyHardK4SoftK5OracleRun();
+        [$pipeline, $store, $correlation, $keys, $clock] = $this->mixedHardK4SoftK5Scenario();
         $store->arm(PHP_INT_MAX, ScriptedPublicationRateLimitStore::AFTER_LOSS_LEVEL_DROP);
 
         $result = $this->mixedFailure($pipeline);
 
-        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $result->decision);
-        self::assertSame(1, $result->blockLevel);
-        self::assertGreaterThan(15, $result->retryAfter, 'K5 decay retry-after exceeds L1 ladder duration');
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $k5OnlyOracle->decision);
+        self::assertSame(1, $k5OnlyOracle->blockLevel);
+        self::assertSame(300, $k5OnlyOracle->retryAfter);
+        self::assertSame($k5OnlyOracle->decision, $result->decision);
+        self::assertSame($k5OnlyOracle->blockLevel, $result->blockLevel);
+        self::assertSame($k5OnlyOracle->retryAfter, $result->retryAfter, 'DEC-029 P3: surviving K5-only retryAfter must match independent K5-only oracle exactly');
         self::assertNull($result->metadata?->cause);
-        self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k5Key'])->checkBlock($keys['k5Key'])?->level);
+        $k5Block = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k5Key'])->checkBlock($keys['k5Key']);
+        self::assertNotNull($k5Block);
+        self::assertSame(1, $k5Block->level);
+        self::assertSame($clock->now()->getTimestamp() + 15, $k5Block->expiresAt);
         self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k4Key'])->checkBlock($keys['k4Key']));
         self::assertSame(0, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['accountWatcher'])->getWatchFlag($keys['accountWatcher']), 'K5-only SOFT after dropped K4 must not increment account watcher');
         self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['deviceWatcher'])->getWatchFlag($keys['deviceWatcher']), 'K5-only SOFT after dropped K4 must record once on device watcher');
@@ -382,12 +389,43 @@ final class PublicationDeferralTest extends TestCase
     }
 
     /**
-     * Prepare 10 failures on a known device (untrusted session) with zero prior
-     * watcher increments so failure #11 reaches K4 = 9 (HARD L2, lifecycle) and
-     * K5 = 8 (SOFT L1, decay retryAfter = 300 s > ladder 15 s) in one mixed
-     * candidate.
+     * Independent K5-only oracle for the eleventh failure of
+     * mixedHardK4SoftK5Scenario(): same keys, deltas, thresholds and clock
+     * steps with known-device allowance disabled so K4 never scores.
+     */
+    private function k5OnlyHardK4SoftK5OracleRun(): RateLimitResultDTO
+    {
+        $policy = new class extends LoginProtectionPolicy {
+            public function getKnownDeviceAccountAllowance(): ?int
+            {
+                return null;
+            }
+        };
+        $clock = new FixedClock();
+        $store = new InMemoryRateLimitStore($clock);
+        $pipeline = $this->pipeline($clock, $store);
+        for ($failure = 1; $failure <= 8; $failure++) {
+            $this->mixedFailure($pipeline, $policy);
+            if ($failure < 8) {
+                $clock->setNow($clock->now()->modify('+600 seconds'));
+            }
+        }
+        $this->mixedFailure($pipeline, $policy);
+        $this->mixedFailure($pipeline, $policy);
+        $clock->setNow($clock->now()->modify('+16 seconds'));
+
+        return $this->mixedFailure($pipeline, $policy);
+    }
+
+    /**
+     * Run 10 setup failures on a known device (untrusted session) to reach
+     * K4 = 6 and K5 = 6 in the store (failure #10 records a setup watcher
+     * event on the setup correlation store), then attach a fresh correlation
+     * store so failure #11's own watcher write delta starts from [0, 0] when
+     * K4 reaches 9 (HARD L2, lifecycle) and K5 reaches 8 (SOFT L1, decay
+     * retryAfter = 300 s > ladder 15 s) in one mixed candidate.
      *
-     * @return array{0: EvaluationPipeline, 1: ScriptedPublicationRateLimitStore, 2: StatefulInMemoryCorrelationStore, 3: array{k4Key: string, k5Key: string, accountWatcher: string, deviceWatcher: string}}
+     * @return array{0: EvaluationPipeline, 1: ScriptedPublicationRateLimitStore, 2: StatefulInMemoryCorrelationStore, 3: array{k4Key: string, k5Key: string, accountWatcher: string, deviceWatcher: string}, 4: FixedClock}
      */
     private function mixedHardK4SoftK5Scenario(): array
     {
@@ -417,7 +455,7 @@ final class PublicationDeferralTest extends TestCase
         $deriver = new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver('prod');
         $accountWatcher = $deriver->derive('aux.anti_equilibrium', 'login_protection', self::MIXED_ACCOUNT, 'test_secret');
         $deviceWatcher = $deriver->derive('aux.anti_equilibrium_device', 'login_protection', self::MIXED_ACCOUNT, 'test_secret', $fingerprint);
-        // Fresh correlation store for failure #11 so watcher counts start at [0, 0]
+        // Attach a fresh correlation store for failure #11 so its watcher delta starts at [0, 0]
         // while keeping the exact K4 = 6, K5 = 6 store state.
         $freshCorrelation = new StatefulInMemoryCorrelationStore($clock);
         $pipeline = $this->pipelineWithCorrelation($clock, $store, $freshCorrelation);
@@ -429,7 +467,7 @@ final class PublicationDeferralTest extends TestCase
             'deviceWatcher' => $deviceWatcher,
         ];
 
-        return [$pipeline, $store, $freshCorrelation, $keys];
+        return [$pipeline, $store, $freshCorrelation, $keys, $clock];
     }
 
     private function pipelineWithCorrelation(

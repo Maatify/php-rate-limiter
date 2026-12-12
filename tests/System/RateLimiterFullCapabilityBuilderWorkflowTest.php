@@ -677,4 +677,220 @@ final class RateLimiterFullCapabilityBuilderWorkflowTest extends TestCase
             'old-fingerprint',
         ];
     }
+
+    /**
+     * D102 System/E2E consumer witness: through the public RateLimiterBuilder
+     * and LoginProtectionAdmissionPolicy without passing any internal lane,
+     * an unproven request (no admission proof token -> internal lane U) with a
+     * mixed K4+K5 score_update must preserve K5's decay-derived retryAfter for
+     * both L1 SOFT and L2 HARD matching an independent K5-only Builder oracle,
+     * keep K5 persistence duration at the PenaltyLadder value, persist no K4
+     * block, and enforce exact early HARD remaining TTL (Decision Matrix §7.2).
+     */
+    public function testD102PublicBuilderAdmissionUnprovenFlowPreservesK5DecayRetryAfterAndHardBlockTtl(): void
+    {
+        $baseTs = 1_800_000_000;
+        $clock = new FixedClock('@' . $baseTs);
+        $oracleClock = new FixedClock('@' . $baseTs);
+        $store = new \Maatify\RateLimiter\Tests\Support\Admission\AdmissionInMemoryReferenceStore($clock);
+        $oracleStore = new \Maatify\RateLimiter\Tests\Support\Admission\AdmissionInMemoryReferenceStore($oracleClock);
+
+        $config = new RateLimiterConfig(
+            keySecret: 'd102-builder-key-secret',
+            fingerprintSecret: 'd102-builder-fp-secret',
+            environmentScope: 'prod',
+            bindingKeySecret: 'd102-builder-binding-secret',
+            admissionTrustDomain: 'd102-builder-trust-domain',
+            admissionStateSecret: str_repeat('s', RateLimiterConfig::MIN_ADMISSION_STATE_SECRET_BYTES),
+        );
+
+        $k5OnlyAdmissionPolicy = new class extends \Maatify\RateLimiter\Config\LoginProtectionPolicy implements \Maatify\RateLimiter\Config\AdmissionReservationPolicyInterface {
+            /** @return list<\Maatify\RateLimiter\Enum\PolicyCapabilityEnum> */
+            public function getCapabilities(): array
+            {
+                return [...parent::getCapabilities(), \Maatify\RateLimiter\Enum\PolicyCapabilityEnum::ADMISSION_RESERVATION];
+            }
+
+            public function getAdmissionHostMode(): \Maatify\RateLimiter\Enum\AdmissionHostModeEnum
+            {
+                return \Maatify\RateLimiter\Enum\AdmissionHostModeEnum::PRE_AND_OUT;
+            }
+
+            public function getAdmissionBudgetGroup(): string
+            {
+                return 'login';
+            }
+
+            public function getKnownDeviceAccountAllowance(): ?int
+            {
+                return null;
+            }
+        };
+
+        $runtime = (new RateLimiterBuilder($config, $store, $store->correlationStore(), new InMemoryCircuitBreakerStore(), new RecordingFailureSignalEmitter()))
+            ->withPolicy(new \Maatify\RateLimiter\Config\LoginProtectionAdmissionPolicy())
+            ->withClock($clock)
+            ->build();
+        self::assertInstanceOf(\Maatify\RateLimiter\Service\CompositeRateLimiterRuntime::class, $runtime);
+        $runtime->openAdmissionFence('login');
+        $oracleRuntime = (new RateLimiterBuilder($config, $oracleStore, $oracleStore->correlationStore(), new InMemoryCircuitBreakerStore(), new RecordingFailureSignalEmitter()))
+            ->withPolicy($k5OnlyAdmissionPolicy)
+            ->withClock($oracleClock)
+            ->build();
+        self::assertInstanceOf(\Maatify\RateLimiter\Service\CompositeRateLimiterRuntime::class, $oracleRuntime);
+        $oracleRuntime->openAdmissionFence('login');
+
+        $contextForIp = static fn(string $ip): RateLimitContextDTO => new RateLimitContextDTO(
+            $ip,
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+            'd102-e2e-account',
+            null,
+            'd102-e2e-device',
+            false,
+            [],
+            true,
+            null,
+            clientInstanceId: 'd102-e2e-device',
+        );
+
+        $setClocks = static function (int $offset) use ($baseTs, $clock, $oracleClock): void {
+            $now = new \DateTimeImmutable('@' . ($baseTs + $offset));
+            $clock->setNow($now);
+            $oracleClock->setNow($now);
+        };
+
+        $acquirePermit = static function (RateLimiterInterface $limiter, RateLimitContextDTO $ctx): string {
+            $pre = $limiter->limit($ctx, RateLimitCommand::checkOnly('login_protection'));
+            self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $pre->decision);
+            $permit = $pre->metadata?->permit;
+            self::assertNotNull($permit, 'Admission pre-check must issue a permit for the Host outcome call');
+
+            return $permit;
+        };
+
+        $failWithPermit = static function (RateLimiterInterface $limiter, RateLimitContextDTO $ctx) use ($acquirePermit): RateLimitResultDTO {
+            $permit = $acquirePermit($limiter, $ctx);
+
+            return $limiter->limit($ctx, new RateLimitCommand('login_protection', 1, false, true, false, $permit));
+        };
+
+        // Real PRE_AND_OUT Host flow: checkOnly -> permit -> recordFailure (no admission proof token -> internal lane U).
+        // Failures 1-8 exhaust the known-device allowance (8) while keeping K5 = 2 and refilling the unproven account bucket.
+        $t = 0;
+        for ($i = 1; $i <= 8; $i++) {
+            $setClocks($t);
+            $stepCtx = $contextForIp('198.51.' . (10 + $i) . '.10');
+            $failWithPermit($runtime, $stepCtx);
+            $failWithPermit($oracleRuntime, $stepCtx);
+            if ($i < 8) {
+                $t += 1800;
+            }
+        }
+        // Failures 9-10: K5 = 4, 6; K4 = 3, 6 (both ALLOW on lane U because K5 < 8).
+        for ($i = 9; $i <= 10; $i++) {
+            $stepCtx = $contextForIp('198.51.' . (10 + $i) . '.10');
+            $failWithPermit($runtime, $stepCtx);
+            $failWithPermit($oracleRuntime, $stepCtx);
+        }
+        $t += 16;
+
+        // Outcome 1 (Failure 11): K5 = 8 (L1 SOFT, decay retryAfter = 300s > ladder 15s), K4 = 9 (L2 HARD).
+        $setClocks($t);
+        $burstCtx = $contextForIp('198.51.88.10');
+        $uSoft = $failWithPermit($runtime, $burstCtx);
+        $oracleSoft = $failWithPermit($oracleRuntime, $burstCtx);
+
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $oracleSoft->decision);
+        self::assertSame(1, $oracleSoft->blockLevel);
+        self::assertSame(300, $oracleSoft->retryAfter);
+        self::assertSame($oracleSoft->decision, $uSoft->decision);
+        self::assertSame($oracleSoft->blockLevel, $uSoft->blockLevel);
+        self::assertSame($oracleSoft->retryAfter, $uSoft->retryAfter, 'Public Builder admission unproven flow must preserve K5 L1 decay retryAfter (300s), not ladder 15s');
+
+        $deriver = new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver('prod');
+        $resolvedDevice = (new DeviceIdentityResolver(new FingerprintHasher('d102-builder-fp-secret')))->resolve($burstCtx);
+        $k5Material = $resolvedDevice->deviceIdHash ?? $resolvedDevice->fingerprintHash;
+        self::assertNotNull($k5Material);
+        $k4Key = $deriver->derive('k4', 'login_protection', 'd102-e2e-account', 'd102-builder-key-secret');
+        $k5Key = $deriver->derive('k5', 'login_protection', 'd102-e2e-account', 'd102-builder-key-secret', $k5Material);
+
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $k4Key)->checkBlock($k4Key));
+        $k5SoftBlock = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $k5Key)->checkBlock($k5Key);
+        self::assertNotNull($k5SoftBlock);
+        self::assertSame(1, $k5SoftBlock->level);
+        self::assertSame($baseTs + $t + 15, $k5SoftBlock->expiresAt);
+
+        // Second independent account for L2 HARD (K5 = 12, decay retryAfter = 300s > ladder 60s) + early HARD remaining-TTL control:
+        // exhaust allowance (8), seed K5 = 6 and K4 = 6 via failures 9-10 on a fresh bucket, then issue 3 concurrent permits at K5 = 6.
+        $hardCtxForIp = static fn(string $ip): RateLimitContextDTO => new RateLimitContextDTO(
+            $ip,
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+            'd102-e2e-hard-account',
+            null,
+            'd102-e2e-hard-device',
+            false,
+            [],
+            true,
+            null,
+            clientInstanceId: 'd102-e2e-hard-device',
+        );
+        $ht = 0;
+        for ($i = 1; $i <= 8; $i++) {
+            $setClocks($ht);
+            $hCtx = $hardCtxForIp('198.51.' . (40 + $i) . '.10');
+            $failWithPermit($runtime, $hCtx);
+            $failWithPermit($oracleRuntime, $hCtx);
+            $ht += 1800;
+        }
+        // After +1800s from failure 8, unproven account bucket is full (4 tokens) and allowance is exhausted (8/8).
+        // Seed K5 = 6 and K4 = 6 at current timestamp, then issue 3 concurrent permits at K5 = 6 -> outcomes reach K5 = 8, 10, 12 (L2 HARD).
+        $setClocks($ht);
+        $hardBurstCtx = $hardCtxForIp('198.51.99.10');
+        $hardResolved = (new DeviceIdentityResolver(new FingerprintHasher('d102-builder-fp-secret')))->resolve($hardBurstCtx);
+        $hardK5Material = $hardResolved->deviceIdHash ?? $hardResolved->fingerprintHash;
+        self::assertNotNull($hardK5Material);
+        $hardK4Key = $deriver->derive('k4', 'login_protection', 'd102-e2e-hard-account', 'd102-builder-key-secret');
+        $hardK5Key = $deriver->derive('k5', 'login_protection', 'd102-e2e-hard-account', 'd102-builder-key-secret', $hardK5Material);
+        \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $hardK4Key)->mutateGenerationBoundScore($hardK4Key, null, null, 86400, 6);
+        \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $hardK5Key)->set($hardK5Key, 6, 86400);
+        \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($oracleStore, $hardK5Key)->set($hardK5Key, 6, 86400);
+
+        $permits = [
+            $acquirePermit($runtime, $hardBurstCtx),
+            $acquirePermit($runtime, $hardBurstCtx),
+            $acquirePermit($runtime, $hardBurstCtx),
+        ];
+        $oraclePermits = [
+            $acquirePermit($oracleRuntime, $hardBurstCtx),
+            $acquirePermit($oracleRuntime, $hardBurstCtx),
+            $acquirePermit($oracleRuntime, $hardBurstCtx),
+        ];
+
+        $runtime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $permits[0]));
+        $oracleRuntime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $oraclePermits[0]));
+        $runtime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $permits[1]));
+        $oracleRuntime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $oraclePermits[1]));
+
+        $uHard = $runtime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $permits[2]));
+        $oracleHard = $oracleRuntime->limit($hardBurstCtx, new RateLimitCommand('login_protection', 1, false, true, false, $oraclePermits[2]));
+
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $oracleHard->decision);
+        self::assertSame(2, $oracleHard->blockLevel);
+        self::assertSame(300, $oracleHard->retryAfter);
+        self::assertSame($oracleHard->decision, $uHard->decision);
+        self::assertSame($oracleHard->blockLevel, $uHard->blockLevel);
+        self::assertSame($oracleHard->retryAfter, $uHard->retryAfter, 'Public Builder admission unproven flow must preserve K5 L2 decay retryAfter (300s), not ladder 60s');
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $hardK4Key)->checkBlock($hardK4Key));
+        $k5HardBlock = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $hardK5Key)->checkBlock($hardK5Key);
+        self::assertNotNull($k5HardBlock);
+        self::assertSame(2, $k5HardBlock->level);
+        self::assertSame($baseTs + $ht + 60, $k5HardBlock->expiresAt);
+
+        // Early effective HARD remaining-TTL control (Decision Matrix §7.2): 10s into 60s K5 L2 HARD -> exact 50s.
+        $setClocks($ht + 10);
+        $checkDuringHard = $runtime->limit($hardBurstCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $checkDuringHard->decision);
+        self::assertSame(2, $checkDuringHard->blockLevel);
+        self::assertSame(50, $checkDuringHard->retryAfter);
+    }
 }
