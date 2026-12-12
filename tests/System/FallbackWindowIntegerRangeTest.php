@@ -186,6 +186,81 @@ final class FallbackWindowIntegerRangeTest extends TestCase
         $this->assertSame([1], $this->counterValues());
     }
 
+    public function testPublicRuntimePreservesMixedWindowActiveStateBoundsAndConsumerDecisionAfterShortExpiry(): void
+    {
+        $clock = new FixedClock('@10');
+        $longPolicy = $this->policy([[FailureFallbackDimensionEnum::ACCOUNT, 1, 90]]);
+        $shortPolicy = $this->policy([[FailureFallbackDimensionEnum::ACCOUNT, 1, 60]]);
+
+        $buildDegradedRuntime = function (BlockPolicyInterface $policy) use ($clock): \Maatify\RateLimiter\Service\CompositeRateLimiterRuntimeInterface {
+            $runtime = (new RateLimiterBuilder(
+                new RateLimiterConfig('mixed-window-key', 'mixed-window-fingerprint', 'prod'),
+                new OutageRateLimitStore(true, $clock),
+                new StatefulInMemoryCorrelationStore($clock),
+                new InMemoryCircuitBreakerStore(),
+                new RecordingFailureSignalEmitter(),
+            ))->withClock($clock)->withPolicy($policy)->build();
+
+            $tripContext = new RateLimitContextDTO(self::IP, self::UA, 'trip-acct');
+            $tripCommand = RateLimitCommand::checkOnly(self::POLICY);
+            for ($i = 0; $i < 3; $i++) {
+                $runtime->limit($tripContext, $tripCommand);
+            }
+
+            return $runtime;
+        };
+
+        $runtime90 = $buildDegradedRuntime($longPolicy);
+        $runtime60 = $buildDegradedRuntime($shortPolicy);
+        $this->resetFallbackState();
+
+        $command = RateLimitCommand::checkOnly(self::POLICY);
+
+        // At t=10: fill 4095 subjects via 90s runtime + 1 subject via 60s runtime in the same bucket-0 population.
+        for ($i = 0; $i < 4095; $i++) {
+            $allowed = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'acct-' . $i), $command);
+            $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $allowed->decision);
+            $this->assertSame('DEGRADED_MODE', $allowed->failureMode);
+        }
+        $shortAllowed = $runtime60->limit(new RateLimitContextDTO(self::IP, self::UA, 'short-acct'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $shortAllowed->decision);
+        $this->assertSame('DEGRADED_MODE', $shortAllowed->failureMode);
+
+        // At t=60: 60s subject expires while all 4095 90s subjects stay live until t=90 (30s remaining).
+        $clock->setNow(new \DateTimeImmutable('@60'));
+        $replacement = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'replacement-acct'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $replacement->decision);
+        $this->assertSame('DEGRADED_MODE', $replacement->failureMode);
+
+        // Existing live 90s subject retains its count and own-window Retry-After on the public consumer result.
+        $liveDenied = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'acct-0'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $liveDenied->decision);
+        $this->assertSame(2, $liveDenied->blockLevel);
+        $this->assertSame(30, $liveDenied->retryAfter);
+        $this->assertSame('DEGRADED_MODE', $liveDenied->failureMode);
+        $this->assertSame('fallback_limit_exceeded', $liveDenied->metadata?->cause);
+        $this->assertSame('fallback_limit_exceeded', $liveDenied->metadata->context?->reason);
+
+        // Unseen 4097th+ subjects must route to conservative overflow rather than expanding active tracked subjects.
+        $overflowAllowed = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'overflow-a'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $overflowAllowed->decision);
+        $this->assertSame('DEGRADED_MODE', $overflowAllowed->failureMode);
+
+        $overflowDenied = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'overflow-b'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $overflowDenied->decision);
+        $this->assertSame(2, $overflowDenied->blockLevel);
+        $this->assertSame(30, $overflowDenied->retryAfter);
+        $this->assertSame('DEGRADED_MODE', $overflowDenied->failureMode);
+        $this->assertSame('fallback_limit_exceeded', $overflowDenied->metadata?->cause);
+        $this->assertSame('fallback_limit_exceeded', $overflowDenied->metadata->context?->reason);
+
+        // At t=90: 90s window expires cleanly and normal allowance resumes on the next bucket.
+        $clock->setNow(new \DateTimeImmutable('@90'));
+        $afterExpiry = $runtime90->limit(new RateLimitContextDTO(self::IP, self::UA, 'acct-0'), $command);
+        $this->assertSame(RateLimitResultDTO::DECISION_ALLOW, $afterExpiry->decision);
+        $this->assertSame('DEGRADED_MODE', $afterExpiry->failureMode);
+    }
+
     /**
      * @param list<array{FailureFallbackDimensionEnum, int, int}> $rules
      */

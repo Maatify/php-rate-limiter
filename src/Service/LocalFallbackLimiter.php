@@ -26,6 +26,12 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  */
 class LocalFallbackLimiter
 {
+    /**
+     * Maximum number of distinct tracked subjects per fallback population
+     * (policy name, dimension, and window bucket) per DEC-015; active entries
+     * are never evicted, and unseen subjects at or above this cap share the
+     * population's conservative overflow bucket.
+     */
     private const MAX_TRACKED_SUBJECTS = 4096;
 
     /**
@@ -47,7 +53,14 @@ class LocalFallbackLimiter
      */
     private static array $counters = [];
 
-    /** @var array<string, array<string, true>> */
+    /**
+     * Per-population index of currently active tracked subjects
+     * (`populationKey => [subject => true]`), bounded by
+     * {@see self::MAX_TRACKED_SUBJECTS} and kept aligned with surviving
+     * per-subject counters in {@see self::$counters}.
+     *
+     * @var array<string, array<string, true>>
+     */
     private static array $trackedSubjects = [];
 
     /**
@@ -78,20 +91,34 @@ class LocalFallbackLimiter
      *
      * When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`, this method delegates
      * to {@see self::evaluate()}, runs expired-entry GC, and mutates
-     * process-local fallback counters (consuming each applicable rule once). It
-     * is NOT a read-only pre-check, must not be used in a check-then-consume
-     * pattern, and is NOT a standalone final policy decision:
-     * {@see RateLimiterEngine} owns the final decision and handles
-     * `'FAIL_CLOSED'` without calling this service.
+     * process-local fallback counters by incrementing every applicable rule
+     * once per call — consumption is unconditional for applicable rules and is
+     * NOT limited to allowed requests (denied calls still increment each
+     * applicable rule). It returns `true` only when at least one rule applies
+     * to the request context and every applicable rule remains within its limit
+     * after incrementing (`evaluate()` returns `null`); it returns `false` when
+     * any applicable rule exceeds its limit (`evaluate()` returns a positive
+     * `retryAfter`), or conservatively when the policy has no fallback
+     * configuration (`null`), an empty rule list, or no rule applicable to the
+     * request context (in which case nothing is counted). It is NOT a read-only
+     * pre-check, must not be used in a check-then-consume pattern, and is NOT a
+     * standalone final policy decision: {@see RateLimiterEngine} owns the final
+     * decision and handles `'FAIL_CLOSED'` without calling this service.
+     *
+     * Context inputs follow canonical package identity rules: `$ip` is
+     * normalized via {@see SourcePrefix::of()} for `IP_PREFIX` and
+     * `IP_PREFIX_NORMALIZED_USER_AGENT` rules; `$ua` (default `''`) is
+     * normalized via {@see DeviceIdentityResolver::normalizeUserAgent()} and
+     * still evaluates `IP_PREFIX_NORMALIZED_USER_AGENT` rules when empty; and
+     * `$accountId` is checked with {@see IdentityPresence::isPresent()}, so a
+     * `null` or blank account skips `ACCOUNT` rules (denying conservatively
+     * without counting if no other rule applies).
      *
      * When `$mode` is neither `'DEGRADED_MODE'` nor `'FAIL_OPEN'` (including
      * `'FAIL_CLOSED'`), {@see self::evaluate()} performs expired-entry GC and
      * returns `null` without applying any fallback quota, so this method
      * returns `true`; that return value is not a `'FAIL_CLOSED'` allow
-     * decision. When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'` and the
-     * policy has no fallback configuration (`null`), an empty rule list, or no
-     * rule applicable to the request context, it denies conservatively
-     * (`false`) without consuming a counter.
+     * decision.
      *
      * Each applicable rule in the policy's effective configuration is evaluated
      * independently and namespaced by policy name
@@ -121,17 +148,22 @@ class LocalFallbackLimiter
      * ({@see RateLimiterEngine} handles `'FAIL_CLOSED'` without calling this
      * service).
      *
-     * Within `'DEGRADED_MODE'` or `'FAIL_OPEN'`, returns `null` when the
-     * request is permitted (only after at least one rule has been applied and
-     * consumed). When denied, returns the largest remaining fixed-window time,
-     * in seconds, among the dimensions that denied this same evaluation,
-     * assuming no further requests arrive. It is a wait hint, not a guarantee
-     * that the next request is accepted. Each applicable rule's counter is
-     * mutated/consumed exactly once per evaluation, so callers must use this
-     * method instead of {@see self::check()} followed by a second query. When
-     * the policy has no fallback configuration (`null`), an empty rule list, or
-     * no rule applicable to the request context, the conservative windowless
-     * denial (`60`) is returned and nothing is counted (#283).
+     * Within `'DEGRADED_MODE'` or `'FAIL_OPEN'`, `$ip` is normalized via
+     * {@see SourcePrefix::of()}, `$ua` is normalized via
+     * {@see DeviceIdentityResolver::normalizeUserAgent()} (including when empty),
+     * and `ACCOUNT` rules apply only when {@see IdentityPresence::isPresent()}
+     * holds for `$accountId`. Every applicable rule's counter is incremented
+     * once per evaluation regardless of whether the request is allowed or
+     * denied, so callers must use this method instead of {@see self::check()}
+     * followed by a second query. Returns `null` only when at least one rule
+     * applied and all applied rules remained within their limits. When any
+     * applied rule exceeds its limit, returns the largest remaining
+     * fixed-window time, in seconds, among the dimensions that denied this same
+     * evaluation, assuming no further requests arrive (a wait hint, not a
+     * guarantee that the next request is accepted). When the policy has no
+     * fallback configuration (`null`), an empty rule list, or no rule
+     * applicable to the request context, the conservative windowless denial
+     * (`60`) is returned and nothing is counted (#283).
      *
      * @internal Runtime collaborator of {@see RateLimiterEngine}.
      *
@@ -207,6 +239,20 @@ class LocalFallbackLimiter
     }
 
     /**
+     * Admit or route a subject within its population bucket, increment its counter, and return any Retry-After hint.
+     *
+     * Sole creator of tracked-subject membership and counter state: when an
+     * unseen subject is admitted under {@see self::MAX_TRACKED_SUBJECTS} (no
+     * active-entry eviction), this method records the subject in
+     * {@see self::$trackedSubjects} and initializes its corresponding counter
+     * in {@see self::$counters} in the same call, establishing the pairing
+     * invariant relied on by {@see self::gc()}. Once the population reaches
+     * {@see self::MAX_TRACKED_SUBJECTS}, unseen subjects route to the shared
+     * conservative `overflow` counter without expanding tracked membership.
+     * Each counter retains the `(createdAt, lifetime)` recorded at creation
+     * for its entire window, even when another configuration of the same policy
+     * name accesses the same counter.
+     *
      * @return int<1, max>|null Remaining seconds of the denying window, or null when permitted.
      */
     private static function incrementAndCheck(ClockInterface $clock, string $population, string $subject, int $limit, int $window): ?int

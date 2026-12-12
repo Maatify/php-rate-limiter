@@ -63,9 +63,12 @@ direct custom reusable policy may instead compose its own bounded
 these presets; the package validates it identically (positive limit and
 window per rule, no duplicate dimension, and the capability-specific minimum
 dimensions below) and never infers it from `BudgetConfigDTO`, route names, or
-policy-name string matching. A policy without a valid bounded configuration
-is fail-closed during degraded evaluation and never receives an unbounded
-allowance. Fallback counters are namespaced by policy name
+policy-name string matching. Invalid fallback configurations (non-positive limit/window, duplicate dimension,
+or missing capability-required dimensions) are rejected at policy registration
+with `RateLimiterException` (DEC-011) and never enter fallback. A supported
+policy that declares no fallback configuration (`null`) or an empty rule list—or
+whose rules do not apply to the request context—is conservatively denied during
+degraded evaluation and never receives an unbounded allowance. Fallback counters are namespaced by policy name
 (`BlockPolicyInterface::getName()`), not by configuration content, so two
 policies with different policy names — even when they have numerically
 identical configurations, including a custom policy that happens to reuse an
@@ -113,9 +116,10 @@ dimensions that denied that same evaluation, assuming no further requests
 arrive. It is a wait hint, not a guarantee that the next request is accepted,
 and it is not a fixed value. Each dimension is consumed exactly once per
 evaluation. This applies identically to the typed backend-failure path and to
-the `OPEN`/`HALF_OPEN` degraded path. A degraded policy without a valid bounded
-configuration has no window to derive a reset from and remains denied with the
-historical `retryAfter` of 60. The same refusal applies when a configuration exists
+the `OPEN`/`HALF_OPEN` degraded path. A degraded policy that declares no fallback configuration (`null`) or an empty
+rule list has no window to derive a reset from and remains conservatively denied
+with the historical `retryAfter` of 60 (invalid configurations are rejected
+earlier at policy registration with `RateLimiterException`). The same refusal applies when a configuration exists
 but none of its rules applies to the request context (for example an `ACCOUNT`-only
 configuration and a request without an account): the fallback grants an allowance
 only after at least one rule has been applied to the request, so with none applied it
@@ -528,7 +532,7 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 **Definition:**
 
-* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: when a process-local guardrail cap is exceeded—or when no valid applicable fallback rule exists—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN`).
+* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: when a process-local guardrail cap is exceeded—or, for a policy evaluated without an applicable fallback rule, refused conservatively with `retryAfter = 60`—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN`; registered `FAIL_OPEN` policies are validated at registration to carry required bounded K1/K2 dimensions per DEC-011).
 * Within the process-local guardrail budget, the action is allowed.
 * No shared counters are incremented.
 * No shared penalties are escalated.
@@ -553,7 +557,7 @@ FAIL_OPEN MUST still be **bounded**:
 **Definition:**
 A temporary, explicit, and strictly bounded mode entered when the primary backend is unhealthy.
 
-DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**. `failureMode` is reported as `DEGRADED_MODE`, distinct from the final `decision` field: within the process-local fallback budget the action is `ALLOW`, and once a process-local fallback cap is exceeded (or when no valid applicable fallback rule exists) the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `DEGRADED_MODE`.
+DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**. `failureMode` is reported as `DEGRADED_MODE`, distinct from the final `decision` field: within the process-local fallback budget the action is `ALLOW`, and once a process-local fallback cap is exceeded—or when a supported policy has no declared fallback configuration (`null`), an empty rule list, or no rule applicable to the request context (conservative `retryAfter = 60`)—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `DEGRADED_MODE` (invalid configurations are rejected at policy registration with `RateLimiterException`).
 
 **Core Properties:**
 

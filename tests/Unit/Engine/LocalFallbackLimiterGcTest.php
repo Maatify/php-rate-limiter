@@ -23,16 +23,22 @@ class LocalFallbackLimiterGcTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->resetFallbackState();
+    }
 
+    protected function tearDown(): void
+    {
+        $this->resetFallbackState();
+        parent::tearDown();
+    }
+
+    private function resetFallbackState(): void
+    {
         $reflection = new \ReflectionClass(LocalFallbackLimiter::class);
 
-        $countersProperty = $reflection->getProperty('counters');
-        $countersProperty->setValue(null, []);
-        $trackedProperty = $reflection->getProperty('trackedSubjects');
-        $trackedProperty->setValue(null, []);
-        $expiryProperty = $reflection->getProperty('trackedSubjectExpiries');
-        $expiryProperty->setValue(null, []);
-
+        $reflection->getProperty('counters')->setValue(null, []);
+        $reflection->getProperty('trackedSubjects')->setValue(null, []);
+        $reflection->getProperty('trackedSubjectExpiries')->setValue(null, []);
     }
 
     public function testGcRemovesExpiredBucketsAndPreservesCurrentBuckets(): void
@@ -210,6 +216,28 @@ class LocalFallbackLimiterGcTest extends TestCase
         self::assertArrayNotHasKey($shortSubject, $trackedPopulation, 'Expired short-window subject must be reclaimed from population index.');
         self::assertCount(4096, $activeSubjectCounters, 'Active subject counters in the population must remain capped at 4096.');
         self::assertCount(4096, $trackedPopulation, 'Population index must stay aligned with the 4096 active subject counters.');
+
+        // Verify exact 1-to-1 correspondence between the reconciled population index and surviving per-subject counters.
+        $expectedTrackedSubjects = [];
+        $expectedCounterKeys = [];
+        for ($index = 0; $index < 4095; $index++) {
+            $subject = $namespace . ':account:acct-' . $index;
+            $expectedTrackedSubjects[] = $subject;
+            $expectedCounterKeys[] = $populationKey . ':subject:' . hash('sha256', $subject);
+        }
+        $replacementSubject = $namespace . ':account:replacement-4096th';
+        $expectedTrackedSubjects[] = $replacementSubject;
+        $expectedCounterKeys[] = $populationKey . ':subject:' . hash('sha256', $replacementSubject);
+
+        $actualTrackedSubjects = array_keys($trackedPopulation);
+        $actualCounterKeys = array_values($activeSubjectCounters);
+        sort($expectedTrackedSubjects);
+        sort($actualTrackedSubjects);
+        sort($expectedCounterKeys);
+        sort($actualCounterKeys);
+        self::assertSame($expectedTrackedSubjects, $actualTrackedSubjects, 'Reconciled population index must match the exact surviving 4095 subjects plus replacement.');
+        self::assertSame($expectedCounterKeys, $actualCounterKeys, 'Active per-subject counter keys must correspond 1-to-1 with tracked population members.');
+
         self::assertArrayHasKey($acct0BucketKey, $countersAt60);
         self::assertArrayHasKey($acct0Subject, $trackedPopulation);
         self::assertSame(['count' => 2, 'createdAt' => 10, 'lifetime' => 80], $countersAt60[$acct0BucketKey]);
