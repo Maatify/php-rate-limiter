@@ -110,20 +110,22 @@ bucket cannot create allowance or reset any tracked subject, and expired
 counters and their population membership are collected during fallback activity
 without evicting or forgetting still-active counters in the same population.
 
-A `fallback_limit_exceeded` denial (`HARD_BLOCK`, block level 2) reports
+A windowed `fallback_limit_exceeded` denial (`HARD_BLOCK`, block level 2) reports
 `retryAfter` as the largest remaining fixed-window time among the fallback
 dimensions that denied that same evaluation, assuming no further requests
 arrive. It is a wait hint, not a guarantee that the next request is accepted,
-and it is not a fixed value. Each dimension is consumed exactly once per
-evaluation. This applies identically to the typed backend-failure path and to
-the `OPEN`/`HALF_OPEN` degraded path. A degraded policy that declares no fallback configuration (`null`) or an empty
-rule list has no window to derive a reset from and remains conservatively denied
-with the historical `retryAfter` of 60 (invalid configurations are rejected
-earlier at policy registration with `RateLimiterException`). The same refusal applies when a configuration exists
-but none of its rules applies to the request context (for example an `ACCOUNT`-only
-configuration and a request without an account): the fallback grants an allowance
-only after at least one rule has been applied to the request, so with none applied it
-refuses with `retryAfter` 60 and consumes no counter (#283). Policies with at least one
+and it is not a fixed value. Each applicable rule/dimension is consumed exactly
+once per completed fallback evaluation (a rule that does not apply to the
+request context—such as `ACCOUNT` with no present account—consumes no counter).
+This applies identically to the typed backend-failure path and to
+the `OPEN`/`HALF_OPEN` degraded path. Distinct from windowed denials, a
+windowless conservative refusal (`retryAfter = 60`, consuming no counter, #283)
+applies when a supported degraded policy declares no fallback configuration
+(`null`), an empty rule list, or no rule applicable to the request context (for
+example an `ACCOUNT`-only configuration and a request without an account), or
+when `LocalFallbackLimiter` is invoked directly without an applicable rule
+(invalid configurations are rejected earlier at policy registration with
+`RateLimiterException`). Policies with at least one
 applicable rule, including the official presets (their `IP_PREFIX` rule always applies),
 are unchanged.
 
@@ -532,7 +534,7 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 **Definition:**
 
-* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: when a process-local guardrail cap is exceeded—or, for a policy evaluated without an applicable fallback rule, refused conservatively with `retryAfter = 60`—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN`; registered `FAIL_OPEN` policies are validated at registration to carry required bounded K1/K2 dimensions per DEC-011).
+* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: supported registered `FAIL_OPEN` policies are validated at registration to carry required bounded K1/K2 dimensions per DEC-011—both dimensions always apply—so the Engine returns `ALLOW` within the process-local guardrail budget and returns `HARD_BLOCK` at block level 2 with a positive windowed `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN` once a guardrail cap is exceeded; the windowless `retryAfter = 60` defensive refusal belongs to direct local evaluation without an applicable rule or to supported `DEGRADED_MODE` policies with no applicable rule, not to a registered `FAIL_OPEN` Engine policy).
 * Within the process-local guardrail budget, the action is allowed.
 * No shared counters are incremented.
 * No shared penalties are escalated.

@@ -105,14 +105,18 @@ class LocalFallbackLimiter
      * standalone final policy decision: {@see RateLimiterEngine} owns the final
      * decision and handles `'FAIL_CLOSED'` without calling this service.
      *
-     * Context inputs follow canonical package identity rules: `$ip` is
-     * normalized via {@see SourcePrefix::of()} for `IP_PREFIX` and
-     * `IP_PREFIX_NORMALIZED_USER_AGENT` rules; `$ua` (default `''`) is
-     * normalized via {@see DeviceIdentityResolver::normalizeUserAgent()} and
-     * still evaluates `IP_PREFIX_NORMALIZED_USER_AGENT` rules when empty; and
-     * `$accountId` is checked with {@see IdentityPresence::isPresent()}, so a
-     * `null` or blank account skips `ACCOUNT` rules (denying conservatively
-     * without counting if no other rule applies).
+     * Context inputs follow canonical public package identity semantics:
+     * `$ip` (client IP) is mapped to the canonical source-prefix scope for
+     * `IP_PREFIX` and `IP_PREFIX_NORMALIZED_USER_AGENT` rules; `$ua` (raw
+     * User-Agent, default `''`) is mapped to the canonical browser-major token
+     * (or canonical empty/unrecognized fallback token when empty or
+     * unrecognized), so `IP_PREFIX_NORMALIZED_USER_AGENT` rules still apply
+     * when `$ua` is `''`; and `$accountId` (`?string`, default `null`) follows
+     * the `RateLimitContextDTO` presence contract — `null` and `''` denote
+     * absence (skipping `ACCOUNT` rules, and denying conservatively without
+     * counting if no other rule applies), whereas every non-empty string
+     * (including `'0'`, with no whitespace trimming) is present and applies
+     * `ACCOUNT` rules.
      *
      * When `$mode` is neither `'DEGRADED_MODE'` nor `'FAIL_OPEN'` (including
      * `'FAIL_CLOSED'`), {@see self::evaluate()} performs expired-entry GC and
@@ -148,11 +152,13 @@ class LocalFallbackLimiter
      * ({@see RateLimiterEngine} handles `'FAIL_CLOSED'` without calling this
      * service).
      *
-     * Within `'DEGRADED_MODE'` or `'FAIL_OPEN'`, `$ip` is normalized via
-     * {@see SourcePrefix::of()}, `$ua` is normalized via
-     * {@see DeviceIdentityResolver::normalizeUserAgent()} (including when empty),
-     * and `ACCOUNT` rules apply only when {@see IdentityPresence::isPresent()}
-     * holds for `$accountId`. Every applicable rule's counter is incremented
+     * Within `'DEGRADED_MODE'` or `'FAIL_OPEN'`, `$ip` is mapped to the
+     * canonical source-prefix scope, `$ua` is mapped to the canonical
+     * browser-major token (or empty/unrecognized fallback token, including when
+     * `''`), and `ACCOUNT` rules apply only when `$accountId` is present per
+     * the `RateLimitContextDTO` presence contract (`null` and `''` are absent;
+     * every non-empty string, including `'0'` with no whitespace trimming, is
+     * present). Every applicable rule's counter is incremented
      * once per evaluation regardless of whether the request is allowed or
      * denied, so callers must use this method instead of {@see self::check()}
      * followed by a second query. Returns `null` only when at least one rule
