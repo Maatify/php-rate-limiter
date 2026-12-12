@@ -691,7 +691,7 @@ end
 if ARGV[2] == 'verify' then return 1 end
 -- #287 (DEC-045): Lua reads a key's expiry as a double, exact only below 2^53 ms, so such an expiry can neither be saved back to the millisecond nor
 -- proven unchanged by the fingerprint above. When the request writes anything, every key it read must be provably unchanged: one whose expiry is at or
--- above that range refuses the save here, after the fingerprints matched (a changed state is a conflict first, DEC-037), before the plan is validated (a
+-- above that range refuses the save here, after the fingerprints matched (a changed state is a conflict first, DEC-051, superseding DEC-037), before the plan is validated (a
 -- plan derived from a rounded value must not be judged) and before the first write. A request that writes nothing is not refused (reads, DEC-040).
 local __writes = false
 for _, entry in ipairs(__entries) do

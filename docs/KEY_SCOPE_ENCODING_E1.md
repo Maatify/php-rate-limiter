@@ -219,7 +219,7 @@ The physical key of every row is `maatify:rate-limiter:e1:{sha256(namespace)}:{f
 
 The reader reads K1–K5 scores and blocks, the pause state, the K4 budget, the micro-cap and the cooldown. It does not read
 the `aux` families or the `reentry-claim`; they have a writer only. (Request path: all writes of one request go through the
-overlay and one commit, DEC-037; the overlay and commit receive physical keys and are indifferent to how they were built.)
+overlay and one commit, DEC-051 (superseding DEC-037); the overlay and commit receive physical keys and are indifferent to how they were built.)
 
 ### 5.2 Set B — derivative: identity follows the E1 key; outer framing amended by DEC-047
 
@@ -291,7 +291,7 @@ exclusive request ownership of DEC-041 (`guarded()`) and the evaluation in the o
 **inside the store object**, and `transactRequest()` commits that one state. Sharing a Redis executor between two store
 objects does not join them: each would hold its own overlay and its own ownership, and a request that writes a K1 key
 (`v1`) and a K4 key (`e1`) would commit twice, so it could be saved in one layout and refused or lost in the other. That
-would break DEC-037's all-or-none save for exactly the requests E1 is for.
+would break the request-atomic all-or-none save (DEC-051, superseding DEC-037) for exactly the requests E1 is for.
 
 D-4 approved **(a)**, the **view bound to the E1 layout of the same store instance** exposed by
 `E1KeyspaceStoreInterface::e1Keyspace()`. The root and view share `requestState`, the ownership guard and
@@ -330,7 +330,7 @@ compared directly against a V2 runtime prior to `DEC-047`.)
     only for the states DEC-043 measured (DEC-043, Decision 2). E1 makes no wider claim for direct calls.
 - **Inventory and cleanup.** The two prefixes make "is this key E1 or V2" a prefix test for scans, metrics and operational
   tooling.
-- **Single node.** The same Redis 7+, single-node scope as DEC-037/042 applies; Redis Cluster is not studied.
+- **Single node.** The same Redis 7+, single-node scope as DEC-051 (superseding DEC-037)/DEC-042 applies; Redis Cluster is not studied.
 - **Custom stores.** A store or correlation store that is not E1-aware stores whatever string it receives under its own
   layout. Selecting E1 therefore requires an E1-capable store, and composition fails early otherwise (§8).
 
@@ -346,7 +346,7 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
   an E1 key** and is never read.
 - **Expiry.** The **logical** deadline and the **physical** lifetime are different things and are evidenced separately
   (DEC-016: logical deadlines are the caller's time plus a TTL; physical key lifetimes stay relative on the Redis clock;
-  the request overlay and commit use Redis `TIME` for physical expiry bookkeeping, DEC-037). E1 changes neither. Physical
+  the request overlay and commit use Redis `TIME` for physical expiry bookkeeping, DEC-051, superseding DEC-037). E1 changes neither. Physical
   evidence is taken from outside Lua with `PEXPIRETIME`; logical evidence is the stored deadline value read with `DUMP`
   or the family's own read. Three cases:
   1. **Logical deadline from caller-supplied time.** With the same injected time and TTL the stored `expiresAt` is
@@ -365,9 +365,9 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
   [DEC-045](decisions/DEC-045_REQUEST_SAVE_REFUSES_AN_EXPIRY_LUA_CANNOT_READ_EXACTLY.md) applies to both layouts.
   A writing request is refused before its first write when a key it read has an expiry Lua cannot compare exactly.
   Below 2^53 ms, a path that preserves the physical expiry saves it literally.
-- **Atomicity.** Every write remains one Lua script on the direct path or one overlay commit for a request (DEC-037, with
+- **Atomicity.** Every write remains one Lua script on the direct path or one overlay commit for a request (DEC-051, superseding DEC-037, with
   the ACL preflight of DEC-042 and the exclusive ownership of DEC-041). The overlay requires every key in `KEYS`; E1 keys
-  are declared like V2 keys. One request commit (one per attempt; a conflicting attempt saves nothing and the next attempt commits again, DEC-037) saves keys of both layouts together (K1 under `v1`, K4 under `e1`); this
+  are declared like V2 keys. One request commit (one per attempt; a conflicting attempt saves nothing and the next attempt commits again, DEC-051, superseding DEC-037) saves keys of both layouts together (K1 under `v1`, K4 under `e1`); this
   needs no new rule because the commit and the scripts treat physical keys as opaque.
 - **Time authority.** Unchanged: caller time where the capability receives it, Redis `TIME` only where DEC-016 allows it.
 

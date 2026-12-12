@@ -103,7 +103,7 @@ final class RedisFullCapabilityStore implements
     /** Maximum evaluations of one request before a persistent conflict is reported. */
     private const REQUEST_ATTEMPTS = 32;
 
-    /** Time a request may spend recalculating after a conflict, from the first conflict (DEC-037). */
+    /** Time a request may spend recalculating after a conflict, from the first conflict (DEC-051, superseding DEC-037). */
     private const DEFAULT_REQUEST_RETRY_BUDGET_MILLISECONDS = 500;
 
     private ?RedisAdmissionOperations $admission = null;
@@ -120,7 +120,7 @@ final class RedisFullCapabilityStore implements
     private ?\Throwable $requestOverlayFailure = null;
 
     /**
-     * DEC-044: the store this object is a layout view of, or null for the store itself. A view shares the request state, the ownership and
+     * DEC-046 (superseding DEC-044): the store this object is a layout view of, or null for the store itself. A view shares the request state, the ownership and
      * `transactRequest()` of its root, so both layouts are one transaction.
      */
     private ?self $root = null;
@@ -2497,7 +2497,7 @@ LUA;
      * runtime always passes its own `now` through the caller-time methods.
      *
      * `$requestRetryBudgetMilliseconds` bounds the wall time a request evaluated through `transactRequest()` may spend
-     * recalculating after its first conflict (DEC-037); a request always gets a second evaluation.
+     * recalculating after its first conflict (DEC-051, superseding DEC-037); a request always gets a second evaluation.
      */
     public function __construct(
         private readonly RedisCommandExecutorInterface $redis,
@@ -2547,14 +2547,14 @@ LUA;
         }
     }
 
-    /** DEC-044: the store this object belongs to; the store itself when it is not a view. */
+    /** DEC-046 (superseding DEC-044): the store this object belongs to; the store itself when it is not a view. */
     private function root(): self
     {
         return $this->root ?? $this;
     }
 
     /**
-     * DEC-044, E1 contract §6.2 (a): a view of this very store bound to the E1 layout. It is a clone that points back at the root, so it shares
+     * DEC-046 (superseding DEC-044), E1 contract §6.2 (a): a view of this very store bound to the E1 layout. It is a clone that points back at the root, so it shares
      * the root's request state, ownership claim and `transactRequest()`; only the physical-key function differs.
      */
     public function e1Keyspace(): static
@@ -3911,7 +3911,7 @@ LUA;
         AdmissionOutcomeDTO $outcome,
         int $now,
     ): AdmissionPermitClaimEnum {
-        // DEC-036 / DEC-037 item 7: the claim and the admission effects of an outcome are one atomic command of their own. It is
+        // DEC-036 / DEC-051 item 9 (superseding DEC-037 item 7): the claim and the admission effects of an outcome are one atomic command of their own. It is
         // never held back by a request overlay, so it stays claimed when the evaluation after it is rejected or recalculated,
         // also while the request holds a circuit recovery step (#258). The caller applies it once per request.
         return $this->outcomeAdmission()->claimAdmissionPermitWithOutcome($lane, $subject, $operation, $outcome, $now);
@@ -4079,7 +4079,7 @@ LUA;
      * A request with held writes is refused with a `request commit: … expiry beyond the exactly readable range …` error reply, and none of the held writes are saved, when
      * any key it read has a physical expiry at or above 2^53 milliseconds (DEC-045): Lua reads `PEXPIRETIME` as a double, which cannot hold that expiry
      * to the millisecond, so a key read under it can be neither saved back literally nor proven unchanged. The refusal comes after the fingerprint
-     * comparison, so a key whose state changed is still a conflict first (DEC-037), and before the write plan is validated and its first write.
+     * comparison, so a key whose state changed is still a conflict first (DEC-051, superseding DEC-037), and before the write plan is validated and its first write.
      * Reads, including the legacy lifecycle read (DEC-040), and a request that writes nothing are not affected. Any smaller expiry, and a key without
      * one, is saved exactly as it was.
      *
