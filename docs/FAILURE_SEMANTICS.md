@@ -63,13 +63,16 @@ direct custom reusable policy may instead compose its own bounded
 these presets; the package validates it identically (positive limit and
 window per rule, no duplicate dimension, and the capability-specific minimum
 dimensions below) and never infers it from `BudgetConfigDTO`, route names, or
-policy-name string matching. A policy without a valid bounded configuration
-is fail-closed during degraded evaluation and never receives an unbounded
-allowance. Fallback counters are namespaced by policy identity
+policy-name string matching. Invalid fallback configurations (non-positive limit/window, duplicate dimension,
+or missing capability-required dimensions) are rejected at policy registration
+with `RateLimiterException` (DEC-011) and never enter fallback. A supported
+policy that declares no fallback configuration (`null`) or an empty rule list—or
+whose rules do not apply to the request context—is conservatively denied during
+degraded evaluation and never receives an unbounded allowance. Fallback counters are namespaced by policy name
 (`BlockPolicyInterface::getName()`), not by configuration content, so two
-policies with numerically identical configurations — including a custom
-policy that happens to reuse an official preset's exact numbers — never
-share counters.
+policies with different policy names — even when they have numerically
+identical configurations, including a custom policy that happens to reuse an
+official preset's exact numbers — never share counters.
 
 Within one PHP process, runtimes built with the same policy name use one
 fallback namespace even when their `environmentScope` differs (DEC-011,
@@ -104,21 +107,25 @@ Each policy/dimension fallback population tracks at most 4096 active subjects.
 There is no active-entry eviction. Once full, previously unseen subjects share
 one conservative overflow bucket for the applicable window. The overflow
 bucket cannot create allowance or reset any tracked subject, and expired
-populations are collected during fallback activity.
+counters and their population membership are collected during fallback activity
+without evicting or forgetting still-active counters in the same population.
 
-A `fallback_limit_exceeded` denial (`HARD_BLOCK`, block level 2) reports
+A windowed `fallback_limit_exceeded` denial (`HARD_BLOCK`, block level 2) reports
 `retryAfter` as the largest remaining fixed-window time among the fallback
 dimensions that denied that same evaluation, assuming no further requests
 arrive. It is a wait hint, not a guarantee that the next request is accepted,
-and it is not a fixed value. Each dimension is consumed exactly once per
-evaluation. This applies identically to the typed backend-failure path and to
-the `OPEN`/`HALF_OPEN` degraded path. A degraded policy without a valid bounded
-configuration has no window to derive a reset from and remains denied with the
-historical `retryAfter` of 60. The same refusal applies when a configuration exists
-but none of its rules applies to the request context (for example an `ACCOUNT`-only
-configuration and a request without an account): the fallback grants an allowance
-only after at least one rule has been applied to the request, so with none applied it
-refuses with `retryAfter` 60 and consumes no counter (#283). Policies with at least one
+and it is not a fixed value. Each applicable rule/dimension is consumed exactly
+once per completed fallback evaluation (a rule that does not apply to the
+request context—such as `ACCOUNT` with no present account—consumes no counter).
+This applies identically to the typed backend-failure path and to
+the `OPEN`/`HALF_OPEN` degraded path. Distinct from windowed denials, a
+windowless conservative refusal (`retryAfter = 60`, consuming no counter, #283)
+applies when a supported degraded policy declares no fallback configuration
+(`null`), an empty rule list, or no rule applicable to the request context (for
+example an `ACCOUNT`-only configuration and a request without an account), or
+when `LocalFallbackLimiter` is invoked directly without an applicable rule
+(invalid configurations are rejected earlier at policy registration with
+`RateLimiterException`). Policies with at least one
 applicable rule, including the official presets (their `IP_PREFIX` rule always applies),
 are unchanged.
 
@@ -527,7 +534,8 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 **Definition:**
 
-* The action is allowed.
+* `failureMode` is reported as `FAIL_OPEN` (distinct from the final `decision` field: supported registered `FAIL_OPEN` policies are validated at registration to carry required bounded K1/K2 dimensions per DEC-011—both dimensions always apply—so the Engine returns `ALLOW` within the process-local guardrail budget and returns `HARD_BLOCK` at block level 2 with a positive windowed `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `FAIL_OPEN` once a guardrail cap is exceeded; the windowless `retryAfter = 60` defensive refusal belongs to direct local evaluation without an applicable rule or to supported `DEGRADED_MODE` policies with no applicable rule, not to a registered `FAIL_OPEN` Engine policy).
+* Within the process-local guardrail budget, the action is allowed.
 * No shared counters are incremented.
 * No shared penalties are escalated.
 
@@ -541,8 +549,8 @@ FAIL_CLOSED is allowed only for security-critical operations and MUST NOT persis
 
 FAIL_OPEN MUST still be **bounded**:
 
-* Implementations MUST apply local coarse throttles (per node) on K1/K2,
-* with static caps defined below.
+* Implementations MUST apply process-local coarse throttles (per PHP process, not an aggregated multi-worker node cap) on the policy's required bounded dimensions (K1/K2 for `API_OVERUSE` / `FAIL_OPEN` policies),
+* using the official static preset caps defined in §4.3 for `ApiHeavyProtectionPolicy` or a valid Host-owned typed `FailureFallbackConfigurationDTO` (DEC-011) for a direct custom policy.
 
 ---
 
@@ -551,12 +559,12 @@ FAIL_OPEN MUST still be **bounded**:
 **Definition:**
 A temporary, explicit, and strictly bounded mode entered when the primary backend is unhealthy.
 
-DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**.
+DEGRADED_MODE is **not FAIL_OPEN** and **not FAIL_CLOSED**. `failureMode` is reported as `DEGRADED_MODE`, distinct from the final `decision` field: within the process-local fallback budget the action is `ALLOW`, and once a process-local fallback cap is exceeded—or when a supported policy has no declared fallback configuration (`null`), an empty rule list, or no rule applicable to the request context (conservative `retryAfter = 60`)—the Engine returns `HARD_BLOCK` at block level 2 with a positive `retryAfter` and reason `fallback_limit_exceeded` while `failureMode` remains `DEGRADED_MODE` (invalid configurations are rejected at policy registration with `RateLimiterException`).
 
 **Core Properties:**
 
-* Time-bounded
-* Scope-bounded
+* Time-bounded (each process-local counter follows its own fixed-window lifetime and expires naturally at the end of its window; counters are never reset by successful requests or evicted while active)
+* Scope-bounded (process-local per PHP process, not aggregated across separate worker processes)
 * Non-persistent to shared stores
 * Observable
 * Exit is mandatory
@@ -583,7 +591,7 @@ FAIL_CLOSED
 If storage failures persist beyond a short bounded interval:
 
 * Enter `DEGRADED_MODE`
-* Apply coarse, local, in-memory limits:
+* Apply coarse, process-local, in-memory limits (per PHP process):
 
   * Per IP prefix (K1)
   * Per AccountID (K4) if resolvable
@@ -601,7 +609,7 @@ If storage failures persist beyond a short bounded interval:
 
 **Anti-Reset Guard (v1.2.0):**
 
-While in DEGRADED_MODE, the local in-memory counters MUST persist for the entire degraded epoch and MUST NOT reset on successful requests. This prevents “clean slate” harvesting within the same degraded period.
+While in DEGRADED_MODE, process-local in-memory counters MUST NOT reset on successful requests or be prematurely evicted while their fixed window is active (each counter naturally expires at the end of its own fixed window—e.g. 10 minutes for Login—and expired counters and their population membership are collected during fallback activity without forgetting still-active counters). This prevents “clean slate” harvesting within an active degraded window.
 
 **Explicit Guarantees:**
 
@@ -665,14 +673,14 @@ FAIL_OPEN
 * FAIL_OPEN MUST NOT escalate shared penalties
 * FAIL_OPEN MUST be observable
 
-**Mandatory Local Guardrails (v1.2.0):**
+**Mandatory Local Guardrails (v1.2.0 — official `ApiHeavyProtectionPolicy` preset):**
 
-Even in FAIL_OPEN, apply per-node coarse throttles:
+Even in FAIL_OPEN, apply process-local coarse throttles (per PHP process, not aggregated across separate worker processes). For the official `ApiHeavyProtectionPolicy` (`API_OVERUSE` preset), the locked caps are:
 
 * Per `IP_PREFIX` (K1): max **120** requests per **minute**
 * Per `IP_PREFIX + UA` (K2): max **60** requests per **minute**
 
-These guardrails are best-effort and do not require shared storage.
+Direct custom `FAIL_OPEN` / `API_OVERUSE` policies may declare their own positive bounded K1/K2 caps via a validated `FailureFallbackConfigurationDTO` (DEC-011) instead of reusing these preset numbers. These guardrails are best-effort, stored in static process-local memory, and do not require shared storage. Exceeding a guardrail returns `HARD_BLOCK` (block level 2, positive `retryAfter`, reason `fallback_limit_exceeded`) while `failureMode` remains `FAIL_OPEN`.
 
 **Forbidden:**
 
