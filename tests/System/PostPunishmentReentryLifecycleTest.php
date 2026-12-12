@@ -467,6 +467,71 @@ final class PostPunishmentReentryLifecycleTest extends TestCase
         self::assertSame(0, $circuitStore->saveCount());
     }
 
+    /**
+     * D100: when a K4 generation-bound mutation retries after a concurrent
+     * expiry/clear makes the authoritative lifecycle snapshot null, the retry
+     * must calculate from an empty base (0 + delta), not resurrect the earlier
+     * raw score snapshot.
+     */
+    public function testD100RetryAfterConcurrentExpiryUsesEmptyBaseInsteadOfStaleRawSnapshot(): void
+    {
+        $clock = new FixedClock();
+        $store = new class ($clock) extends InMemoryRateLimitStore {
+            public bool $armConflictExpiry = false;
+            public int $mutationAttempts = 0;
+
+            public function __construct(private readonly FixedClock $mutableClock)
+            {
+                parent::__construct($mutableClock);
+            }
+
+            public function mutateGenerationBoundScore(
+                string $currentKey,
+                ?string $previousKey,
+                ?GenerationBoundScoreStateDTO $expectedState,
+                int $ttlSeconds,
+                int $newValue,
+            ): \Maatify\RateLimiter\DTO\GenerationBoundScoreMutationDTO {
+                $this->mutationAttempts++;
+                if ($this->armConflictExpiry && $this->mutationAttempts === 1) {
+                    // Simulate concurrent expiry: advance clock past the 60s
+                    // logical expiry (elapsed = 61s < 600s account decay interval,
+                    // so decay = 0) before the retry re-reads null.
+                    $this->mutableClock->setNow($this->mutableClock->now()->modify('+61 seconds'));
+
+                    return new \Maatify\RateLimiter\DTO\GenerationBoundScoreMutationDTO(false, null);
+                }
+
+                return parent::mutateGenerationBoundScore($currentKey, $previousKey, $expectedState, $ttlSeconds, $newValue);
+            }
+        };
+
+        $engine = $this->engine($clock, [], $store);
+        $context = $this->context('d100-retry-account', 'd100-retry-device');
+
+        // Seed a live generation-bound K4 = 3 with 60s logical TTL.
+        $k4Key = (new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver('prod'))->derive('k4', 'login_protection', 'd100-retry-account', 'test_secret');
+        $seeded = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $k4Key)
+            ->mutateGenerationBoundScore($k4Key, null, null, 60, 3);
+        self::assertTrue($seeded->applied);
+
+        // Arm concurrent expiry on the next failure's first mutation attempt.
+        $store->mutationAttempts = 0;
+        $store->armConflictExpiry = true;
+
+        // Initial read observes raw K4 = 3; attempt 1 loses and clock advances +61s
+        // (logically expired, decay = 0); attempt 2 reads expected = null -> must
+        // write 0 + 3 = 3 (ALLOW), not resurrect 3 + 3 = 6 (SOFT_BLOCK).
+        $result = $engine->limit($context, RateLimitCommand::recordFailure('login_protection'));
+        self::assertSame(2, $store->mutationAttempts);
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $result->decision);
+
+        $state = $this->lifecycleState($engine, 'login_protection', 'd100-retry-account');
+        self::assertNotNull($state);
+        self::assertSame(3, $state->value);
+        self::assertSame(1, $state->generation);
+    }
+
     /** @param list<\Maatify\RateLimiter\Config\BlockPolicyInterface> $extraPolicies */
     private function engine(FixedClock $clock, array $extraPolicies = [], ?InMemoryRateLimitStore $store = null, ?InMemoryCircuitBreakerStore $circuitStore = null, ?string $previousSecret = null): RateLimiterEngine
     {

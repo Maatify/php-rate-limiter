@@ -4278,4 +4278,115 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
 
         self::fail('Malformed persisted Redis state was accepted.');
     }
+
+    /**
+     * D100: through the public RateLimiterBuilder on real Redis with a fixed
+     * caller clock, logically expired but physically live K4 state (Current or
+     * Previous across outer-secret rotation) must be treated as empty for
+     * pre-check and generation-bound mutation, while preserving live Current,
+     * live Previous read-only rotation, and legacy null-generation continuity.
+     */
+    public function testD100ExpiredPhysicallyLiveCurrentAndPreviousK4DoNotResurrectScoreInPipeline(): void
+    {
+        $baseTs = 1_800_000_000;
+        $clock = new FixedClock('@' . $baseTs);
+        $buildRuntime = fn(string $secret, ?string $previousSecret = null) => RateLimiterBuilder::fromFullCapabilityStore(
+            new RateLimiterConfig($secret, 'fp-d100', 'prod', previousKeySecret: $previousSecret),
+            $this->store,
+            new RecordingFailureSignalEmitter(),
+        )
+            ->withClock($clock)
+            ->build();
+
+        $deriver = new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver('prod');
+        $accountStore = $this->store->e1Keyspace();
+
+        // 1. Expired-but-physically-live Current K4 (60s logical TTL; caller clock jumps +61s < 600s decay interval so decay = 0):
+        // failure must start from 0 + 3 = 3 (ALLOW), NOT resurrect 3 + 3 = 6 (SOFT_BLOCK).
+        $runtime = $buildRuntime('secret-d100-cur');
+        $curCtx = new RateLimitContextDTO('203.0.113.55', 'TestAgent/1.0', 'd100-cur-user', ['screen' => '1920x1080']);
+        $curK4 = $deriver->derive('k4', 'login_protection', 'd100-cur-user', 'secret-d100-cur');
+
+        $seededCur = $accountStore->mutateGenerationBoundScoreAtMilliseconds($curK4, null, null, 60, 3, $baseTs . '000');
+        self::assertTrue($seededCur->applied);
+
+        // Advance caller clock past logical expiry (baseTs + 61) while Redis physical hash is still live (~60s real TTL).
+        $expiredTs = $baseTs + 61;
+        $clock->setNow(new \DateTimeImmutable('@' . $expiredTs));
+        self::assertSame(3, $accountStore->get($curK4)?->value, 'Physical raw hash must still be live in Redis');
+        self::assertNull($accountStore->readGenerationBoundScoreStateAtMilliseconds($curK4, null, $expiredTs . '000'));
+
+        $afterExpiredFailure = $runtime->limit($curCtx, RateLimitCommand::recordFailure('login_protection'));
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $afterExpiredFailure->decision, 'Logically expired K4 must not resurrect 3+3=6');
+        $afterReset = $this->store->e1Keyspace()->readGenerationBoundScoreStateAtMilliseconds($curK4, null, $expiredTs . '000');
+        self::assertNotNull($afterReset);
+        self::assertSame(3, $afterReset->value);
+        self::assertSame(1, $afterReset->generation);
+        self::assertSame($expiredTs + 86400, $afterReset->expiresAt);
+
+        // Pre-check on an expired-but-physically-live K4 score above threshold (value=6 >= L1=5, decay=0) must return ALLOW.
+        $precheckCtx = new RateLimitContextDTO('203.0.113.56', 'TestAgent/1.0', 'd100-precheck-user', ['screen' => '1920x1080']);
+        $precheckK4 = $deriver->derive('k4', 'login_protection', 'd100-precheck-user', 'secret-d100-cur');
+        self::assertTrue($accountStore->mutateGenerationBoundScoreAtMilliseconds($precheckK4, null, null, 60, 6, $baseTs . '000')->applied);
+        $clock->setNow(new \DateTimeImmutable('@' . $expiredTs));
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $runtime->limit($precheckCtx, RateLimitCommand::checkOnly('login_protection'))->decision, 'Pre-check must ignore logically expired K4');
+
+        // 2. Expired-but-physically-live Previous K4 across outer-secret rotation: Current starts fresh at 0 + 3 = 3, Previous untouched.
+        $clock->setNow(new \DateTimeImmutable('@' . $baseTs));
+        $oldRuntime = $buildRuntime('secret-d100-old');
+        $rotCtx = new RateLimitContextDTO('203.0.113.57', 'TestAgent/1.0', 'd100-rot-exp-user', ['screen' => '1920x1080']);
+        $oldK4 = $deriver->derive('k4', 'login_protection', 'd100-rot-exp-user', 'secret-d100-old');
+        $newK4 = $deriver->derive('k4', 'login_protection', 'd100-rot-exp-user', 'secret-d100-new');
+        self::assertTrue($accountStore->mutateGenerationBoundScoreAtMilliseconds($oldK4, null, null, 60, 3, $baseTs . '000')->applied);
+
+        $clock->setNow(new \DateTimeImmutable('@' . $expiredTs));
+        $rotatedRuntime = $buildRuntime('secret-d100-new', 'secret-d100-old');
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $rotatedRuntime->limit($rotCtx, RateLimitCommand::recordFailure('login_protection'))->decision, 'Expired Previous K4 must not resurrect 3+3=6 across rotation');
+        $newState = $accountStore->readGenerationBoundScoreStateAtMilliseconds($newK4, $oldK4, $expiredTs . '000');
+        self::assertNotNull($newState);
+        self::assertSame(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $newState->source);
+        self::assertSame(3, $newState->value);
+        self::assertSame(1, $newState->generation);
+        // Previous physical hash remains read-only (value still 3).
+        self::assertSame(3, $accountStore->get($oldK4)?->value);
+
+        // 3. Positive controls: live Current, live Previous across rotation, and legacy null-generation continuity.
+        $clock->setNow(new \DateTimeImmutable('@' . $baseTs));
+        $liveCtx = new RateLimitContextDTO('203.0.113.58', 'TestAgent/1.0', 'd100-live-user', ['screen' => '1920x1080']);
+        $liveK4 = $deriver->derive('k4', 'login_protection', 'd100-live-user', 'secret-d100-cur');
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $runtime->limit($liveCtx, RateLimitCommand::recordFailure('login_protection'))->decision);
+        $clock->setNow(new \DateTimeImmutable('@' . ($baseTs + 1)));
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $runtime->limit($liveCtx, RateLimitCommand::recordFailure('login_protection'))->decision);
+        $liveState = $accountStore->readGenerationBoundScoreStateAtMilliseconds($liveK4, null, ($baseTs + 1) . '000');
+        self::assertNotNull($liveState);
+        self::assertSame(6, $liveState->value);
+        self::assertSame(2, $liveState->generation);
+
+        // Live Previous across rotation: 3 (Previous, gen=1) + 3 = 6 (SOFT_BLOCK) written to Current gen=2; Previous read-only.
+        $clock->setNow(new \DateTimeImmutable('@' . $baseTs));
+        $liveRotCtx = new RateLimitContextDTO('203.0.113.59', 'TestAgent/1.0', 'd100-live-rot-user', ['screen' => '1920x1080']);
+        $liveOldK4 = $deriver->derive('k4', 'login_protection', 'd100-live-rot-user', 'secret-d100-old');
+        $liveNewK4 = $deriver->derive('k4', 'login_protection', 'd100-live-rot-user', 'secret-d100-new');
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $oldRuntime->limit($liveRotCtx, RateLimitCommand::recordFailure('login_protection'))->decision);
+        $clock->setNow(new \DateTimeImmutable('@' . ($baseTs + 1)));
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $rotatedRuntime->limit($liveRotCtx, RateLimitCommand::recordFailure('login_protection'))->decision);
+        $liveRotState = $accountStore->readGenerationBoundScoreStateAtMilliseconds($liveNewK4, $liveOldK4, ($baseTs + 1) . '000');
+        self::assertNotNull($liveRotState);
+        self::assertSame(GenerationBoundScoreStateDTO::SOURCE_CURRENT, $liveRotState->source);
+        self::assertSame(6, $liveRotState->value);
+        self::assertSame(2, $liveRotState->generation);
+        self::assertSame(3, $accountStore->get($liveOldK4)?->value);
+
+        // Legacy (null-generation) continuity: raw score=3 accumulates 3 + 3 = 6 (SOFT_BLOCK) and upgrades to gen=1.
+        $clock->setNow(new \DateTimeImmutable('@' . $baseTs));
+        $legacyCtx = new RateLimitContextDTO('203.0.113.60', 'TestAgent/1.0', 'd100-legacy-user', ['screen' => '1920x1080']);
+        $legacyK4 = $deriver->derive('k4', 'login_protection', 'd100-legacy-user', 'secret-d100-cur');
+        $accountStore->setAt($legacyK4, 3, 86400, $baseTs);
+        $clock->setNow(new \DateTimeImmutable('@' . ($baseTs + 1)));
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $runtime->limit($legacyCtx, RateLimitCommand::recordFailure('login_protection'))->decision);
+        $legacyState = $accountStore->readGenerationBoundScoreStateAtMilliseconds($legacyK4, null, ($baseTs + 1) . '000');
+        self::assertNotNull($legacyState);
+        self::assertSame(6, $legacyState->value);
+        self::assertSame(1, $legacyState->generation);
+    }
 }
