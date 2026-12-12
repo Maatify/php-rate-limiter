@@ -176,7 +176,7 @@ The following inventory describes the current public runtime types. Test and sup
 | `Maatify\RateLimiter\Config\BlockPolicyInterface` | Policy name, thresholds, score deltas, failure mode, and budget configuration. |
 | `Maatify\RateLimiter\Config\SimpleThrottlePolicyInterface` | Simple fixed-window policy contract: stable name, positive limit, positive interval in seconds; independent of `BlockPolicyInterface`. |
 | `Maatify\RateLimiter\Config\PolicyCapabilityProviderInterface` | Additive typed opt-in for the finite package-owned reusable capabilities. |
-| `Maatify\RateLimiter\Enum\PolicyCapabilityEnum` | `CREDENTIAL_SPRAY`, `DISTRIBUTED_ACCOUNT`, `TRUSTED_AUTHENTICATION`, and `API_OVERUSE`. |
+| `Maatify\RateLimiter\Enum\PolicyCapabilityEnum` | `CREDENTIAL_SPRAY`, `DISTRIBUTED_ACCOUNT`, `TRUSTED_AUTHENTICATION`, `API_OVERUSE`, and opt-in authentication-related `ADMISSION_RESERVATION` (DEC-024; requires `AdmissionReservationPolicyInterface`, cannot be combined with `API_OVERUSE`, not declared by the three default presets; see Admission Reservation below). |
 | `Maatify\RateLimiter\Config\FailureFallbackConfigurationProviderInterface` | DEC-011 typed declaration of the effective bounded backend-failure fallback configuration; shared by official presets and direct custom policies. |
 | `Maatify\RateLimiter\Enum\FailureFallbackDimensionEnum` | `ACCOUNT`, `IP_PREFIX`, and `IP_PREFIX_NORMALIZED_USER_AGENT`; the finite fallback rule scopes. |
 | `Maatify\RateLimiter\Enum\FailureFallbackProfileEnum` | Internal package-owned factory (`AUTHENTICATION_PRIMARY`, `AUTHENTICATION_STEP_UP`, `API_OVERUSE`) resolved by the official policies into the generic configuration below; not part of the provider contract itself. |

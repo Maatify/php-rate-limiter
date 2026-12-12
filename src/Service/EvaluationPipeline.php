@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\Service;
 
+use Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy;
 use Maatify\RateLimiter\Config\BlockPolicyInterface;
 use Maatify\RateLimiter\Enum\AdmissionLaneEnum;
 use Maatify\RateLimiter\Enum\PolicyCapabilityEnum;
@@ -2124,7 +2125,7 @@ class EvaluationPipeline
                 if ($thresholdsDto) {
                     // Check each represented threshold once. Equal threshold
                     // values imply the highest represented level.
-                    foreach ($this->normalizedWatchThresholds($thresholdsDto) as $thresh => $impliedLevel) {
+                    foreach ($this->normalizedWatchThresholds($thresholdsDto, $keyType, $policy) as $thresh => $impliedLevel) {
                         if ($newScore == $thresh - 1) {
                             $wKey = "watch:{$key}";
                             $flags = CallerTimeStore::incrementWatchFlag($this->correlationStore, $wKey, 1800, $this->clock->now());
@@ -3553,13 +3554,86 @@ class EvaluationPipeline
     }
 
     /**
+     * Per-class reflection cache tracking whether an `ApiHeavyProtectionPolicy` class inherits
+     * `ApiHeavyProtectionPolicy::getScoreThresholds()` unmodified rather than overriding it.
+     *
+     * @var array<class-string<ApiHeavyProtectionPolicy>, bool>
+     */
+    private static array $officialApiHeavyThresholdClasses = [];
+
+    /**
+     * Determine whether `$policy` uses the unmodified official `ApiHeavyProtectionPolicy::getScoreThresholds()`.
+     *
+     * Method declaring-class ownership (rather than `instanceof` or policy name alone) preserves
+     * subclasses that override `getScoreThresholds()` with custom levels, while still covering
+     * subclasses that only override metadata such as `getName()`.
+     */
+    private function usesOfficialApiHeavyThresholds(ApiHeavyProtectionPolicy $policy): bool
+    {
+        $class = $policy::class;
+        if (! isset(self::$officialApiHeavyThresholdClasses[$class])) {
+            $declaringClass = (new \ReflectionMethod($policy, 'getScoreThresholds'))
+                ->getDeclaringClass()
+                ->getName();
+            self::$officialApiHeavyThresholdClasses[$class] = $declaringClass === ApiHeavyProtectionPolicy::class;
+        }
+
+        return self::$officialApiHeavyThresholdClasses[$class];
+    }
+
+    /**
+     * Return true only for the official `ApiHeavyProtectionPolicy` disabled-level sentinels:
+     * `k2` L2/L3 and `k3` L3 carrying `PHP_INT_MAX` when `getScoreThresholds()` is inherited.
+     *
+     * Enabled official thresholds (including explicit `PHP_INT_MAX` constructor overrides on
+     * `k1`, `k2` L1, or `k3` L1/L2) and any custom or overridden policy thresholds return false
+     * so they remain reachable in `determineLevel()`.
+     */
+    private function isDisabledOfficialApiHeavyLevel(
+        BlockPolicyInterface $policy,
+        string $keyType,
+        int $level,
+        int $threshold,
+    ): bool {
+        if ($threshold !== PHP_INT_MAX || ! $policy instanceof ApiHeavyProtectionPolicy) {
+            return false;
+        }
+
+        if (! $this->usesOfficialApiHeavyThresholds($policy)) {
+            return false;
+        }
+
+        return ($keyType === 'k2' && ($level === 2 || $level === 3))
+            || ($keyType === 'k3' && $level === 3);
+    }
+
+    /**
+     * Map each watchable threshold value to the highest level it implies.
+     *
+     * For inherited official `ApiHeavyProtectionPolicy` thresholds, only the locked disabled
+     * sentinels (`k2` L2/L3, `k3` L3) are excluded, so an enabled official threshold configured
+     * at `PHP_INT_MAX` still participates in WATCH consistently with `determineLevel()`.
+     * For custom policies and overriding subclasses, `PHP_INT_MAX` continues to be skipped in
+     * WATCH (preserving existing baseline WATCH behavior) while remaining a valid reachable
+     * threshold in `determineLevel()`.
+     *
      * @return array<int, int>
      */
-    private function normalizedWatchThresholds(ScoreThresholdsDTO $thresholds): array
-    {
+    private function normalizedWatchThresholds(
+        ScoreThresholdsDTO $thresholds,
+        string $keyType,
+        BlockPolicyInterface $policy,
+    ): array {
+        $usesOfficialApiHeavyThresholds = $policy instanceof ApiHeavyProtectionPolicy
+            && $this->usesOfficialApiHeavyThresholds($policy);
+
         $levelsByThreshold = [];
         foreach ([1 => $thresholds->l1, 2 => $thresholds->l2, 3 => $thresholds->l3] as $level => $threshold) {
-            if ($threshold === PHP_INT_MAX) {
+            if ($usesOfficialApiHeavyThresholds) {
+                if ($this->isDisabledOfficialApiHeavyLevel($policy, $keyType, $level, $threshold)) {
+                    continue;
+                }
+            } elseif ($threshold === PHP_INT_MAX) {
                 continue;
             }
 
@@ -3576,10 +3650,10 @@ class EvaluationPipeline
             return 0;
         }
 
-        if ($score >= $dto->l3) {
+        if (! $this->isDisabledOfficialApiHeavyLevel($policy, $keyType, 3, $dto->l3) && $score >= $dto->l3) {
             return 3;
         }
-        if ($score >= $dto->l2) {
+        if (! $this->isDisabledOfficialApiHeavyLevel($policy, $keyType, 2, $dto->l2) && $score >= $dto->l2) {
             return 2;
         }
         if ($score >= $dto->l1) {

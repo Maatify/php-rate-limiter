@@ -29,12 +29,19 @@ same-name replacement. They do not grant reusable security behavior.
 
 Custom policies may implement the additive typed
 `PolicyCapabilityProviderInterface` and return package-owned
-`PolicyCapabilityEnum` values: `CREDENTIAL_SPRAY`, `DISTRIBUTED_ACCOUNT`,
-`TRUSTED_AUTHENTICATION`, and `API_OVERUSE`. A policy without that provider
-receives only its base score-policy behavior.
+`PolicyCapabilityEnum` values: the four general reusable capabilities
+`CREDENTIAL_SPRAY`, `DISTRIBUTED_ACCOUNT`, `TRUSTED_AUTHENTICATION`, and
+`API_OVERUSE`, plus the opt-in authentication-related `ADMISSION_RESERVATION`
+capability (DEC-024; requires `AdmissionReservationPolicyInterface` with
+`PRE_AND_OUT` mode and a non-empty budget group, cannot be combined with
+`API_OVERUSE`, and requires admission-capable storage at build time; see §7.2).
+A policy without that provider receives only its base score-policy behavior.
 
-The official presets retain the names `login_protection`, `otp_protection`, and
-`api_heavy_protection` while declaring those capabilities explicitly. The
+The three default official presets retain the names `login_protection`,
+`otp_protection`, and `api_heavy_protection` while declaring their non-admission
+capabilities explicitly; none of the three default presets declares
+`ADMISSION_RESERVATION` (opt-in admission is declared by
+`LoginProtectionAdmissionPolicy` and opted custom policies). The
 generation-bound K4 `PostPunishmentReentryPolicyInterface` remains a separate
 DEC-007 lifecycle opt-in and is validated independently of policy name.
 
@@ -177,8 +184,16 @@ Account-level keys (K4) are authoritative.
   resolve by highest level and longest duration within the `SOFT_BLOCK` class only.
 * Requests from **trusted session devices** downgrade the applied level by **one step**,
   never below the trusted floor **L2**.
-* **Known-device** failures become budget-eligible only after
-  `failed_login_count(K5) ≥ 8` within the epoch; **new/unverified-device** failures are
+* **Known-device** failures beyond the known-device account allowance add the
+  K4 failure delta and are **immediately** budget-eligible (without waiting to
+  exhaust any per-device micro-cap), and missing-fingerprint failures are also
+  independently budget-eligible. For the per-device micro-cap branch itself (as
+  isolated on the documented custom fixture under DEC-026), the first 8
+  known-device failures (`microCount ≤ 8`) within the 24h epoch stay exempt, and
+  subsequent failures strictly beyond 8 (`microCount > 8`, starting from the 9th
+  failure on that device in the epoch) become budget-eligible via the micro-cap
+  (without claiming an official login flow reaches 9 verifier failures
+  unaffected by other protections). **New/unverified-device** failures are
   budget-eligible immediately (`DECISION_MATRIX.md` §2.4.1).
 * Cooldown: **60 minutes**; budget `retryAfter` = remaining budget cooldown, not the epoch
   remainder. The cooldown is acquired only when a budget `SOFT_BLOCK` can actually be
@@ -372,9 +387,14 @@ IP-only signals are advisory only.
 * Cooldown: **120 minutes**; budget `retryAfter` = remaining budget cooldown, not the epoch
   remainder; it is acquired only for an actually issued budget `SOFT_BLOCK`, not merely
   because `BudgetActive` exists (`DECISION_MATRIX.md` §3.3.3).
-* Includes the **Recovery Collision Guard** from `DECISION_MATRIX.md` §3.3.5 (atomic
-  returned-count trigger at `count == 10`; one-shot `SOFT_BLOCK (L2)` using PenaltyLadder
-  L2 duration; the guard does not acquire the budget cooldown).
+* Includes the **Recovery Collision Guard** from `DECISION_MATRIX.md` §3.3.5:
+  triggers only when the prior effective OTP budget count in the epoch is
+  `threshold - 1` (`9`), the atomic increment returns `count == threshold`
+  (`10`), and the failing request comes from a qualifying recovery device
+  (`DeviceConfidence = HIGH` or `isKnownForAccount`). It emits a one-shot normal
+  `SOFT_BLOCK (L2)` **candidate** using PenaltyLadder L2 duration without
+  acquiring the budget cooldown; it is not a guaranteed final `SOFT_BLOCK` when
+  a stronger `HARD_BLOCK` candidate is also present.
 
 ### OTP BudgetConfig (Locked Preset)
 
@@ -439,7 +459,15 @@ api_heavy_protection
 
 API Heavy has no K4 or K5 enforcement contract. A LOW-confidence moderate K3
 signal remains a `HARD_BLOCK` L2 decision, but its persisted enforcement target
-is K2 rather than K3.
+is K2 rather than K3. For the official `ApiHeavyProtectionPolicy` preset (and
+subclasses inheriting its `getScoreThresholds()`, with effective `API_OVERUSE`
+capability for API-heavy routing and persistence), these per-scope score/WATCH
+candidate ceilings (K2 score/WATCH candidate max L1 — distinct from remapped
+LOW-confidence K3→K2 L2 persistence — K3 max L2, K1 L3) hold across the full
+legal native-integer score domain — including `score === PHP_INT_MAX` — on
+read/precheck, update, and WATCH paths; disabled K2 L2/L3 and K3 L3 sentinels
+never activate at `PHP_INT_MAX`. Custom policies and subclasses overriding
+`getScoreThresholds()` retain their own declared thresholds.
 
 The API Heavy maximum enforced block level is **L3**.
 

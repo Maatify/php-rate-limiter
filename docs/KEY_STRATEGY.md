@@ -1069,16 +1069,31 @@ Rules:
 
 ### 5.3 API Heavy / Brute Endpoints
 
-Primary:
+Primary enforced scopes:
 
 * K2
 * K3
 
-Secondary:
+Secondary enforced scope:
 
 * K1
 
-Account keys optional based on endpoint nature.
+Context key derivation vs enforcement: a request context on an API endpoint may
+carry an optional `accountId`, and generic key derivation may receive it, but
+the official `api_heavy_protection` preset (`ApiHeavyProtectionPolicy`) declares
+only `K1`, `K2`, and `K3` thresholds and `access: 1` (no `K4`/`K5` thresholds
+and no `k4_repeated_missing_fp` delta), so it enforces only `K1`, `K2`, and `K3`
+and does not activate the account-only repeated-missing-fingerprint auxiliary
+marker (`docs/DECISION_MATRIX.md` §4.1; `docs/POLICIES.md` §4). For a custom
+policy declaring `PolicyCapabilityEnum::API_OVERUSE`, early active-block checks
+and score-update candidate/persistence generation filter to `K1`/`K2`/`K3`
+(ignoring active `K4`/`K5` blocks on those filtered paths), whereas policy
+registration does not forbid custom `K4`/`K5` thresholds or
+`k4_repeated_missing_fp` deltas: normal `checkThresholds()` (invoked before
+score updates on normal evaluation as well as `checkOnly`) evaluates any
+declared scope thresholds into candidates (separately from `K1`/`K2`/`K3`
+persistence), and repeated-missing-fingerprint auxiliary marker handling follows
+the policy's effective delta configuration.
 
 ---
 
