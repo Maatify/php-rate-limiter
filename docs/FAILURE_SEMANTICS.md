@@ -65,11 +65,11 @@ window per rule, no duplicate dimension, and the capability-specific minimum
 dimensions below) and never infers it from `BudgetConfigDTO`, route names, or
 policy-name string matching. A policy without a valid bounded configuration
 is fail-closed during degraded evaluation and never receives an unbounded
-allowance. Fallback counters are namespaced by policy identity
+allowance. Fallback counters are namespaced by policy name
 (`BlockPolicyInterface::getName()`), not by configuration content, so two
-policies with numerically identical configurations — including a custom
-policy that happens to reuse an official preset's exact numbers — never
-share counters.
+policies with different policy names — even when they have numerically
+identical configurations, including a custom policy that happens to reuse an
+official preset's exact numbers — never share counters.
 
 Within one PHP process, runtimes built with the same policy name use one
 fallback namespace even when their `environmentScope` differs (DEC-011,

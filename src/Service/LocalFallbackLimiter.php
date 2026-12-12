@@ -19,8 +19,10 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  * declares through {@see FailureFallbackConfigurationProviderInterface};
  * package-owned official presets and host-owned direct custom
  * configurations share this same evaluation with no separate code path. A
- * policy without a valid bounded configuration receives no unbounded
- * degraded/fail-open allowance.
+ * policy with no declared fallback configuration, an empty rule list, or no
+ * rule applicable to the request context receives no unbounded
+ * degraded/fail-open allowance (semantic configuration validation itself is
+ * owned by {@see RateLimiterEngine} at policy registration, DEC-011).
  */
 class LocalFallbackLimiter
 {
@@ -28,8 +30,9 @@ class LocalFallbackLimiter
 
     /**
      * Retry hint for a denial that has no fixed window to derive a reset from
-     * (a degraded policy without a valid bounded configuration). It is the
-     * historical value, kept unchanged so that denial is never relaxed.
+     * (a degraded policy with no declared fallback configuration, an empty rule
+     * list, or no rule applicable to the request context). It is the historical
+     * value, kept unchanged so that denial is never relaxed.
      */
     private const UNWINDOWED_DENIAL_RETRY_AFTER = 60;
 
@@ -62,14 +65,16 @@ class LocalFallbackLimiter
     /**
      * Evaluate and consume the process-local fallback window for the request.
      *
-     * Precondition: callers pass a supported policy whose
+     * Precondition: callers pass a supported policy whose effective
      * {@see FailureFallbackConfigurationDTO} (when provided via
-     * {@see FailureFallbackConfigurationProviderInterface}) has already been
-     * validated by DTO construction and {@see RateLimiterEngine} policy
-     * registration (DEC-011). This helper is NOT a policy/configuration
-     * validator and does not perform registration-time capability or
-     * configuration validation (which belongs to {@see RateLimiterEngine} and
-     * raises `RateLimiterException` on invalid configuration).
+     * {@see FailureFallbackConfigurationProviderInterface}) meets the package's
+     * bounded fallback rules (positive limit and window per rule, no duplicate
+     * dimension, and capability-appropriate dimensions per DEC-011). Semantic
+     * validation of those rules is performed by {@see RateLimiterEngine} at
+     * policy registration (raising `RateLimiterException` on invalid
+     * configuration), not by the typed DTO constructors and not by this helper;
+     * calling this helper directly does not require prior engine registration
+     * and does not validate invalid configurations.
      *
      * When `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`, this method delegates
      * to {@see self::evaluate()}, runs expired-entry GC, and mutates
@@ -103,10 +108,11 @@ class LocalFallbackLimiter
     /**
      * Evaluate and consume every applicable fallback rule once and return the Retry-After hint.
      *
-     * Precondition: expects a supported policy whose fallback configuration
-     * (when present) satisfies DTO and {@see RateLimiterEngine} registration
-     * validation (DEC-011); this collaborator does not validate policy
-     * registration rules.
+     * Precondition: expects a supported policy whose effective fallback
+     * configuration (when present) satisfies the DEC-011 bounded rules;
+     * semantic validation is owned by {@see RateLimiterEngine} at policy
+     * registration (not by the typed DTO constructors or this collaborator),
+     * and direct invocation does not require prior registration.
      *
      * Runs expired-entry GC on every call. Fallback quotas apply only when
      * `$mode` is `'DEGRADED_MODE'` or `'FAIL_OPEN'`: for any other `$mode`
