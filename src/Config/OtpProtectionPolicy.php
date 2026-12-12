@@ -29,7 +29,14 @@ class OtpProtectionPolicy implements PostPunishmentReentryPolicyInterface, Known
         return FailureFallbackProfileEnum::AUTHENTICATION_STEP_UP->configuration();
     }
 
-    /** @return list<PolicyCapabilityEnum> */
+    /**
+     * Declare the non-admission authentication capabilities for the default OTP preset.
+     *
+     * Opts into credential-spray and distributed-account correlation plus trusted-session
+     * advisory/downgrade behavior; does not declare `ADMISSION_RESERVATION` or `API_OVERUSE`.
+     *
+     * @return list<PolicyCapabilityEnum>
+     */
     public function getCapabilities(): array
     {
         return [

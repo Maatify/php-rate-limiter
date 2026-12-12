@@ -14,7 +14,8 @@ use Maatify\RateLimiter\Enum\FailureFallbackProfileEnum;
 use Maatify\RateLimiter\Enum\PolicyCapabilityEnum;
 
 /**
- * Policy for high-volume API traffic using IP and IP/user-agent scopes.
+ * Policy for high-volume API traffic using IP prefix (K1), IP/user-agent (K2),
+ * and IP/device-fingerprint (K3) scopes.
  *
  * Its bounded backend-failure fallback resolves the package-owned
  * `API_OVERUSE` preset; no Host configuration is required.
@@ -26,7 +27,15 @@ class ApiHeavyProtectionPolicy implements BlockPolicyInterface, PolicyCapability
         return FailureFallbackProfileEnum::API_OVERUSE->configuration();
     }
 
-    /** @return list<PolicyCapabilityEnum> */
+    /**
+     * Declare the `API_OVERUSE` runtime capability for this official API preset.
+     *
+     * Opts the policy into API-overuse scope filtering on early active-block checks and
+     * score updates, LOW-confidence K3→K2 L2 persistence remapping, and `FAIL_OPEN`
+     * bounded-fallback eligibility; does not declare authentication or admission capabilities.
+     *
+     * @return list<PolicyCapabilityEnum>
+     */
     public function getCapabilities(): array
     {
         return [PolicyCapabilityEnum::API_OVERUSE];

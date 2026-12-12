@@ -29,7 +29,15 @@ class LoginProtectionPolicy implements PostPunishmentReentryPolicyInterface, Kno
         return FailureFallbackProfileEnum::AUTHENTICATION_PRIMARY->configuration();
     }
 
-    /** @return list<PolicyCapabilityEnum> */
+    /**
+     * Declare the non-admission authentication capabilities for the default Login preset.
+     *
+     * Opts into credential-spray and distributed-account correlation plus trusted-session
+     * advisory/downgrade behavior; does not declare `ADMISSION_RESERVATION` (which is opted in
+     * via `LoginProtectionAdmissionPolicy` or custom policies) or `API_OVERUSE`.
+     *
+     * @return list<PolicyCapabilityEnum>
+     */
     public function getCapabilities(): array
     {
         return [
