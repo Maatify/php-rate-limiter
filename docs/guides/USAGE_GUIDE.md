@@ -471,7 +471,7 @@ fingerprint-only, and both-rotated inputs never form Cartesian generation pairs.
 | Consumer capability | Public contract | Walkthrough | Example |
 | --- | --- | --- | --- |
 | Check a request before an operation | <code>RateLimiterInterface::limit()</code> + <code>RateLimitCommand::checkOnly()</code> | [Pre-check](#walkthrough-pre-check) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
-| Complete a post-punishment authentication handoff | <code>RateLimiterRuntimeInterface::claimPostPunishmentReentry()</code> | [Post-punishment re-entry](#walkthrough-post-punishment-re-entry) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
+| Accept a one-shot post-punishment re-entry claim marker (before Host-owned handoff) | <code>RateLimiterRuntimeInterface::claimPostPunishmentReentry()</code> | [Post-punishment re-entry](#walkthrough-post-punishment-re-entry) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Record a failed login or OTP attempt | <code>RateLimitCommand::recordFailure()</code> | [Failure recording](#walkthrough-failure-recording) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Record a successful operation | <code>RateLimitCommand::recordSuccess()</code> | [Success recording](#walkthrough-success-recording) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Use a policy preset | Default <code>RateLimiterBuilder</code> policy registry | [Policy selection](#walkthrough-policy-selection) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |

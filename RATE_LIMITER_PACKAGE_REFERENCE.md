@@ -499,8 +499,12 @@ Current or Previous, whereas the official Redis adapter's claim primitive
 validates hash fields on physically live blocks, and suppresses while any live
 L1–L6 block exists on Current or Previous.
 Public runtime consumers receive metadata only from an unblocked `checkOnly`
-ALLOW and claim it through an independent Current-only marker. A replay is an
-expected false result and does not consume evidence.
+ALLOW and attempt at-most-once claim marker acceptance (writing only Current
+while consulting a retained Previous marker read-only when Previous is the
+selected score source; see the public lifecycle workflow and
+`PostPunishmentReentryClaimInterface` below for the full outcome and
+Host-effect boundary). A replay is an expected `false` result (not confirmation
+of Host-side completion) and does not consume evidence.
 Generation conflicts on the K4 score mutation are retried at most three times before
 the transient HARD concurrency failure is returned (no K4 or K5 write of the request
 exists at that point). The publication of the L2+ block makes at most four calls and

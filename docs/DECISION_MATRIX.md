@@ -1096,9 +1096,12 @@ selected current/previous score generation and exact score expiry, and active
 K4 blocks suppress it for `checkOnly`, `recordFailure`, and `recordSuccess`.
 
 The public `checkOnly` ALLOW may expose metadata. Claiming does not consume
-punishment satisfaction or evidence; it consumes only an independent
-current-generation application handoff marker, so replay returns false. Current
-is writable, previous is read-only, and a newer mutation
+punishment satisfaction or evidence; it provides at-most-once acceptance of an
+independent claim marker (writing only Current while consulting a retained
+Previous marker read-only when Previous is the selected score source; see
+`PostPunishmentReentryClaimInterface`, `PunishmentLifecycleStoreInterface`, and
+`RATE_LIMITER_PACKAGE_REFERENCE.md` for the full outcome and Host-effect
+boundary). Current is writable, previous is read-only, and a newer mutation
 invalidates older evidence. Generation conflicts on the K4 score mutation retry at
 most three times; exhaustion, before any K4 or K5 write of the request, is an
 explicit transient HARD failure with `RateLimitConcurrencyException` provenance
