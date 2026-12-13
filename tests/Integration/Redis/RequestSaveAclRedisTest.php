@@ -3675,9 +3675,16 @@ final class RequestSaveAclRedisTest extends TestCase
     }
 
     /**
-     * D61 ACL/read-plan verification: replaying a claim against a retained
-     * Previous marker takes the read-only no-op branch (requiring no SET or
-     * PEXPIRE permission) and still requires GET permission on the marker.
+     * D61 ACL and complete-read-set verification:
+     * 1. Replaying a claim against a retained Previous marker takes the read-only
+     *    no-op branch (requiring no SET/PEXPIRE/EXPIRE/DEL permission) and leaves
+     *    the entire keyspace untouched.
+     * 2. Denying GET fails with the exact script-command ACL refusal and leaves
+     *    the keyspace untouched.
+     * 3. Denying key access to the Previous marker (`KEYS[6]`) fails with the
+     *    exact top-level EVAL key ACL refusal and leaves the keyspace untouched.
+     * 4. Inside `transactRequest()`, `KEYS[6]` is tracked in the complete read-set
+     *    so a concurrent change to the Previous marker triggers conflict retry.
      */
     public function testClaimReplayAgainstRetainedPreviousMarkerRequiresNoWriteOrExpiryAclPermission(): void
     {
@@ -3685,30 +3692,74 @@ final class RequestSaveAclRedisTest extends TestCase
         $oldKey = 'd61-acl-old';
         $newKey = 'd61-acl-new';
         $oldScore = $this->keyOf('score', $oldKey);
+        $newScore = $this->keyOf('score', $newKey);
+        $oldBlock = $this->keyOf('block', $oldKey);
+        $newBlock = $this->keyOf('block', $newKey);
         $oldMarker = $this->keyOf('reentry-claim', $oldKey);
         $newMarker = $this->keyOf('reentry-claim', $newKey);
 
         $this->admin->execute(['HSET', $oldScore, 'value', '8', 'updatedAt', '990', 'generation', '1', 'expiresAt', '1060', 'reentryId', $id, 'reentryValidUntil', '1060', 'reentryGeneration', '1']);
         $this->admin->execute(['EXPIRE', $oldScore, '600']);
         $this->admin->execute(['SET', $oldMarker, $id, 'EX', '600']);
+        $before = $this->keyspace();
 
+        // 1. Read-only user (-set -pexpire -expire -del): replay returns false with exact keyspace non-mutation.
         $subject = 'd61-acl-' . bin2hex(random_bytes(5));
         $this->createUser($subject, [], ['~*']);
         $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-set', '-pexpire', '-expire', '-del']);
 
         $store = new RedisFullCapabilityStore($this->host('resp', $subject), self::NAMESPACE);
         self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
-        self::assertSame(0, $this->admin->execute(['EXISTS', $newMarker]));
-        self::assertSame($id, $this->admin->execute(['GET', $oldMarker]));
+        self::assertSame($before, $this->keyspace());
+        self::assertSame([], $this->aclLog($subject));
 
-        // Denying GET must fail explicitly instead of silently returning false.
+        // 2. Denying GET fails with the exact script-command ACL error and leaves the keyspace untouched.
         $this->admin->execute(['ACL', 'SETUSER', $subject, '-get']);
-        $failed = false;
+        $caughtGet = null;
         try {
             $store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
-        } catch (\Throwable) {
-            $failed = true;
+        } catch (\Throwable $error) {
+            $caughtGet = $error;
         }
-        self::assertTrue($failed, 'Denying GET on the Previous claim marker must fail explicitly.');
+        self::assertInstanceOf(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caughtGet);
+        self::assertStringStartsWith("ERR The user executing the script can't run this command", $caughtGet->getMessage());
+        self::assertSame($before, $this->keyspace());
+        self::assertNotEmpty($this->aclLog($subject));
+
+        // 3. Denying key access to KEYS[6] (Previous claim marker) fails at top-level EVAL key ACL with no mutation.
+        $keySubject = 'd61-acl-key-' . bin2hex(random_bytes(5));
+        $this->createUser($keySubject, [], ['~' . $newScore, '~' . $oldScore, '~' . $newBlock, '~' . $oldBlock, '~' . $newMarker]);
+        $this->admin->execute(['ACL', 'SETUSER', $keySubject, '+@all']);
+        $keyStore = new RedisFullCapabilityStore($this->host('resp', $keySubject), self::NAMESPACE);
+        $caughtKey = null;
+        try {
+            $keyStore->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+        } catch (\Throwable $error) {
+            $caughtKey = $error;
+        }
+        self::assertInstanceOf(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caughtKey);
+        self::assertStringStartsWith('NOPERM this user has no permissions to access one of the keys used as arguments', $caughtKey->getMessage());
+        self::assertSame($before, $this->keyspace());
+        self::assertNotEmpty($this->aclLog($keySubject));
+
+        // 4. Complete read-set inside transactRequest(): concurrent removal of KEYS[6] before commit forces retry.
+        $overlayStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $attempts = 0;
+        $claimedAfterRetry = $overlayStore->transactRequest(function () use ($overlayStore, $newKey, $oldKey, $id, $oldMarker, &$attempts): bool {
+            $attempts++;
+            $claimed = $overlayStore->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+            if ($attempts === 1) {
+                self::assertFalse($claimed);
+                // Stage a held write so commit verifies the complete read-set including KEYS[6].
+                $overlayStore->incrementAt('d61-acl-held-write', 60, 1, 1000);
+                // Mutate KEYS[6] externally before commit; complete read-set verification must detect conflict.
+                $this->admin->execute(['DEL', $oldMarker]);
+            }
+
+            return $claimed;
+        });
+        self::assertSame(2, $attempts, 'Concurrent change to KEYS[6] must trigger a transactRequest() conflict retry.');
+        self::assertTrue($claimedAfterRetry, 'After KEYS[6] was removed, the retry sees unclaimed Previous evidence and succeeds once.');
+        self::assertSame($id, $this->admin->execute(['GET', $newMarker]));
     }
 }

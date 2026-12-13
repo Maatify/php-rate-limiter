@@ -1211,7 +1211,10 @@ Key strategy MUST NOT be altered without explicit versioning and security review
 
 The lifecycle uses logical namespaces rather than host-visible physical key
 names: `K4 Current` is writable, `K4 Previous` is read-only during rotation,
-and the one-shot claim marker is Current-only and independent from evidence.
+and the one-shot claim marker is independent from evidence with Current-only
+writes (while a retained Previous marker is consulted read-only when Previous
+is the selected score source, per `PunishmentLifecycleStoreInterface` and
+`RATE_LIMITER_PACKAGE_REFERENCE.md`).
 Evidence is bound to the selected score generation and exact score expiry.
 Mutation, block publication, and evidence publication must remain atomic; raw
 account identifiers and physical backend key names are never part of this
