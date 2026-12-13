@@ -4456,12 +4456,25 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
         self::assertSame(0, $this->integer($this->raw(['EXISTS', $newMarker])));
 
         self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id1, $nowMs));
-        self::assertFalse($this->store->claimPostPunishmentReentryAt($newKey, $oldKey, $id1, $now * 1000));
+        self::assertFalse($this->store->claimPostPunishmentReentry($newKey, $oldKey, $id1));
+        if (PHP_INT_SIZE >= 8) {
+            self::assertFalse($this->store->claimPostPunishmentReentryAt($newKey, $oldKey, $id1, $now * 1000));
+        }
         self::assertSame($id1, $this->raw(['GET', $oldMarker]));
         $oldPttlAfter = $this->integer($this->raw(['PTTL', $oldMarker]));
         self::assertGreaterThan(0, $oldPttlAfter);
         self::assertLessThanOrEqual($oldPttlBefore, $oldPttlAfter);
         self::assertSame(0, $this->integer($this->raw(['EXISTS', $newMarker])));
+
+        // Native-int millisecond entrypoint at a 32-bit-representable caller instant (runs on both 32-bit and 64-bit).
+        $smallId = str_repeat('a', 32);
+        $smallOld = 'd61-small-old';
+        $smallNew = 'd61-small-new';
+        $this->raw(['HSET', $this->key('score', $smallOld), 'value', '8', 'updatedAt', '990', 'expiresAt', '1600', 'generation', '1', 'reentryId', $smallId, 'reentryValidUntil', '1600', 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $smallOld), '600']);
+        self::assertTrue($this->store->claimPostPunishmentReentryAt($smallOld, null, $smallId, 1_000_000));
+        self::assertFalse($this->store->claimPostPunishmentReentryAt($smallNew, $smallOld, $smallId, 1_000_000));
+        self::assertSame(0, $this->integer($this->raw(['EXISTS', $this->key('reentry-claim', $smallNew)])));
 
         // Inside transactRequest() overlay, replay against Previous marker also returns false without writing Current marker.
         $overlayResult = $this->store->transactRequest(fn(): bool => $this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id1, $nowMs));
