@@ -172,7 +172,9 @@ Host implementation with the package:
    such as `withPolicy()` and `withSimpleThrottlePolicy()`; do not fork package
    internals or add Host-specific types to the generic contract.
 6. Replace copied K4/lifecycle internals with the public DEC-007
-   `RateLimiterRuntimeInterface::claimPostPunishmentReentry()` handoff.
+   `RateLimiterRuntimeInterface::claimPostPunishmentReentry()` marker claim
+   before the Host-owned application handoff (see
+   `PostPunishmentReentryClaimInterface`).
 7. Replace direct score or internal-key reads with the DEC-012 public
    `buildOperationalReader()` path and its typed operational snapshots.
 8. Stop the legacy embedded writer and perform a clean cutover to the

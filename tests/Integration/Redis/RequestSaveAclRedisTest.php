@@ -3762,4 +3762,95 @@ final class RequestSaveAclRedisTest extends TestCase
         self::assertTrue($claimedAfterRetry, 'After KEYS[6] was removed, the retry sees unclaimed Previous evidence and succeeds once.');
         self::assertSame($id, $this->admin->execute(['GET', $newMarker]));
     }
+
+    /**
+     * F363-R6-01: Deterministic real-Redis zero-PTTL boundary on KEYS[6]
+     * (Previous claim marker) across both resp and phpredis client shapes.
+     * Matching Previous marker at PTTL == 0 returns false as a read-only no-op
+     * (no PEXPIRE/DEL permission needed, no Current marker written); a foreign
+     * Previous marker at PTTL == 0 neither fails nor suppresses an unclaimed
+     * Previous identity.
+     */
+    public function testZeroPttlPreviousClaimMarkerBoundaryAcrossClientShapes(): void
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            // 1. Matching Previous marker at PTTL == 0 -> false, no-op without PEXPIRE/DEL, no Current marker written.
+            $this->admin->execute(['FLUSHDB']);
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $oldKey = 'd61-prev-zero-old';
+            $newKey = 'd61-prev-zero-new';
+            $oldScore = $this->keyOf('score', $oldKey);
+            $oldMarker = $this->keyOf('reentry-claim', $oldKey);
+            $newMarker = $this->keyOf('reentry-claim', $newKey);
+            $id = str_repeat('a', 32);
+            $this->admin->execute(['HSET', $oldScore, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', 1060,
+                'reentryId', $id, 'reentryValidUntil', 1060, 'reentryGeneration', 1]);
+            $this->admin->execute(['EXPIRE', $oldScore, 600]);
+            $this->admin->execute(['SET', $oldMarker, $id, 'EX', 600]);
+
+            $subject = 'd61-pz-' . bin2hex(random_bytes(4));
+            $this->createUser($subject, [], ['~*']);
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-pexpire', '-del']);
+            $wireMatch = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
+                public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+                public function execute(array $command): mixed
+                {
+                    if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
+                            . "redis.call('SET', KEYS[6], ARGV[1], 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
+                            . "if redis.call('PTTL', KEYS[6]) ~= 0 then return redis.error_reply('zero-PTTL previous fixture was not established') end\n"
+                            . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
+                    }
+                    return $this->inner->execute($command);
+                }
+            };
+            $store = new RedisFullCapabilityStore($wireMatch, self::NAMESPACE);
+            $before = $this->keyspace();
+            $this->markMonitor();
+            self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+            $this->admin->execute(['ECHO', 'd61-pz-end']);
+            $lines = $this->drainMonitor('d61-pz-end');
+            $writes = array_values(array_filter($lines, static fn(string $line): bool => preg_match('/\[\d+ lua\] "(SET|PEXPIRE|PEXPIREAT|DEL|HSET|HDEL)"/', $line) === 1));
+            self::assertCount(1, $writes, 'Only the fixture SET PXAT on KEYS[6] may execute; no Current marker write or expiry.');
+            self::assertStringContainsString('"PXAT"', $writes[0]);
+            self::assertSame(0, $this->admin->execute(['EXISTS', $newMarker]));
+            $after = $this->keyspace();
+            unset($before[$oldMarker], $after[$oldMarker]);
+            self::assertSame($before, $after, 'Every key except the deliberately expiring Previous fixture marker remains exact.');
+            $pttl = $this->admin->execute(['PTTL', $oldMarker]);
+            self::assertTrue($pttl === 0 || $pttl === -2, 'The Previous fixture marker is at its deadline or absent; never renewed.');
+            self::assertSame([], $this->aclLog($subject));
+
+            // 2. Foreign Previous marker at PTTL == 0 -> neither inconsistent error nor suppression; claims once on Current.
+            $this->admin->execute(['FLUSHDB']);
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $foreignId = str_repeat('f', 32);
+            $this->admin->execute(['HSET', $oldScore, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', 1060,
+                'reentryId', $id, 'reentryValidUntil', 1060, 'reentryGeneration', 1]);
+            $this->admin->execute(['EXPIRE', $oldScore, 600]);
+            $this->admin->execute(['SET', $oldMarker, $foreignId, 'EX', 600]);
+            $subjectForeign = 'd61-pzf-' . bin2hex(random_bytes(4));
+            $this->createUser($subjectForeign, [], ['~*']);
+            $this->admin->execute(['ACL', 'SETUSER', $subjectForeign, '+@all']);
+            $wireForeign = new class ($this->host($shape, $subjectForeign), $foreignId) implements RedisCommandExecutorInterface {
+                public function __construct(private readonly RedisCommandExecutorInterface $inner, private readonly string $foreignId) {}
+                public function execute(array $command): mixed
+                {
+                    if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
+                            . "redis.call('SET', KEYS[6], '" . $this->foreignId . "', 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
+                            . "if redis.call('PTTL', KEYS[6]) ~= 0 then return redis.error_reply('zero-PTTL foreign previous fixture was not established') end\n"
+                            . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
+                    }
+                    return $this->inner->execute($command);
+                }
+            };
+            $storeForeign = new RedisFullCapabilityStore($wireForeign, self::NAMESPACE);
+            self::assertTrue($storeForeign->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+            self::assertSame($id, $this->admin->execute(['GET', $newMarker]));
+            self::assertSame([], $this->aclLog($subjectForeign));
+        }
+    }
 }
