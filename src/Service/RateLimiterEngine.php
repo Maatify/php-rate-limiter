@@ -576,17 +576,24 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * Atomically consume the one-shot application handoff marker for a valid
-     * post-punishment re-entry claim.
+     * Atomically attempt at-most-once claim marker acceptance for a valid
+     * post-punishment re-entry lifecycle identity under DEC-007.
      *
      * An account-less context returns false. An ineligible policy, active
-     * re-entry guard, or non-closed circuit is rejected. Valid evidence returns
-     * true only once; stale, expired, generation-mismatched, absent, or replayed
-     * evidence returns false. Only an explicitly typed operational backend
-     * failure is reported to the circuit breaker and propagated; corruption
-     * and other non-backend contract failures remain their original explicit
-     * exceptions. The claim does not mutate punishment
-     * satisfaction, evidence, or score lifecycle state.
+     * re-entry guard, or non-closed circuit is rejected. For a retained valid
+     * lifecycle identity, the package accepts the claim marker at most once
+     * (`true`), leaving any downstream Host application handoff effect
+     * Host-owned (not atomic with the package and not guaranteed exactly-once).
+     * Stale, expired, generation-mismatched, absent, active-block-suppressed,
+     * or already-claimed evidence returns `false`, which does not confirm that
+     * a Host-side effect completed. Only an explicitly typed operational
+     * backend failure is reported to the circuit breaker and propagated;
+     * corruption and other non-backend contract failures remain their original
+     * explicit exceptions. A failure raised after the store marker may have
+     * committed (such as a lost command reply or a failure during post-claim
+     * `reportSuccess()`) does not prove that no marker was consumed. The claim
+     * does not mutate punishment satisfaction, evidence, or score lifecycle
+     * state.
      *
      * @throws RateLimiterException when the policy or circuit state disallows
      *     the claim.

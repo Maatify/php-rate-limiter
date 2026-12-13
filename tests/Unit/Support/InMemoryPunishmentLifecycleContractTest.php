@@ -125,4 +125,44 @@ final class InMemoryPunishmentLifecycleContractTest extends TestCase
         self::assertSame($idC, $second->postPunishmentReentry?->id);
         self::assertNotSame($idA, $second->postPunishmentReentry->id);
     }
+
+    public function testClaimedLifecycleCannotBeReclaimedAcrossOuterSecretRotationInMemory(): void
+    {
+        $clock = new FixedClock();
+        $store = new InMemoryRateLimitStore($clock);
+
+        // 1. Claim before rotation, then replay under Current+Previous -> must return false.
+        self::assertTrue($store->mutateGenerationBoundScore('k4-old', null, null, 600, 8)->applied);
+        $id = str_repeat('a', 32);
+        self::assertTrue($store->blockWithPunishmentLifecycleTracking('k4-old', null, 1, $id, 2, 30, 600, 3, 600, 86400)->applied);
+        $clock->setNow($clock->now()->modify('+31 seconds'));
+        self::assertTrue($store->claimPostPunishmentReentry('k4-old', null, $id));
+        self::assertFalse($store->claimPostPunishmentReentry('k4-new', 'k4-old', $id));
+
+        // 2. Positive control: unclaimed Previous evidence after rotation claims once, then false.
+        self::assertTrue($store->mutateGenerationBoundScore('k4-unclaimed-old', null, null, 600, 8)->applied);
+        $unclaimedId = str_repeat('b', 32);
+        self::assertTrue($store->blockWithPunishmentLifecycleTracking('k4-unclaimed-old', null, 1, $unclaimedId, 2, 30, 600, 3, 600, 86400)->applied);
+        $clock->setNow($clock->now()->modify('+31 seconds'));
+        self::assertTrue($store->claimPostPunishmentReentry('k4-unclaimed-new', 'k4-unclaimed-old', $unclaimedId));
+        self::assertFalse($store->claimPostPunishmentReentry('k4-unclaimed-new', 'k4-unclaimed-old', $unclaimedId));
+
+        // 3. Distinct lifecycle after real mutation on Current succeeds despite claimed Previous marker.
+        $observed = $store->readGenerationBoundScoreState('k4-new', 'k4-old');
+        self::assertNotNull($observed);
+        self::assertTrue($store->mutateGenerationBoundScore('k4-new', 'k4-old', $observed, 600, 9)->applied);
+        $newId = str_repeat('c', 32);
+        self::assertTrue($store->blockWithPunishmentLifecycleTracking('k4-new', 'k4-old', 2, $newId, 2, 30, 600, 3, 600, 86400)->applied);
+        $clock->setNow($clock->now()->modify('+31 seconds'));
+        self::assertTrue($store->claimPostPunishmentReentry('k4-new', 'k4-old', $newId));
+        self::assertFalse($store->claimPostPunishmentReentry('k4-new', 'k4-old', $newId));
+
+        // 4. Aliased Current/Previous claims once, then false.
+        self::assertTrue($store->mutateGenerationBoundScore('k4-alias', null, null, 600, 8)->applied);
+        $aliasId = str_repeat('d', 32);
+        self::assertTrue($store->blockWithPunishmentLifecycleTracking('k4-alias', null, 1, $aliasId, 2, 30, 600, 3, 600, 86400)->applied);
+        $clock->setNow($clock->now()->modify('+31 seconds'));
+        self::assertTrue($store->claimPostPunishmentReentry('k4-alias', 'k4-alias', $aliasId));
+        self::assertFalse($store->claimPostPunishmentReentry('k4-alias', 'k4-alias', $aliasId));
+    }
 }

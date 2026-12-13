@@ -532,6 +532,76 @@ final class PostPunishmentReentryLifecycleTest extends TestCase
         self::assertSame(1, $state->generation);
     }
 
+    public function testConsumedLifecycleIdentityCannotBeClaimedAgainAcrossOuterSecretRotation(): void
+    {
+        $clock = new FixedClock();
+        $store = new InMemoryRateLimitStore($clock);
+        $correlation = new StatefulInMemoryCorrelationStore($clock);
+        $circuit = new InMemoryCircuitBreakerStore();
+        $signals = new RecordingFailureSignalEmitter();
+
+        $oldRuntime = (new \Maatify\RateLimiter\Builder\RateLimiterBuilder(
+            new \Maatify\RateLimiter\Config\RateLimiterConfig('previous_secret', 'previous_fp', 'prod'),
+            $store,
+            $correlation,
+            $circuit,
+            $signals,
+        ))->withClock($clock)->build();
+
+        $rotatedRuntime = (new \Maatify\RateLimiter\Builder\RateLimiterBuilder(
+            new \Maatify\RateLimiter\Config\RateLimiterConfig('current_secret', 'current_fp', 'prod', 'previous_secret', 'previous_fp'),
+            $store,
+            $correlation,
+            $circuit,
+            $signals,
+        ))->withClock($clock)->build();
+
+        // 1. Claim before outer-secret rotation, then replay after rotation -> must return false.
+        $claimedCtx = $this->context('d61-rotated-claimed', 'device-1');
+        for ($i = 0; $i < 3; $i++) {
+            $oldRuntime->limit($claimedCtx, RateLimitCommand::recordFailure('login_protection'));
+        }
+        $blocked = $oldRuntime->limit($claimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked->decision);
+        $clock->setNow($clock->now()->modify('+' . ((int) $blocked->retryAfter + 1) . ' seconds'));
+
+        $afterBlock = $oldRuntime->limit($claimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        $reentry = $afterBlock->metadata?->postPunishmentReentry;
+        self::assertNotNull($reentry);
+        self::assertTrue($oldRuntime->claimPostPunishmentReentry($claimedCtx, 'login_protection', $reentry->id));
+        self::assertFalse($rotatedRuntime->claimPostPunishmentReentry($claimedCtx, 'login_protection', $reentry->id));
+
+        // 2. Positive control: unclaimed Previous evidence after rotation claims once, then false.
+        $unclaimedCtx = new RateLimitContextDTO('198.51.100.11', 'Mozilla/5.0 lifecycle', 'd61-rotated-unclaimed', ['device' => 'device-2']);
+        for ($i = 0; $i < 3; $i++) {
+            $oldRuntime->limit($unclaimedCtx, RateLimitCommand::recordFailure('login_protection'));
+        }
+        $blocked2 = $rotatedRuntime->limit($unclaimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked2->decision);
+        $clock->setNow($clock->now()->modify('+' . ((int) $blocked2->retryAfter + 1) . ' seconds'));
+
+        $afterBlock2 = $rotatedRuntime->limit($unclaimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        $reentry2 = $afterBlock2->metadata?->postPunishmentReentry;
+        self::assertNotNull($reentry2);
+        self::assertTrue($rotatedRuntime->claimPostPunishmentReentry($unclaimedCtx, 'login_protection', $reentry2->id));
+        self::assertFalse($rotatedRuntime->claimPostPunishmentReentry($unclaimedCtx, 'login_protection', $reentry2->id));
+
+        // 3. Distinct lifecycle after real mutation on Current succeeds despite claimed Previous marker.
+        for ($i = 0; $i < 3; $i++) {
+            $rotatedRuntime->limit($claimedCtx, RateLimitCommand::recordFailure('login_protection'));
+        }
+        $blocked3 = $rotatedRuntime->limit($claimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked3->decision);
+        $clock->setNow($clock->now()->modify('+' . ((int) $blocked3->retryAfter + 1) . ' seconds'));
+
+        $afterBlock3 = $rotatedRuntime->limit($claimedCtx, RateLimitCommand::checkOnly('login_protection'));
+        $reentry3 = $afterBlock3->metadata?->postPunishmentReentry;
+        self::assertNotNull($reentry3);
+        self::assertNotSame($reentry->id, $reentry3->id);
+        self::assertTrue($rotatedRuntime->claimPostPunishmentReentry($claimedCtx, 'login_protection', $reentry3->id));
+        self::assertFalse($rotatedRuntime->claimPostPunishmentReentry($claimedCtx, 'login_protection', $reentry3->id));
+    }
+
     /** @param list<\Maatify\RateLimiter\Config\BlockPolicyInterface> $extraPolicies */
     private function engine(FixedClock $clock, array $extraPolicies = [], ?InMemoryRateLimitStore $store = null, ?InMemoryCircuitBreakerStore $circuitStore = null, ?string $previousSecret = null): RateLimiterEngine
     {

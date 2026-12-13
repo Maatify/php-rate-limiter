@@ -1734,4 +1734,76 @@ final class KeyScopeE1RedisTest extends TestCase
         self::assertSame([$rootCopy], $rootCopyView->ownedResources(), 'View of a root copy must be bound to the root copy');
         self::assertNull($rootCopyView->get('e1.' . str_repeat('b', 64)));
     }
+
+    /**
+     * D61: A lifecycle identity claimed before an ordinary outer-secret rotation
+     * must not be accepted again after rotation under Current+Previous; Previous
+     * marker bytes and expiry stay untouched and no new Current marker is written.
+     */
+    public function testClaimBeforeOuterSecretRotationCannotBeReclaimedAfterRotationInE1(): void
+    {
+        $this->admin->execute(['FLUSHDB']);
+        $clock = new FixedClock('@' . self::NOW);
+        $store = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $make = static fn(RateLimiterConfig $config): CompositeRateLimiterRuntimeInterface => RateLimiterBuilder::fromFullCapabilityStore(
+            $config,
+            $store,
+            new RecordingFailureSignalEmitter(),
+        )->withClock($clock)->build();
+
+        $oldRuntime = $make(new RateLimiterConfig('previous_secret', 'previous_fp', self::ENV));
+        $rotatedRuntime = $make(new RateLimiterConfig(self::SECRET, 'test_fp', self::ENV, 'previous_secret', 'previous_fp'));
+
+        // 1. Trigger L2+ hard block and claim BEFORE outer-secret rotation.
+        $ctx = $this->context();
+        for ($i = 0; $i < 3; $i++) {
+            $oldRuntime->limit($ctx, RateLimitCommand::recordFailure(self::POLICY));
+        }
+        $blocked = $oldRuntime->limit($ctx, RateLimitCommand::checkOnly(self::POLICY));
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked->decision);
+        $clock->setNow($clock->now()->modify('+' . ((int) $blocked->retryAfter + 1) . ' seconds'));
+
+        $afterBlock = $oldRuntime->limit($ctx, RateLimitCommand::checkOnly(self::POLICY));
+        $reentry = $afterBlock->metadata?->postPunishmentReentry;
+        self::assertNotNull($reentry);
+        self::assertTrue($oldRuntime->claimPostPunishmentReentry($ctx, self::POLICY, $reentry->id));
+
+        $deriver = new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver(self::ENV);
+        $oldK4 = $deriver->derive('k4', self::POLICY, (string) $ctx->accountId, 'previous_secret');
+        $newK4 = $deriver->derive('k4', self::POLICY, (string) $ctx->accountId, self::SECRET);
+        $oldMarkerKey = self::e1Prefix() . 'reentry-claim:' . hash('sha256', $oldK4);
+        $newMarkerKey = self::e1Prefix() . 'reentry-claim:' . hash('sha256', $newK4);
+
+        self::assertSame($reentry->id, $this->admin->execute(['GET', $oldMarkerKey]));
+        $oldMarkerPttlBefore = $this->admin->execute(['PTTL', $oldMarkerKey]);
+        self::assertIsInt($oldMarkerPttlBefore);
+        self::assertGreaterThan(0, $oldMarkerPttlBefore);
+        self::assertSame(0, $this->admin->execute(['EXISTS', $newMarkerKey]));
+
+        // Replay the same lifecycle identity AFTER outer-secret rotation -> must return false.
+        self::assertFalse($rotatedRuntime->claimPostPunishmentReentry($ctx, self::POLICY, $reentry->id));
+        self::assertSame($reentry->id, $this->admin->execute(['GET', $oldMarkerKey]), 'Previous claim marker bytes must remain unchanged.');
+        $oldMarkerPttlAfter = $this->admin->execute(['PTTL', $oldMarkerKey]);
+        self::assertIsInt($oldMarkerPttlAfter);
+        self::assertGreaterThan(0, $oldMarkerPttlAfter);
+        self::assertLessThanOrEqual($oldMarkerPttlBefore, $oldMarkerPttlAfter, 'Previous claim marker expiry must not be extended.');
+        self::assertSame(0, $this->admin->execute(['EXISTS', $newMarkerKey]), 'Duplicate claim after rotation must not create a Current marker.');
+
+        // 2. Distinct lifecycle after real mutation on Current succeeds despite retained Previous marker.
+        for ($i = 0; $i < 3; $i++) {
+            $rotatedRuntime->limit($ctx, RateLimitCommand::recordFailure(self::POLICY));
+        }
+        $blocked2 = $rotatedRuntime->limit($ctx, RateLimitCommand::checkOnly(self::POLICY));
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $blocked2->decision);
+        $clock->setNow($clock->now()->modify('+' . ((int) $blocked2->retryAfter + 1) . ' seconds'));
+
+        $afterBlock2 = $rotatedRuntime->limit($ctx, RateLimitCommand::checkOnly(self::POLICY));
+        $reentry2 = $afterBlock2->metadata?->postPunishmentReentry;
+        self::assertNotNull($reentry2);
+        self::assertNotSame($reentry->id, $reentry2->id);
+        self::assertTrue($rotatedRuntime->claimPostPunishmentReentry($ctx, self::POLICY, $reentry2->id));
+        self::assertFalse($rotatedRuntime->claimPostPunishmentReentry($ctx, self::POLICY, $reentry2->id));
+        self::assertSame($reentry2->id, $this->admin->execute(['GET', $newMarkerKey]));
+        self::assertSame($reentry->id, $this->admin->execute(['GET', $oldMarkerKey]), 'Previous claim marker must remain read-only.');
+    }
 }

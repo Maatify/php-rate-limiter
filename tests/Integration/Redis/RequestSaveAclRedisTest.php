@@ -3673,4 +3673,184 @@ final class RequestSaveAclRedisTest extends TestCase
             default => 'OTHER ' . $result,
         };
     }
+
+    /**
+     * D61 ACL and complete-read-set verification:
+     * 1. Replaying a claim against a retained Previous marker takes the read-only
+     *    no-op branch (requiring no SET/PEXPIRE/EXPIRE/DEL permission) and leaves
+     *    the entire keyspace untouched.
+     * 2. Denying GET fails with the exact script-command ACL refusal and leaves
+     *    the keyspace untouched.
+     * 3. Denying key access to the Previous marker (`KEYS[6]`) fails with the
+     *    exact top-level EVAL key ACL refusal and leaves the keyspace untouched.
+     * 4. Inside `transactRequest()`, `KEYS[6]` is tracked in the complete read-set
+     *    so a concurrent change to the Previous marker triggers conflict retry.
+     */
+    public function testClaimReplayAgainstRetainedPreviousMarkerRequiresNoWriteOrExpiryAclPermission(): void
+    {
+        $id = str_repeat('a', 32);
+        $oldKey = 'd61-acl-old';
+        $newKey = 'd61-acl-new';
+        $oldScore = $this->keyOf('score', $oldKey);
+        $newScore = $this->keyOf('score', $newKey);
+        $oldBlock = $this->keyOf('block', $oldKey);
+        $newBlock = $this->keyOf('block', $newKey);
+        $oldMarker = $this->keyOf('reentry-claim', $oldKey);
+        $newMarker = $this->keyOf('reentry-claim', $newKey);
+
+        $this->admin->execute(['HSET', $oldScore, 'value', '8', 'updatedAt', '990', 'generation', '1', 'expiresAt', '1060', 'reentryId', $id, 'reentryValidUntil', '1060', 'reentryGeneration', '1']);
+        $this->admin->execute(['EXPIRE', $oldScore, '600']);
+        $this->admin->execute(['SET', $oldMarker, $id, 'EX', '600']);
+        $before = $this->keyspace();
+
+        // 1. Read-only user (-set -pexpire -expire -del): replay returns false with exact keyspace non-mutation.
+        $subject = 'd61-acl-' . bin2hex(random_bytes(5));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-set', '-pexpire', '-expire', '-del']);
+
+        $store = new RedisFullCapabilityStore($this->host('resp', $subject), self::NAMESPACE);
+        self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+        self::assertSame($before, $this->keyspace());
+        self::assertSame([], $this->aclLog($subject));
+
+        // 2. Denying GET fails with the exact script-command ACL error and leaves the keyspace untouched.
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '-get']);
+        $caughtGet = null;
+        try {
+            $store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+        } catch (\Throwable $error) {
+            $caughtGet = $error;
+        }
+        self::assertInstanceOf(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caughtGet);
+        self::assertStringStartsWith("ERR The user executing the script can't run this command", $caughtGet->getMessage());
+        self::assertSame($before, $this->keyspace());
+        self::assertNotEmpty($this->aclLog($subject));
+
+        // 3. Denying key access to KEYS[6] (Previous claim marker) fails at top-level EVAL key ACL with no mutation.
+        $keySubject = 'd61-acl-key-' . bin2hex(random_bytes(5));
+        $this->createUser($keySubject, [], ['~' . $newScore, '~' . $oldScore, '~' . $newBlock, '~' . $oldBlock, '~' . $newMarker]);
+        $this->admin->execute(['ACL', 'SETUSER', $keySubject, '+@all']);
+        $keyStore = new RedisFullCapabilityStore($this->host('resp', $keySubject), self::NAMESPACE);
+        $caughtKey = null;
+        try {
+            $keyStore->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+        } catch (\Throwable $error) {
+            $caughtKey = $error;
+        }
+        self::assertInstanceOf(\Maatify\RateLimiter\Exception\RateLimiterException::class, $caughtKey);
+        self::assertStringStartsWith('NOPERM this user has no permissions to access one of the keys used as arguments', $caughtKey->getMessage());
+        self::assertSame($before, $this->keyspace());
+        self::assertNotEmpty($this->aclLog($keySubject));
+
+        // 4. Complete read-set inside transactRequest(): concurrent removal of KEYS[6] before commit forces retry.
+        $overlayStore = new RedisFullCapabilityStore($this->admin, self::NAMESPACE);
+        $attempts = 0;
+        $claimedAfterRetry = $overlayStore->transactRequest(function () use ($overlayStore, $newKey, $oldKey, $id, $oldMarker, &$attempts): bool {
+            $attempts++;
+            $claimed = $overlayStore->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+            if ($attempts === 1) {
+                self::assertFalse($claimed);
+                // Stage a held write so commit verifies the complete read-set including KEYS[6].
+                $overlayStore->incrementAt('d61-acl-held-write', 60, 1, 1000);
+                // Mutate KEYS[6] externally before commit; complete read-set verification must detect conflict.
+                $this->admin->execute(['DEL', $oldMarker]);
+            }
+
+            return $claimed;
+        });
+        self::assertSame(2, $attempts, 'Concurrent change to KEYS[6] must trigger a transactRequest() conflict retry.');
+        self::assertTrue($claimedAfterRetry, 'After KEYS[6] was removed, the retry sees unclaimed Previous evidence and succeeds once.');
+        self::assertSame($id, $this->admin->execute(['GET', $newMarker]));
+    }
+
+    /**
+     * F363-R6-01: Deterministic real-Redis zero-PTTL boundary on KEYS[6]
+     * (Previous claim marker) across both resp and phpredis client shapes.
+     * Matching Previous marker at PTTL == 0 returns false as a read-only no-op
+     * (no PEXPIRE/DEL permission needed, no Current marker written); a foreign
+     * Previous marker at PTTL == 0 neither fails nor suppresses an unclaimed
+     * Previous identity.
+     */
+    public function testZeroPttlPreviousClaimMarkerBoundaryAcrossClientShapes(): void
+    {
+        foreach (['resp', 'phpredis'] as $shape) {
+            // 1. Matching Previous marker at PTTL == 0 -> false, no-op without PEXPIRE/DEL, no Current marker written.
+            $this->admin->execute(['FLUSHDB']);
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $oldKey = 'd61-prev-zero-old';
+            $newKey = 'd61-prev-zero-new';
+            $oldScore = $this->keyOf('score', $oldKey);
+            $oldMarker = $this->keyOf('reentry-claim', $oldKey);
+            $newMarker = $this->keyOf('reentry-claim', $newKey);
+            $id = str_repeat('a', 32);
+            $this->admin->execute(['HSET', $oldScore, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', 1060,
+                'reentryId', $id, 'reentryValidUntil', 1060, 'reentryGeneration', 1]);
+            $this->admin->execute(['EXPIRE', $oldScore, 600]);
+            $this->admin->execute(['SET', $oldMarker, $id, 'EX', 600]);
+
+            $subject = 'd61-pz-' . bin2hex(random_bytes(4));
+            $this->createUser($subject, [], ['~*']);
+            $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-pexpire', '-del']);
+            $wireMatch = new class ($this->host($shape, $subject)) implements RedisCommandExecutorInterface {
+                public function __construct(private readonly RedisCommandExecutorInterface $inner) {}
+                public function execute(array $command): mixed
+                {
+                    if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
+                            . "redis.call('SET', KEYS[6], ARGV[1], 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
+                            . "if redis.call('PTTL', KEYS[6]) ~= 0 then return redis.error_reply('zero-PTTL previous fixture was not established') end\n"
+                            . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
+                    }
+                    return $this->inner->execute($command);
+                }
+            };
+            $store = new RedisFullCapabilityStore($wireMatch, self::NAMESPACE);
+            $before = $this->keyspace();
+            $this->markMonitor();
+            self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+            $this->admin->execute(['ECHO', 'd61-pz-end']);
+            $lines = $this->drainMonitor('d61-pz-end');
+            $writes = array_values(array_filter($lines, static fn(string $line): bool => preg_match('/\[\d+ lua\] "(SET|PEXPIRE|PEXPIREAT|DEL|HSET|HDEL)"/', $line) === 1));
+            self::assertCount(1, $writes, 'Only the fixture SET PXAT on KEYS[6] may execute; no Current marker write or expiry.');
+            self::assertStringContainsString('"PXAT"', $writes[0]);
+            self::assertSame(0, $this->admin->execute(['EXISTS', $newMarker]));
+            $after = $this->keyspace();
+            unset($before[$oldMarker], $after[$oldMarker]);
+            self::assertSame($before, $after, 'Every key except the deliberately expiring Previous fixture marker remains exact.');
+            $pttl = $this->admin->execute(['PTTL', $oldMarker]);
+            self::assertTrue($pttl === 0 || $pttl === -2, 'The Previous fixture marker is at its deadline or absent; never renewed.');
+            self::assertSame([], $this->aclLog($subject));
+
+            // 2. Foreign Previous marker at PTTL == 0 -> neither inconsistent error nor suppression; claims once on Current.
+            $this->admin->execute(['FLUSHDB']);
+            $this->admin->execute(['ACL', 'LOG', 'RESET']);
+            $foreignId = str_repeat('f', 32);
+            $this->admin->execute(['HSET', $oldScore, 'value', 2, 'updatedAt', 990, 'generation', 1, 'expiresAt', 1060,
+                'reentryId', $id, 'reentryValidUntil', 1060, 'reentryGeneration', 1]);
+            $this->admin->execute(['EXPIRE', $oldScore, 600]);
+            $this->admin->execute(['SET', $oldMarker, $foreignId, 'EX', 600]);
+            $subjectForeign = 'd61-pzf-' . bin2hex(random_bytes(4));
+            $this->createUser($subjectForeign, [], ['~*']);
+            $this->admin->execute(['ACL', 'SETUSER', $subjectForeign, '+@all']);
+            $wireForeign = new class ($this->host($shape, $subjectForeign), $foreignId) implements RedisCommandExecutorInterface {
+                public function __construct(private readonly RedisCommandExecutorInterface $inner, private readonly string $foreignId) {}
+                public function execute(array $command): mixed
+                {
+                    if ($command[0] === 'EVAL' && is_string($command[1]) && str_contains($command[1], 'local liveBlock = false')) {
+                        $fixtureScript = "local clock = redis.call('TIME')\n"
+                            . "redis.call('SET', KEYS[6], '" . $this->foreignId . "', 'PXAT', clock[1] .. string.format('%03d', math.floor(tonumber(clock[2]) / 1000)))\n"
+                            . "if redis.call('PTTL', KEYS[6]) ~= 0 then return redis.error_reply('zero-PTTL foreign previous fixture was not established') end\n"
+                            . $command[1];
+                        $command = [$command[0], $fixtureScript, ...array_slice($command, 2)];
+                    }
+                    return $this->inner->execute($command);
+                }
+            };
+            $storeForeign = new RedisFullCapabilityStore($wireForeign, self::NAMESPACE);
+            self::assertTrue($storeForeign->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+            self::assertSame($id, $this->admin->execute(['GET', $newMarker]));
+            self::assertSame([], $this->aclLog($subjectForeign));
+        }
+    }
 }

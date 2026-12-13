@@ -216,17 +216,20 @@ class EvaluationPipeline
     }
 
     /**
-     * Claim one package-owned, one-shot lifecycle handoff without exposing
-     * physical keys or generation state to the host.
+     * Attempt at-most-once acceptance of a post-punishment claim marker under
+     * DEC-007 without exposing physical keys or generation state to the host.
      *
      * Resolves the current K4 namespace first and the previous K4 namespace
      * only when the request carries a previous identity generation. Requires
      * the lifecycle-store capability; missing account/K4 identity returns
      * false. The backend owns stale, expired, generation-mismatched, absent,
      * replayed, and malformed-evidence semantics: normal misses return false,
-     * while backend/contract corruption propagates. A successful claim consumes
-     * only the one-shot application handoff marker, never punishment evidence,
-     * score, generation, block, cycle, or pause state.
+     * while backend/contract corruption propagates. A successful claim records
+     * only the Current-only claim marker (while inspecting any retained
+     * Previous marker read-only when Previous is the selected score source),
+     * never mutating punishment evidence, score, generation, block, cycle, or
+     * pause state; see `PostPunishmentReentryClaimInterface` for the public
+     * outcome and Host-owned handoff boundary.
      *
      * The optional lane selects the account key family the evidence is read
      * from: `P` reads K4P, any other value reads K4. `null` is today's
