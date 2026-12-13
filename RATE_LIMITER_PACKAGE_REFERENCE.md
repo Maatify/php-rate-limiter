@@ -169,7 +169,7 @@ The following inventory describes the current public runtime types. Test and sup
 | `Maatify\RateLimiter\Service\RateLimitOperationalReaderInterface` | Read-only point-in-time operational state query boundary (Advanced Path). |
 | `Maatify\RateLimiter\Service\SimpleRateLimitOperationalReaderInterface` | Read-only point-in-time inspection of persisted simple fixed-window state (DEC-012); not a second enforcement operation. |
 | `Maatify\RateLimiter\Service\CompositeRateLimitOperationalReaderInterface` | Single Production Default Read Path contract returned by `RateLimiterBuilder::buildOperationalReader()` (DEC-012); resolves registered score and simple policies by name. |
-| `Maatify\RateLimiter\Service\PostPunishmentReentryClaimInterface` | Public one-shot post-punishment lifecycle claim boundary; stale, expired, mismatched, absent, or replayed evidence returns `false`. |
+| `Maatify\RateLimiter\Service\PostPunishmentReentryClaimInterface` | Public at-most-once post-punishment claim marker boundary under DEC-007; returns `true` at most once for one retained valid lifecycle identity (Host-owned downstream effects are not guaranteed exactly-once), `false` on ordinary miss/replay (not confirmation of Host-side completion), and exceptions on explicit failure (with unknown commit outcome if raised after marker write may have committed). |
 | `Maatify\RateLimiter\Service\RateLimiterRuntimeInterface` | Composite production runtime extending the normal limiter entrypoint with the public lifecycle claim operation. |
 | `Maatify\RateLimiter\Service\SimpleRateLimiterInterface` | Consumer entrypoint for generic/simple fixed-window throttling (DEC-013): one atomic `consume(policyName, subject, cost = 1)` operation; cost must be positive and is not part of state identity. Normal completed consumes persist full cost (`retryAfter >= 1` on quota denial using caller time, `0` when allowed); a `BackendFailureException` raised by a store call during preflight read or counter increment/seed returns a typed `FAIL_CLOSED` result with `remaining = 0` and `null` `retryAfter`/`resetAt`; package-owned contract failures raise `RateLimiterException`, while store-level refusals (malformed persisted state during preflight or mutation, or a counter increment exceeding `PHP_INT_MAX` refused by the selected increment/seed operation before mutating its target counter state) propagate unchanged per the store/executor contract (DEC-018, neither quota denial nor `FAIL_CLOSED`). |
 | `Maatify\RateLimiter\Service\CompositeRateLimiterRuntimeInterface` | Single runtime contract returned by `RateLimiterBuilder::build()` (DEC-010); extends `RateLimiterRuntimeInterface` and `SimpleRateLimiterInterface` without changing either's semantics. |
@@ -259,7 +259,7 @@ Additive optional trailing inputs on existing types: `RateLimitContextDTO` (`cli
 | Configuration presets | `Maatify\RateLimiter\Config\LoginProtectionPolicy`, `Maatify\RateLimiter\Config\OtpProtectionPolicy`, `Maatify\RateLimiter\Config\ApiHeavyProtectionPolicy` | Production policy definitions selected by the command policy name. |
 | Exception | `Maatify\RateLimiter\Exception\RateLimiterException`, `Maatify\RateLimiter\Exception\RateLimitConcurrencyException`, `Maatify\RateLimiter\Exception\BackendFailureException`, `Maatify\RateLimiter\Exception\OverlappingRequestException` | Package-defined invalid-input/configuration failure, bounded optimistic-concurrency exhaustion, explicit operational backend failure, and the explicit refusal of an independent call that overlaps another call in flight on the same graph or on a shared owned resource (such as a store, circuit breaker, or package-owned clock resource) (`OverlappingRequestException extends RateLimiterException`; never a decision, never retried by the library, DEC-041). `BackendFailureException` uses the installed `maatify/exceptions` system hierarchy and the package marker; stale mutation snapshots remain non-exceptional unapplied results, and only the typed backend failure enters circuit accounting/fallback. |
 
-The recommended consumer construction is `Maatify\RateLimiter\Builder\RateLimiterBuilder`, which returns `CompositeRateLimiterRuntimeInterface` after composing the package-owned graph; the result remains assignable to `RateLimiterRuntimeInterface` for every existing consumer. Consumers receive post-punishment metadata from an unblocked `limit(..., checkOnly(...))` result and pass its opaque ID to `claimPostPunishmentReentry()` exactly once. The low-level service constructors remain available as the Advanced Path for consumers that intentionally need manual control. Their current signatures are stable only as reflected in the source and the contracts above.
+The recommended consumer construction is `Maatify\RateLimiter\Builder\RateLimiterBuilder`, which returns `CompositeRateLimiterRuntimeInterface` after composing the package-owned graph; the result remains assignable to `RateLimiterRuntimeInterface` for every existing consumer. Consumers receive post-punishment metadata from an unblocked `limit(..., checkOnly(...))` result and pass its opaque ID to `claimPostPunishmentReentry()` for at-most-once marker acceptance before executing any Host-owned application handoff. The low-level service constructors remain available as the Advanced Path for consumers that intentionally need manual control. Their current signatures are stable only as reflected in the source and the contracts above.
 
 ## Default Composition Surface
 
@@ -513,7 +513,9 @@ The public lifecycle workflow is:
     RateLimiterRuntimeInterface::limit(checkOnly)
         → RateLimitMetadataDTO::postPunishmentReentry
         → RateLimiterRuntimeInterface::claimPostPunishmentReentry(context, policy, id)
-        → true once, false for stale/expired/mismatched/replayed evidence
+        → true at most once (accepted marker; Host owns downstream effect),
+          false on ordinary miss/replay (does not confirm Host-side completion),
+          or explicit exception (post-commit failure leaves marker consumption unknown)
 
 Legacy generation-less Current or Previous state remains compatible for reads and
 is upgraded on its first real mutation without resetting score or remaining TTL.
@@ -557,8 +559,18 @@ non-backend `RateLimiterException`; neither is `BackendFailureException` or
 ordinary missing evidence, neither proves storage rollback or that the original
 native server error text is available, and inside `transactRequest()` outward
 precedence follows DEC-051). Previous-generation state is read-only for
-lifecycle claims, and a successful claim creates/records a Current-only
-one-shot marker (it is not deleted on success).
+lifecycle claims: when Previous is the selected score source (and distinct from
+Current), any retained Previous claim marker is also inspected read-only so a
+consumed lifecycle identity cannot be claimed again across one outer-secret
+rotation (without mutating Previous or creating a Current marker on duplicate),
+while a successful claim writes only a Current-only one-shot marker (it is not
+deleted on success). The package guarantee is at-most-once marker acceptance for
+one retained valid lifecycle identity within DEC-007 — not an exactly-once
+guarantee for external Host application effects, with no generic retry,
+compensation, or reset API and no external transaction protocol; an exception
+after the store marker may have committed (such as a lost reply or a post-claim
+circuit-breaker `reportSuccess()` failure) does not prove that no marker was
+consumed.
 
 The independent operational path is:
 

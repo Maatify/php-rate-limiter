@@ -3673,4 +3673,42 @@ final class RequestSaveAclRedisTest extends TestCase
             default => 'OTHER ' . $result,
         };
     }
+
+    /**
+     * D61 ACL/read-plan verification: replaying a claim against a retained
+     * Previous marker takes the read-only no-op branch (requiring no SET or
+     * PEXPIRE permission) and still requires GET permission on the marker.
+     */
+    public function testClaimReplayAgainstRetainedPreviousMarkerRequiresNoWriteOrExpiryAclPermission(): void
+    {
+        $id = str_repeat('a', 32);
+        $oldKey = 'd61-acl-old';
+        $newKey = 'd61-acl-new';
+        $oldScore = $this->keyOf('score', $oldKey);
+        $oldMarker = $this->keyOf('reentry-claim', $oldKey);
+        $newMarker = $this->keyOf('reentry-claim', $newKey);
+
+        $this->admin->execute(['HSET', $oldScore, 'value', '8', 'updatedAt', '990', 'generation', '1', 'expiresAt', '1060', 'reentryId', $id, 'reentryValidUntil', '1060', 'reentryGeneration', '1']);
+        $this->admin->execute(['EXPIRE', $oldScore, '600']);
+        $this->admin->execute(['SET', $oldMarker, $id, 'EX', '600']);
+
+        $subject = 'd61-acl-' . bin2hex(random_bytes(5));
+        $this->createUser($subject, [], ['~*']);
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '+@all', '-set', '-pexpire', '-expire', '-del']);
+
+        $store = new RedisFullCapabilityStore($this->host('resp', $subject), self::NAMESPACE);
+        self::assertFalse($store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000'));
+        self::assertSame(0, $this->admin->execute(['EXISTS', $newMarker]));
+        self::assertSame($id, $this->admin->execute(['GET', $oldMarker]));
+
+        // Denying GET must fail explicitly instead of silently returning false.
+        $this->admin->execute(['ACL', 'SETUSER', $subject, '-get']);
+        $failed = false;
+        try {
+            $store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id, '1000000');
+        } catch (\Throwable) {
+            $failed = true;
+        }
+        self::assertTrue($failed, 'Denying GET on the Previous claim marker must fail explicitly.');
+    }
 }

@@ -394,20 +394,31 @@ The package owns enforcement decisions, key construction, scoring, decay, bounde
 Login and OTP default policies use DEC-007. Build them with a store that
 implements `PunishmentLifecycleStoreInterface`; the Builder fails early when
 that capability is missing. A valid `checkOnly` ALLOW may contain public
-`postPunishmentReentry` metadata, and an application handoff is completed
-exactly once through `RateLimiterRuntimeInterface::claimPostPunishmentReentry()`.
-Hosts must not reconstruct package keys or generation state. API Heavy and
-custom non-opt-in policies are unaffected.
+`postPunishmentReentry` metadata, and the package provides at-most-once claim
+marker acceptance for that retained valid lifecycle identity through
+`RateLimiterRuntimeInterface::claimPostPunishmentReentry()` before the Host
+executes its own application handoff effect. Neither the marker nor the boolean
+return makes a downstream Host business effect atomic with the package or
+guarantees exactly-once external completion. Hosts must not reconstruct package
+keys or generation state. API Heavy and custom non-opt-in policies are
+unaffected.
 
 This is a public workflow, not a storage recipe: `checkOnly()` may return
 `postPunishmentReentry` metadata only after a coherent unblocked generation
 check, and the host passes that metadata to
-`claimPostPunishmentReentry()`. The claim returns `true` once and `false` on
-replay while leaving evidence intact. A newer mutation, rotation mismatch, or
-active K4 block suppresses metadata. The Redis store judges these checks at the
-request's time (the Host clock, read once per call) inside one atomic
-publication primitive, so hosts must not reproduce them with separate reads and
-writes.
+`claimPostPunishmentReentry()`. For one retained valid lifecycle identity
+(including across the supported single Previous outer-secret generation, while
+keeping writes Current-only and Previous read-only), an accepted claim returns
+`true` at most once while leaving evidence intact, and an ordinary miss or
+replay returns `false` without confirming that a Host-side effect completed.
+Explicit failures (ineligible policy, circuit/guard refusal, missing capability,
+malformed state, or operational backend failure) raise an exception; an
+exception after the store marker may have committed (such as a lost reply or a
+post-claim `reportSuccess()` failure) leaves marker consumption unknown rather
+than proven unconsumed. A newer mutation, rotation mismatch, or active K4 block
+suppresses metadata. The Redis store judges these checks at the request's time
+(the Host clock, read once per call) inside one atomic publication primitive,
+so hosts must not reproduce them with separate reads and writes.
 
 The base correlation contract keeps its existing signatures and remains sufficient
 without a previous key secret. Its concrete implementation must establish the first
@@ -664,12 +675,12 @@ The package call is reached through `RateLimiterBuilder::withSimpleThrottlePolic
 
     Input → The same RateLimitContextDTO and RateLimitCommand::checkOnly('otp_protection') after the host has served the active punishment
           → Public Call → RateLimiterInterface::limit($context, $command), then RateLimiterRuntimeInterface::claimPostPunishmentReentry($context, 'otp_protection', $opaqueId)
-          → Result → ALLOW may include postPunishmentReentry metadata; the first claim returns true and a replay returns false
-          → Boundary → The Host completes its own application handoff after a successful claim
+          → Result → ALLOW may include postPunishmentReentry metadata; the claim accepts the marker at most once (true) and returns false on ordinary miss or replay
+          → Boundary → The package guarantees at-most-once marker acceptance for one retained valid lifecycle identity; the Host owns executing and completing its own application handoff effect after an accepted claim
 
 The claim is not required for the rate limiter to return `ALLOW`. Re-entry metadata is exposed only after a coherent served-punishment state: the relevant generation evidence remains valid, the hard block has expired, and no newer mutation or active block has invalidated it. The metadata `id` is opaque; the Host passes it back unchanged and never reconstructs a generation or physical key.
 
-The claim is a one-shot application handoff, not a request to reproduce package lifecycle logic. Stale, expired, mismatched, absent, or replayed claims return `false`. Malformed or corrupt persisted state remains an explicit package/state failure, while only an explicitly classified operational backend failure follows the backend failure path; neither is represented as an ordinary stale `false`. An unavailable required capability follows its existing explicit contract.
+The claim provides at-most-once marker acceptance within DEC-007, not an exactly-once guarantee for external Host application effects and not a request to reproduce package lifecycle logic. Distinguish the four outcomes: (1) `true` means the package atomically accepted and recorded the claim marker, after which the Host owns its downstream handoff effect; (2) `false` means ordinary non-acceptance (account-less, stale, expired, mismatched, absent, active-block-suppressed, or already claimed) and does not confirm that a Host-side effect completed; (3) explicit failures — malformed or corrupt persisted state (package/state failure), unavailable required capability, or ineligible policy / circuit refusal — and explicitly classified operational backend failures raise exceptions rather than returning `false`; and (4) an exception raised after the store marker may have committed (for example, a lost command reply or a failure during post-claim circuit `reportSuccess()`) leaves the outcome unknown and does not prove that the marker remains unconsumed. The package provides no generic retry, compensation, or reset API and no external transaction protocol.
 
 ## Walkthrough: Failure Recording
 

@@ -4429,4 +4429,106 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
         self::assertSame(6, $legacyState->value);
         self::assertSame(1, $legacyState->generation);
     }
+
+    /**
+     * D61: Retained Previous claim markers prevent duplicate claims across one
+     * outer-secret rotation while preserving Current-only writes, Previous
+     * read-only state, strict aliasing, expiry, malformed-marker failure
+     * provenance, and held-request overlay semantics.
+     */
+    public function testClaimAcrossOuterSecretRotationRespectsPreviousMarkerAndValidationInvariants(): void
+    {
+        $now = $this->redisNow();
+        $nowMs = $now . '000';
+
+        // 1. Claim before rotation, then replay after rotation (via both AtMilliseconds and At) -> false.
+        $id1 = str_repeat('1', 32);
+        $oldKey = 'd61-old-claimed';
+        $newKey = 'd61-new-claimed';
+        $this->raw(['HSET', $this->key('score', $oldKey), 'value', '8', 'updatedAt', (string) $now, 'expiresAt', (string) ($now + 600), 'generation', '1', 'reentryId', $id1, 'reentryValidUntil', (string) ($now + 600), 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $oldKey), '600']);
+
+        self::assertTrue($this->store->claimPostPunishmentReentryAtMilliseconds($oldKey, null, $id1, $nowMs));
+        $oldMarker = $this->key('reentry-claim', $oldKey);
+        $newMarker = $this->key('reentry-claim', $newKey);
+        $oldPttlBefore = $this->integer($this->raw(['PTTL', $oldMarker]));
+        self::assertGreaterThan(0, $oldPttlBefore);
+        self::assertSame(0, $this->integer($this->raw(['EXISTS', $newMarker])));
+
+        self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id1, $nowMs));
+        self::assertFalse($this->store->claimPostPunishmentReentryAt($newKey, $oldKey, $id1, $now * 1000));
+        self::assertSame($id1, $this->raw(['GET', $oldMarker]));
+        $oldPttlAfter = $this->integer($this->raw(['PTTL', $oldMarker]));
+        self::assertGreaterThan(0, $oldPttlAfter);
+        self::assertLessThanOrEqual($oldPttlBefore, $oldPttlAfter);
+        self::assertSame(0, $this->integer($this->raw(['EXISTS', $newMarker])));
+
+        // Inside transactRequest() overlay, replay against Previous marker also returns false without writing Current marker.
+        $overlayResult = $this->store->transactRequest(fn(): bool => $this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id1, $nowMs));
+        self::assertFalse($overlayResult);
+        self::assertSame(0, $this->integer($this->raw(['EXISTS', $newMarker])));
+
+        // 2. Positive control: unclaimed Previous evidence after rotation claims once (Current-only write), then false.
+        $id2 = str_repeat('2', 32);
+        $unclaimedOld = 'd61-old-unclaimed';
+        $unclaimedNew = 'd61-new-unclaimed';
+        $this->raw(['HSET', $this->key('score', $unclaimedOld), 'value', '8', 'updatedAt', (string) $now, 'expiresAt', (string) ($now + 600), 'generation', '1', 'reentryId', $id2, 'reentryValidUntil', (string) ($now + 600), 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $unclaimedOld), '600']);
+
+        self::assertTrue($this->store->claimPostPunishmentReentryAtMilliseconds($unclaimedNew, $unclaimedOld, $id2, $nowMs));
+        self::assertSame($id2, $this->raw(['GET', $this->key('reentry-claim', $unclaimedNew)]));
+        self::assertSame(0, $this->integer($this->raw(['EXISTS', $this->key('reentry-claim', $unclaimedOld)])));
+        self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($unclaimedNew, $unclaimedOld, $id2, $nowMs));
+
+        // 3. Distinct lifecycle after real mutation on Current succeeds despite retained Previous marker.
+        $id3 = str_repeat('3', 32);
+        $this->raw(['HSET', $this->key('score', $newKey), 'value', '9', 'updatedAt', (string) $now, 'expiresAt', (string) ($now + 600), 'generation', '2', 'reentryId', $id3, 'reentryValidUntil', (string) ($now + 600), 'reentryGeneration', '2']);
+        $this->raw(['EXPIRE', $this->key('score', $newKey), '600']);
+        self::assertTrue($this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id3, $nowMs));
+        self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($newKey, $oldKey, $id3, $nowMs));
+        self::assertSame($id3, $this->raw(['GET', $newMarker]));
+        self::assertSame($id1, $this->raw(['GET', $oldMarker]));
+
+        // 4. Aliased Current/Previous claims once, then false.
+        $id4 = str_repeat('4', 32);
+        $aliasKey = 'd61-alias';
+        $this->raw(['HSET', $this->key('score', $aliasKey), 'value', '8', 'updatedAt', (string) $now, 'expiresAt', (string) ($now + 600), 'generation', '1', 'reentryId', $id4, 'reentryValidUntil', (string) ($now + 600), 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $aliasKey), '600']);
+        self::assertTrue($this->store->claimPostPunishmentReentryAtMilliseconds($aliasKey, $aliasKey, $id4, $nowMs));
+        self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds($aliasKey, $aliasKey, $id4, $nowMs));
+
+        // 5. Logically expired Previous evidence returns false even without any marker.
+        $id5 = str_repeat('5', 32);
+        $expiredOld = 'd61-expired-old';
+        $this->raw(['HSET', $this->key('score', $expiredOld), 'value', '8', 'updatedAt', (string) ($now - 10), 'expiresAt', (string) $now, 'generation', '1', 'reentryId', $id5, 'reentryValidUntil', (string) $now, 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $expiredOld), '600']);
+        self::assertFalse($this->store->claimPostPunishmentReentryAtMilliseconds('d61-expired-new', $expiredOld, $id5, $nowMs));
+
+        // 6. Malformed Previous markers fail explicitly (never silently downgraded to false or masked by Current marker).
+        $id6 = str_repeat('6', 32);
+        $foreignId = str_repeat('f', 32);
+        $corruptOld = 'd61-corrupt-old';
+        $corruptNew = 'd61-corrupt-new';
+        $this->raw(['HSET', $this->key('score', $corruptOld), 'value', '8', 'updatedAt', (string) $now, 'expiresAt', (string) ($now + 600), 'generation', '1', 'reentryId', $id6, 'reentryValidUntil', (string) ($now + 600), 'reentryGeneration', '1']);
+        $this->raw(['EXPIRE', $this->key('score', $corruptOld), '600']);
+
+        // 6a. Persistent Previous marker (PTTL == -1).
+        $this->raw(['SET', $this->key('reentry-claim', $corruptOld), $id6]);
+        $this->assertOperationFails(fn(): mixed => $this->store->claimPostPunishmentReentryAtMilliseconds($corruptNew, $corruptOld, $id6, $nowMs));
+        // Still fails even when Current marker matches $id6.
+        $this->raw(['SET', $this->key('reentry-claim', $corruptNew), $id6, 'PX', '60000']);
+        $this->assertOperationFails(fn(): mixed => $this->store->claimPostPunishmentReentryAtMilliseconds($corruptNew, $corruptOld, $id6, $nowMs));
+        $this->raw(['DEL', $this->key('reentry-claim', $corruptNew)]);
+
+        // 6b. Foreign/inconsistent live Previous marker.
+        $this->raw(['SET', $this->key('reentry-claim', $corruptOld), $foreignId, 'PX', '60000']);
+        $this->assertOperationFails(fn(): mixed => $this->store->claimPostPunishmentReentryAtMilliseconds($corruptNew, $corruptOld, $id6, $nowMs));
+
+        // 6c. Valid matching Previous marker does NOT mask a malformed Current marker (persistent or foreign).
+        $this->raw(['SET', $this->key('reentry-claim', $corruptOld), $id6, 'PX', '60000']);
+        $this->raw(['SET', $this->key('reentry-claim', $corruptNew), $id6]);
+        $this->assertOperationFails(fn(): mixed => $this->store->claimPostPunishmentReentryAtMilliseconds($corruptNew, $corruptOld, $id6, $nowMs));
+        $this->raw(['SET', $this->key('reentry-claim', $corruptNew), $foreignId, 'PX', '60000']);
+        $this->assertOperationFails(fn(): mixed => $this->store->claimPostPunishmentReentryAtMilliseconds($corruptNew, $corruptOld, $id6, $nowMs));
+    }
 }

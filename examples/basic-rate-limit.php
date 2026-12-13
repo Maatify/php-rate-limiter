@@ -388,6 +388,12 @@ final class ExampleRateLimitStore implements PunishmentLifecycleStoreInterface, 
         $state = $this->readGenerationBoundScoreState($currentKey, $previousKey);
         if ($state?->postPunishmentReentry?->id !== $lifecycleId
             || $state->postPunishmentReentry->validUntil <= $now
+            || (
+                $state->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS
+                && $previousKey !== null
+                && $previousKey !== $currentKey
+                && ($this->claimMarkers[$previousKey] ?? null) === $lifecycleId
+            )
             || isset($this->claimMarkers[$currentKey])) {
             return false;
         }

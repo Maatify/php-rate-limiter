@@ -1230,15 +1230,33 @@ if source ~= '' then
     if evidenceGeneration ~= generation then return 0 end
     if expiry ~= nil and validUntil ~= expiry then return 0 end
     if compareDecimalStrings(validUntil, nowSecondsStr) <= 0 or id ~= ARGV[1] then return 0 end
+    local alreadyClaimed = false
+    if source == KEYS[2] and KEYS[6] ~= nil and KEYS[6] ~= '' and KEYS[6] ~= KEYS[5] then
+      local previousMarker = redis.call('GET', KEYS[6])
+      local previousMarkerPttl = redis.call('PTTL', KEYS[6])
+      if previousMarkerPttl == -1 then return redis.error_reply('malformed lifecycle claim marker') end
+      if previousMarkerPttl > 0 then
+        if previousMarker == id then
+          alreadyClaimed = true
+        else
+          return redis.error_reply('inconsistent lifecycle claim marker')
+        end
+      end
+      if previousMarker and previousMarkerPttl == 0 and previousMarker == id then alreadyClaimed = true end
+    end
     local marker = redis.call('GET', KEYS[5])
     local markerPttl = redis.call('PTTL', KEYS[5])
     if markerPttl == -1 then return redis.error_reply('malformed lifecycle claim marker') end
     if markerPttl > 0 then
-      if marker == id then return 0 end
-      return redis.error_reply('inconsistent lifecycle claim marker')
+      if marker == id then
+        alreadyClaimed = true
+      else
+        return redis.error_reply('inconsistent lifecycle claim marker')
+      end
     end
     -- A still-present zero-PTTL marker makes SET NX fail; its branch needs no write or expiry permission.
-    if marker and markerPttl == 0 then return 0 end
+    if marker and markerPttl == 0 then alreadyClaimed = true end
+    if alreadyClaimed then return 0 end
     -- The marker lives for the evidence's logical remainder, relative and uncapped (LT-P2-02).
     local markerRemaining = subtractDecimalStrings(validUntil .. '000', nowMsStr)
     if markerRemaining == '0' then return 0 end
@@ -3833,9 +3851,14 @@ LUA;
      * original server error text (neither outcome proves storage rollback, and
      * inside `transactRequest()` a bare `false` at the outer overlay envelope
      * is an incomplete-overlay failure while a malformed semantic reply after a
-     * complete overlay delta follows DEC-051); only the separate Current-only
-     * claim marker is created/recorded when the claim succeeds (it is not
-     * deleted on success).
+     * complete overlay delta follows DEC-051); when read-only Previous score
+     * is selected as the source (and distinct from Current), any retained
+     * Previous claim marker is also inspected read-only (with the same
+     * malformed/inconsistent marker validation, and returning `false` without
+     * modifying Previous or creating a Current marker when that identity was
+     * already claimed before rotation), while writes target only the separate
+     * Current-only claim marker when the claim succeeds (it is not deleted on
+     * success).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool
     {
@@ -3849,7 +3872,14 @@ LUA;
 
     public function claimPostPunishmentReentryAtMilliseconds(string $currentKey, ?string $previousKey, string $lifecycleId, string $nowMilliseconds): bool
     {
-        $keys = [$this->key('score', $currentKey), $previousKey === null ? '' : $this->key('score', $previousKey), $this->key('block', $currentKey), $previousKey === null ? '' : $this->key('block', $previousKey), $this->key('reentry-claim', $currentKey)];
+        $keys = [
+            $this->key('score', $currentKey),
+            $previousKey === null ? '' : $this->key('score', $previousKey),
+            $this->key('block', $currentKey),
+            $previousKey === null ? '' : $this->key('block', $previousKey),
+            $this->key('reentry-claim', $currentKey),
+            $previousKey === null ? '' : $this->key('reentry-claim', $previousKey),
+        ];
         $claimed = $this->binaryFlag($this->eval(self::LIFECYCLE_CLAIM, $keys, [$lifecycleId, $this->callerTimeMilliseconds($nowMilliseconds)]), 're-entry claim');
         if ($claimed && preg_match('/\A[a-f0-9]{32}\z/D', $lifecycleId) !== 1) {
             throw new RateLimiterException('Malformed re-entry claim response.');

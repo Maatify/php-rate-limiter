@@ -32,8 +32,10 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * text is available, and inside held-request transactions outward precedence
  * follows DEC-051). Lifecycle publication atomically couples the hard block,
  * cycle/pause accounting, and generation evidence; the later public claim
- * creates/records an independent Current-only one-shot marker (not deleted on
- * success).
+ * writes only an independent Current-only one-shot marker (not deleted on
+ * success), while also inspecting any retained Previous-generation marker
+ * read-only when Previous is the selected score source so a consumed lifecycle
+ * identity cannot be claimed again across one outer-secret rotation.
  */
 interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
 {
@@ -185,6 +187,12 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
     /**
      * Claims one published lifecycle identity by recording a Current-only
      * one-shot claim marker (created/recorded on success, not deleted).
+     *
+     * When read-only Previous is the selected score source (and distinct from
+     * Current), any retained Previous-generation claim marker is also inspected
+     * read-only: a matching retained Previous marker returns `false` without
+     * mutating Previous or creating a Current marker, while a malformed or
+     * inconsistent inspected marker fails explicitly.
      *
      * Stale, expired, mismatched, absent, or already-claimed evidence returns
      * false without mutating score, block, cycle, budget, or generation state.

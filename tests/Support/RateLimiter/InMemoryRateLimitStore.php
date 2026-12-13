@@ -306,6 +306,14 @@ class InMemoryRateLimitStore implements \Maatify\RateLimiter\Repository\E1Keyspa
         if ($state?->postPunishmentReentry?->id !== $lifecycleId || $state->postPunishmentReentry->validUntil <= $this->currentTime()) {
             return false;
         }
+        if (
+            $state->source === GenerationBoundScoreStateDTO::SOURCE_PREVIOUS
+            && $previousKey !== null
+            && $previousKey !== $currentKey
+            && ($this->claimMarkers[$previousKey] ?? null) === $lifecycleId
+        ) {
+            return false;
+        }
         if (isset($this->claimMarkers[$currentKey])) {
             return false;
         }
