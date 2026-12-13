@@ -296,6 +296,199 @@ final class PublicationDeferralTest extends TestCase
         self::assertSame($control['scores'], $this->scores($store));
     }
 
+    /**
+     * D101: when a mixed score_update candidate (K4 HARD L2 + K5 SOFT L1) has
+     * its K4 contribution dropped under DEC-029 P2(b2)/P3, the surviving
+     * K5-only SOFT_BLOCK must record exactly one event on the device watcher
+     * and zero on the account watcher (DEC-026).
+     */
+    public function testD101DroppedK4InMixedHardAndSoftK5RecordsDeviceWatcherOnly(): void
+    {
+        $k5OnlyOracle = $this->k5OnlyHardK4SoftK5OracleRun();
+        [$pipeline, $store, $correlation, $keys, $clock] = $this->mixedHardK4SoftK5Scenario();
+        $store->arm(PHP_INT_MAX, ScriptedPublicationRateLimitStore::AFTER_LOSS_LEVEL_DROP);
+
+        $result = $this->mixedFailure($pipeline);
+
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $k5OnlyOracle->decision);
+        self::assertSame(1, $k5OnlyOracle->blockLevel);
+        self::assertSame(300, $k5OnlyOracle->retryAfter);
+        self::assertSame($k5OnlyOracle->decision, $result->decision);
+        self::assertSame($k5OnlyOracle->blockLevel, $result->blockLevel);
+        self::assertSame($k5OnlyOracle->retryAfter, $result->retryAfter, 'DEC-029 P3: surviving K5-only retryAfter must match independent K5-only oracle exactly');
+        self::assertNull($result->metadata?->cause);
+        $k5Block = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k5Key'])->checkBlock($keys['k5Key']);
+        self::assertNotNull($k5Block);
+        self::assertSame(1, $k5Block->level);
+        self::assertSame($clock->now()->getTimestamp() + 15, $k5Block->expiresAt);
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k4Key'])->checkBlock($keys['k4Key']));
+        self::assertSame(0, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['accountWatcher'])->getWatchFlag($keys['accountWatcher']), 'K5-only SOFT after dropped K4 must not increment account watcher');
+        self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['deviceWatcher'])->getWatchFlag($keys['deviceWatcher']), 'K5-only SOFT after dropped K4 must record once on device watcher');
+    }
+
+    /**
+     * D101 negative control: when K4 is dropped from the mixed candidate but
+     * an independent account-scoped SOFT candidate still participates in the
+     * final decision, the watcher write must remain on the account watcher.
+     */
+    public function testD101DroppedK4WithIndependentAccountSoftStillRecordsAccountWatcher(): void
+    {
+        [$pipeline, $store, $correlation, $keys] = $this->mixedHardK4SoftK5Scenario();
+        $policy = new class extends LoginProtectionPolicy {
+            public function getScoreThresholds(): \Maatify\RateLimiter\DTO\PolicyThresholdsDTO
+            {
+                $base = parent::getScoreThresholds();
+
+                return new \Maatify\RateLimiter\DTO\PolicyThresholdsDTO(
+                    k1: new \Maatify\RateLimiter\DTO\ScoreThresholdsDTO(10, 20, 30),
+                    k4: $base->k4,
+                    k5: $base->k5,
+                );
+            }
+        };
+        // Seed an independent K1 SOFT score (default L1 = 10) so an independent
+        // account-scoped SOFT candidate participates alongside K5 after K4 drop.
+        $k1Key = (new \Maatify\RateLimiter\Service\NonAccountScopeKeyDeriver('prod'))->deriveK1(
+            'login_protection',
+            \Maatify\RateLimiter\Service\SourcePrefix::of('198.51.100.10'),
+            'test_secret',
+        );
+        $store->set($k1Key, 10, 86400);
+        $store->arm(PHP_INT_MAX, ScriptedPublicationRateLimitStore::AFTER_LOSS_LEVEL_DROP);
+
+        $result = $this->mixedFailure($pipeline, $policy);
+
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $result->decision);
+        self::assertSame(1, $result->blockLevel);
+        self::assertNull($result->metadata?->cause);
+        self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k5Key'])->checkBlock($keys['k5Key'])?->level);
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k4Key'])->checkBlock($keys['k4Key']));
+        self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['accountWatcher'])->getWatchFlag($keys['accountWatcher']), 'independent account SOFT must keep watcher attribution on account');
+        self::assertSame(0, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['deviceWatcher'])->getWatchFlag($keys['deviceWatcher']));
+    }
+
+    /**
+     * D101 positive control: when K4 publication is deferred (not dropped),
+     * the HARD_BLOCK decision and deferred metadata are preserved and neither
+     * SOFT watcher is incremented.
+     */
+    public function testD101DeferredK4InMixedHardAndSoftK5KeepsHardDecisionAndTouchesNeitherWatcher(): void
+    {
+        [$pipeline, $store, $correlation, $keys] = $this->mixedHardK4SoftK5Scenario();
+        $store->arm(PHP_INT_MAX);
+
+        $result = $this->mixedFailure($pipeline);
+
+        self::assertSame(RateLimitResultDTO::DECISION_HARD_BLOCK, $result->decision);
+        self::assertSame(2, $result->blockLevel);
+        self::assertSame('k4_publication_deferred', $result->metadata?->cause);
+        self::assertSame(1, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k5Key'])->checkBlock($keys['k5Key'])?->level);
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($store, $keys['k4Key'])->checkBlock($keys['k4Key']));
+        self::assertSame(0, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['accountWatcher'])->getWatchFlag($keys['accountWatcher']));
+        self::assertSame(0, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($correlation, $keys['deviceWatcher'])->getWatchFlag($keys['deviceWatcher']));
+    }
+
+    /**
+     * Independent K5-only oracle for the eleventh failure of
+     * mixedHardK4SoftK5Scenario(): same keys, deltas, thresholds and clock
+     * steps with known-device allowance disabled so K4 never scores.
+     */
+    private function k5OnlyHardK4SoftK5OracleRun(): RateLimitResultDTO
+    {
+        $policy = new class extends LoginProtectionPolicy {
+            public function getKnownDeviceAccountAllowance(): ?int
+            {
+                return null;
+            }
+        };
+        $clock = new FixedClock();
+        $store = new InMemoryRateLimitStore($clock);
+        $pipeline = $this->pipeline($clock, $store);
+        for ($failure = 1; $failure <= 8; $failure++) {
+            $this->mixedFailure($pipeline, $policy);
+            if ($failure < 8) {
+                $clock->setNow($clock->now()->modify('+600 seconds'));
+            }
+        }
+        $this->mixedFailure($pipeline, $policy);
+        $this->mixedFailure($pipeline, $policy);
+        $clock->setNow($clock->now()->modify('+16 seconds'));
+
+        return $this->mixedFailure($pipeline, $policy);
+    }
+
+    /**
+     * Run 10 setup failures on a known device (untrusted session) to reach
+     * K4 = 6 and K5 = 6 in the store (failure #10 records a setup watcher
+     * event on the setup correlation store), then attach a fresh correlation
+     * store so failure #11's own watcher write delta starts from [0, 0] when
+     * K4 reaches 9 (HARD L2, lifecycle) and K5 reaches 8 (SOFT L1, decay
+     * retryAfter = 300 s > ladder 15 s) in one mixed candidate.
+     *
+     * @return array{0: EvaluationPipeline, 1: ScriptedPublicationRateLimitStore, 2: StatefulInMemoryCorrelationStore, 3: array{k4Key: string, k5Key: string, accountWatcher: string, deviceWatcher: string}, 4: FixedClock}
+     */
+    private function mixedHardK4SoftK5Scenario(): array
+    {
+        $clock = new FixedClock();
+        $store = new ScriptedPublicationRateLimitStore($clock);
+        $correlation = new StatefulInMemoryCorrelationStore($clock);
+        $pipeline = $this->pipelineWithCorrelation($clock, $store, $correlation);
+
+        // Failures 1-8 exhaust the known-device allowance (8) while keeping K5 = 2 via 600 s decay steps.
+        for ($failure = 1; $failure <= 8; $failure++) {
+            $step = $this->mixedFailure($pipeline);
+            self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $step->decision);
+            if ($failure < 8) {
+                $clock->setNow($clock->now()->modify('+600 seconds'));
+            }
+        }
+        // Failure 9: K5 = 4 (ALLOW), K4 = 3 (ALLOW).
+        $ninth = $this->mixedFailure($pipeline);
+        self::assertSame(RateLimitResultDTO::DECISION_ALLOW, $ninth->decision);
+        // Failure 10: K5 = 6 (ALLOW), K4 = 6 (L1 SOFT). Advance 16 s past L1 block (15 s).
+        $tenth = $this->mixedFailure($pipeline);
+        self::assertSame(RateLimitResultDTO::DECISION_SOFT_BLOCK, $tenth->decision);
+        $clock->setNow($clock->now()->modify('+16 seconds'));
+
+        $fingerprint = (new DeviceIdentityResolver(new FingerprintHasher('test_secret')))->resolve($this->mixedContext())->fingerprintHash;
+        self::assertNotNull($fingerprint);
+        $deriver = new \Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver('prod');
+        $accountWatcher = $deriver->derive('aux.anti_equilibrium', 'login_protection', self::MIXED_ACCOUNT, 'test_secret');
+        $deviceWatcher = $deriver->derive('aux.anti_equilibrium_device', 'login_protection', self::MIXED_ACCOUNT, 'test_secret', $fingerprint);
+        // Attach a fresh correlation store for failure #11 so its watcher delta starts at [0, 0]
+        // while keeping the exact K4 = 6, K5 = 6 store state.
+        $freshCorrelation = new StatefulInMemoryCorrelationStore($clock);
+        $pipeline = $this->pipelineWithCorrelation($clock, $store, $freshCorrelation);
+
+        $keys = [
+            'k4Key' => $deriver->derive('k4', 'login_protection', self::MIXED_ACCOUNT, 'test_secret'),
+            'k5Key' => $deriver->derive('k5', 'login_protection', self::MIXED_ACCOUNT, 'test_secret', $fingerprint),
+            'accountWatcher' => $accountWatcher,
+            'deviceWatcher' => $deviceWatcher,
+        ];
+
+        return [$pipeline, $store, $freshCorrelation, $keys, $clock];
+    }
+
+    private function pipelineWithCorrelation(
+        FixedClock $clock,
+        InMemoryRateLimitStore $store,
+        StatefulInMemoryCorrelationStore $correlation,
+    ): EvaluationPipeline {
+        return new EvaluationPipeline(
+            $store,
+            $correlation,
+            new DecayCalculator($clock),
+            'test_secret',
+            'prod',
+            $clock,
+            $clock,
+            null,
+            null,
+            null,
+        );
+    }
+
     /** @return array{0: EvaluationPipeline, 1: ScriptedPublicationRateLimitStore, 2: FixedClock} */
     private function pipelineScenario(): array
     {

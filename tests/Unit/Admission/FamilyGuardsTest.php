@@ -177,6 +177,115 @@ final class FamilyGuardsTest extends TestCase
         self::assertGreaterThan(0, $score->value);
     }
 
+    /**
+     * D102: on unproven lane U, projecting a mixed account+device score_update
+     * candidate to device scope must preserve the surviving K5 decay-derived
+     * retryAfter (for both L1 SOFT and L2 HARD) matching the K5-only oracle,
+     * while keeping K5 persistence duration at the PenaltyLadder value and
+     * persisting no K4 account block.
+     */
+    public function testD102UnprovenLaneMixedCandidatePreservesK5DecayRetryAfterForSoftAndHard(): void
+    {
+        $k5OnlyPolicy = new class extends OptedLoginPolicy {
+            public function getKnownDeviceAccountAllowance(): ?int
+            {
+                return null;
+            }
+        };
+
+        $ctx = self::context('198.51.100.77', 'acct-d102', 'dev-d102', known: true);
+        $k4Key = FamilyLab::deriver()->derive('k4', 'login_protection', 'acct-d102', self::SECRET);
+
+        $u = $this->lab(AdmissionLaneEnum::U);
+        $oracle = $this->lab(AdmissionLaneEnum::U, policy: $k5OnlyPolicy);
+        $nonU = $this->lab(null);
+        $resolvedDevice = $u->resolver->resolve($ctx);
+        $k5Material = $resolvedDevice->deviceIdHash ?? $resolvedDevice->fingerprintHash;
+        self::assertNotNull($k5Material);
+        $k5Key = FamilyLab::deriver()->derive('k5', 'login_protection', 'acct-d102', self::SECRET, $k5Material);
+
+        // Failures 1-8 exhaust the known-device allowance (8) while keeping K5 = 2 via 600 s decay steps.
+        $t = 0;
+        for ($i = 1; $i <= 8; $i++) {
+            $u->at($t);
+            $oracle->at($t);
+            $nonU->at($t);
+            $u->result($ctx, 'fail');
+            $oracle->result($ctx, 'fail');
+            $nonU->result($ctx, 'fail');
+            if ($i < 8) {
+                $t += 600;
+            }
+        }
+        // Failure 9: K5 = 4 (ALLOW), K4 = 3 (ALLOW).
+        // Failure 10: K5 = 6 (ALLOW), K4 = 6 (L1 on non-U; ALLOW on U).
+        for ($i = 9; $i <= 10; $i++) {
+            $u->result($ctx, 'fail');
+            $oracle->result($ctx, 'fail');
+            $nonU->result($ctx, 'fail');
+        }
+        $t += 16; // Advance past non-U L1 block (15s) with zero K5 decay (<300s).
+
+        // Failure 11: K5 = 8 (L1 SOFT, decay retryAfter = 300s > ladder 15s), K4 = 9 (L2 HARD).
+        $u->at($t);
+        $oracle->at($t);
+        $nonU->at($t);
+        $uSoft = $u->result($ctx, 'fail');
+        $oracleSoft = $oracle->result($ctx, 'fail');
+        $nonUHard = $nonU->result($ctx, 'fail');
+
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_SOFT_BLOCK, $oracleSoft->decision);
+        self::assertSame(1, $oracleSoft->blockLevel);
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_SOFT_BLOCK, $uSoft->decision);
+        self::assertSame(1, $uSoft->blockLevel);
+        self::assertGreaterThan(15, $oracleSoft->retryAfter, 'K5 L1 decay horizon must exceed ladder duration (15s)');
+        self::assertSame($oracleSoft->retryAfter, $uSoft->retryAfter, 'U projection must preserve K5 L1 decay retryAfter, not ladder 15s');
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($u->store, $k4Key)->checkBlock($k4Key), 'U must not persist a K4 block');
+        $uK5SoftBlock = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($u->store, $k5Key)->checkBlock($k5Key);
+        self::assertNotNull($uK5SoftBlock);
+        self::assertSame(1, $uK5SoftBlock->level);
+        self::assertSame($u->clock->now()->getTimestamp() + 15, $uK5SoftBlock->expiresAt, 'K5 L1 persistence duration must remain ladder 15s');
+
+        // Non-U control: same failure enforces account K4 HARD L2.
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $nonUHard->decision);
+        self::assertSame(2, $nonUHard->blockLevel);
+        self::assertSame(2, \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($nonU->store, $k4Key)->checkBlock($k4Key)?->level);
+
+        // Failure 12 (+16s): K5 = 10 (L1 SOFT), K4 = 12 (L3 HARD).
+        // Failure 13 (+16s): K5 = 12 (L2 HARD, decay retryAfter = 300s > ladder 60s), K4 = 15 (L3 HARD).
+        $t += 16;
+        $u->at($t);
+        $oracle->at($t);
+        $u->result($ctx, 'fail');
+        $oracle->result($ctx, 'fail');
+
+        $t += 16;
+        $u->at($t);
+        $oracle->at($t);
+        $uHard = $u->result($ctx, 'fail');
+        $oracleHard = $oracle->result($ctx, 'fail');
+
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $oracleHard->decision);
+        self::assertSame(2, $oracleHard->blockLevel);
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $uHard->decision);
+        self::assertSame(2, $uHard->blockLevel);
+        self::assertGreaterThan(60, $oracleHard->retryAfter, 'K5 L2 decay horizon must exceed ladder duration (60s)');
+        self::assertSame($oracleHard->retryAfter, $uHard->retryAfter, 'U projection must preserve K5 L2 decay retryAfter, not ladder 60s');
+        self::assertNull(\Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($u->store, $k4Key)->checkBlock($k4Key), 'U must still not persist a K4 block');
+        $uK5HardBlock = \Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout::forKey($u->store, $k5Key)->checkBlock($k5Key);
+        self::assertNotNull($uK5HardBlock);
+        self::assertSame(2, $uK5HardBlock->level);
+        self::assertSame($u->clock->now()->getTimestamp() + 60, $uK5HardBlock->expiresAt, 'K5 L2 persistence duration must remain ladder 60s');
+
+        // Active HARD block remaining-TTL control (Decision Matrix §7.2): 10s into
+        // the 60s K5 L2 HARD block, an early check returns exact remaining TTL (50s).
+        $u->at($t + 10);
+        $uCheckDuringHard = $u->result($ctx, 'check');
+        self::assertSame(\Maatify\RateLimiter\DTO\RateLimitResultDTO::DECISION_HARD_BLOCK, $uCheckDuringHard->decision);
+        self::assertSame(2, $uCheckDuringHard->blockLevel);
+        self::assertSame(50, $uCheckDuringHard->retryAfter);
+    }
+
     public function testG5K4PHasItsOwnAccountKeyAndRuleAHasNoScope(): void
     {
         $lab = $this->lab(AdmissionLaneEnum::P);
