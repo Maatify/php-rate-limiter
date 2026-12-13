@@ -210,6 +210,34 @@ final class BoundedCorrelationSnapshotStoreContractTest extends TestCase
         );
     }
 
+    public function testRotationSnapshotDoesNotGrowFullDistinctCurrentPastCapacity(): void
+    {
+        $this->store->addDistinctBoundedWithSnapshot('cur2', 'c1', 600, 2);
+        $this->store->addDistinctBoundedWithSnapshot('cur2', 'c2', 600, 2);
+        $this->store->addDistinctBoundedWithSnapshot('prev2', 'p1', 600, 2);
+
+        $admitted = $this->store->addDistinctBoundedWithSnapshotAcrossRotation(
+            'cur2',
+            'bridge2',
+            'prev2',
+            'm3',
+            'p3',
+            600,
+            2,
+        );
+        self::assertSame(2, $admitted->count);
+        self::assertTrue($admitted->accepted);
+        self::assertTrue($admitted->added);
+        self::assertSame(['p1', 'm3'], $admitted->members);
+        self::assertSame(['c1', 'c2'], $this->store->distinctItems('cur2'));
+        self::assertSame(['m3'], $this->store->distinctItems('bridge2'));
+
+        $ordinary = $this->store->addDistinctBoundedWithSnapshot('cur2', 'c3', 600, 2);
+        self::assertSame(2, $ordinary->count);
+        self::assertFalse($ordinary->accepted);
+        self::assertFalse($ordinary->added);
+    }
+
     /** @return array<string, array{BoundedDistinctSnapshotDTO}> */
     public static function malformedSnapshots(): array
     {
