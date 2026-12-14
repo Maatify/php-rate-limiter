@@ -1171,10 +1171,10 @@ This prevents storage exhaustion without providing block evasion.
 ## 8. Anti-Patterns (Forbidden)
 
 * IP-only blocking for authentication
-* Raw email/username in keys
+* Raw email/username in package-derived keys
 * Unbounded custom keys
-* Per-request random keys
-* Cross-policy shared counters
+* Unbounded per-request random score/enforcement keys (distinct from bounded admission permit records governed by §4.8)
+* Unauthorized cross-policy shared score counters (distinct from authorized budget-group admission state governed by §4.8)
 * Cross-module key reuse
 
 Violations invalidate the security model.
@@ -1185,10 +1185,10 @@ Violations invalidate the security model.
 
 Scoped by state family, the key strategy ensures:
 
-* **Redis rate-limit, budget, correlation, and admission keys/members**: no raw account IDs, emails, usernames, IPs, or raw fingerprint components are persisted as Redis keys or correlation members (admission permits store keyed `ctx` commitments, §4.8).
-* **No cross-context tracking** across distinct Redis key families and secrets.
+* **Package-derived Redis distributed identities** (rate-limit, budget, correlation, and admission keys/members): no raw account IDs, emails, usernames, IPs, or raw fingerprint components are persisted as Redis keys or correlation members (admission permits store keyed `ctx` commitments, §4.8). This applies to package-derived identities, not arbitrary Host direct store calls or every physical storage wrapper.
+* **Concrete isolation by family**: isolation follows each family's keying and scope authority (policy, environment, trust domain, and secret/domain separation for Redis families; policy-name sharing across `environmentScope` for in-process fallback under `DEC-011`; shared budget-group authority for admission under §4.8) rather than a blanket global tracking guarantee.
 * **Bounded lifetimes per family**: score, block, budget, correlation, and simple fixed-window keys expire via TTL and/or logical decay, and admission permits expire at `deadline + grace`; **durable admission control records (`cfg`, `fence`, `epoch`, §4.8) intentionally carry no TTL** and do not expire naturally.
-* **Process-local fallback (`LocalFallbackLimiter`, `DEC-011`)**: lives strictly in process memory during degraded fallback windows (not persisted to Redis), using policy-namespaced in-memory counters keyed by IP prefix, account ID, or `md5(ipPrefix:normalizedUa)` rather than HMAC.
+* **Process-local fallback (`LocalFallbackLimiter`, `DEC-011`)**: lives strictly in process memory during degraded fallback windows (not persisted to Redis), namespaced by policy name alone (shared across `environmentScope` in one process). Its counter map keys use `sha256($subject)` (or a shared bounded `overflow` bucket once `MAX_TRACKED_SUBJECTS` is reached), while its in-process tracking index (`$trackedSubjects`) retains the subject string (IP prefix, account ID, or `md5(ipPrefix:normalizedUa)`) in process memory for the active window.
 * **Fingerprints are risk signals, not identities.**
 
 Rules:

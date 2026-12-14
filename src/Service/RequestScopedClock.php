@@ -15,8 +15,9 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  * started, so every caller-time operation inside that call uses the same
  * logical instant (stores without caller-time capability keep their own
  * backend clock, and physical Redis key lifetimes remain on the Redis clock).
- * Outside `holding()` (including operational readers and direct callers),
- * `now()` delegates to the Host clock directly on each call.
+ * Outside `holding()`, `now()` delegates directly to the Host clock on each
+ * call, and `getTimezone()` always delegates to the Host clock. (Builder
+ * operational readers receive separate ordinary clocks rather than this wrapper.)
  *
  * @internal Built by RateLimiterBuilder; not a public extension point.
  */

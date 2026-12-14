@@ -2908,7 +2908,12 @@ LUA;
     }
 
     /**
-     * Observe two independent, non-rotating device-cap scopes after validating both.
+     * Observe two independent, non-rotating device-cap scopes (`$accountKey` and `$sourceKey`)
+     * under a single shared caller time `$now`, validating both scopes before mutation and
+     * returning `[$accountSnapshot, $sourceSnapshot]` in that tuple order.
+     *
+     * Delegates to {@see self::commitBoundedObservationGroup()} for bounded group-conflict
+     * retries (up to 3 attempts, throwing `RateLimiterException` on exhaustion).
      *
      * @return array{BoundedDistinctSnapshotDTO, BoundedDistinctSnapshotDTO}
      */

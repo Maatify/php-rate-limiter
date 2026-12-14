@@ -101,8 +101,9 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Run one request of an opted policy (lane, evaluation, and reservation) through `$this->store->transactRequest()`
-     * when `$this->store` implements `RequestAtomicStoreInterface` (DEC-051, superseding DEC-037); stores without that
-     * capability—and any separately composed stores outside `$this->store`—keep their sequential writes.
+     * when `$this->store` implements `RequestAtomicStoreInterface` (DEC-051, superseding DEC-037). This covers only
+     * operations targeting `$this->store`; there is no cross-store atomicity across separately composed stores, each of
+     * which uses its own write or save semantics.
      *
      * @template T
      * @param callable(): T $request

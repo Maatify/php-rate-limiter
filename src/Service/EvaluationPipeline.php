@@ -2512,8 +2512,12 @@ class EvaluationPipeline
      *   longer carries a K4 block. The caller recomputes its decision without
      *   the K4 contribution.
      *
-     * The remaining blocks are always persisted. The K4 mutation exhaustion
-     * (RateLimitConcurrencyException before any K4 or K5 write) is not here.
+     * Remaining winning blocks are attempted for persistence (written directly
+     * on sequential stores, or staged in the overlay for final commit inside
+     * `transactRequest()` under DEC-051); actual persistence, malformed-state,
+     * or backend errors still propagate, distinct from DEC-029 bounded K4
+     * publication conflicts. The K4 mutation exhaustion
+     * (`RateLimitConcurrencyException` before any K4 or K5 write) is not here.
      *
      * @param list<array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}> $candidates
      * @return array<string, string> key => PUBLICATION_DEFERRED|PUBLICATION_DROPPED, only for unpublished K4 keys

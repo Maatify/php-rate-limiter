@@ -11,7 +11,8 @@ use Maatify\Exceptions\Exception\Validation\InvalidArgumentMaatifyException;
  *
  * Used for invalid commands, policies, or configuration inputs, missing required store capabilities,
  * malformed persisted state, numeric/representability/framing refusals, and related contract errors.
- * Distinct from operational backend outages (`BackendFailureException`), and never silently mapped
- * to degraded fallback or a normal rate-limiter decision.
+ * Distinct from operational backend outages (`BackendFailureException`), and not silently mapped
+ * to degraded fallback (specific subclasses such as {@see RateLimitConcurrencyException} have their
+ * own documented engine handling).
  */
 class RateLimiterException extends InvalidArgumentMaatifyException implements RateLimiterExceptionInterface {}

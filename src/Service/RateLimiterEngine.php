@@ -728,10 +728,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
             return $this->settleAdmissionOutcome($admission, $policy, $group, $context, $request, $device, $settled);
         }
 
-        // When the store graph supports RequestAtomicStoreInterface, lane resolution, evaluation, and an allowed
-        // pre-check's reservation run inside one held request save (DEC-051, superseding DEC-037); independent
-        // outcome settlement is handled separately above, and non-atomic or separately composed stores keep
-        // sequential writes.
+        // When the admission store implements RequestAtomicStoreInterface, lane resolution, evaluation on that same
+        // store, and an allowed pre-check's reservation share that store's held save (DEC-051, superseding DEC-037);
+        // independent outcome settlement is handled separately above, and there is no cross-store atomicity across
+        // separately composed stores (each separate store uses its own write/save semantics).
         return $admission->atomically(function () use ($admission, $policy, $group, $context, $request, $device): RateLimitResultDTO {
             $lane = $admission->resolveLane($group, $context);
             $result = $this->pipeline->process($policy, $context, $request, $device, $lane->lane);
