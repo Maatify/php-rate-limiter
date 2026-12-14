@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Tests\Integration\Redis;
 
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
+use Maatify\RateLimiter\Tests\Support\Redis\ExactDecimal;
 use Maatify\RateLimiter\Tests\Support\Redis\NativeDomain;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -52,11 +53,10 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         return array_values(array_map(static fn(mixed $member): string => is_string($member) ? $member : '', $members));
     }
 
-    private function absoluteExpiryMilliseconds(string $family, string $logical): int
+    private function absoluteExpiryMilliseconds(string $family, string $logical): string
     {
-        $expiry = $this->executor->execute(['PEXPIRETIME', $this->key($family, $logical)]);
-        self::assertIsInt($expiry);
-        self::assertGreaterThan(0, $expiry);
+        $expiry = ExactDecimal::fromReply($this->executor->execute(['PEXPIRETIME', $this->key($family, $logical)]));
+        self::assertSame(1, ExactDecimal::compare($expiry, '0'));
 
         return $expiry;
     }
