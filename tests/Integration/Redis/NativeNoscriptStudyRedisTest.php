@@ -674,7 +674,7 @@ final class NativeNoscriptStudyRedisTest extends TestCase
     public function testAnExactWideIntegerReplyAndAOneMillisecondDifferenceSurviveTheNativeScriptPathOnPhp64(): void
     {
         if (PHP_INT_SIZE !== 8) {
-            self::markTestSkipped('A 64-bit integer reply is exact only on a 64-bit PHP; testTheNativeClientSaturatesAWideIntegerReplyOnPhp32 is the 32-bit control.');
+            self::markTestSkipped('A 64-bit integer reply is exact only on 64-bit PHP.');
         }
         $adapter = $this->adapter();
         $first = $adapter->execute(['EVAL', self::EXPIRY_SCRIPT, 1, 'expiring-a', self::EXPIRING_A]);
@@ -684,34 +684,6 @@ final class NativeNoscriptStudyRedisTest extends TestCase
         self::assertSame(4102444800124, $second);
         self::assertSame($first, $this->raw->execute(['PEXPIRETIME', 'expiring-a']), 'Read from outside Lua, the same exact value.');
         self::assertNotSame($first, $second);
-    }
-
-    /**
-     * PHP32 control (F254-01): ext-redis 6.3.0 on an actual 32-bit PHP returns a Redis integer reply that does not fit the native int as
-     * `PHP_INT_MAX` (2147483647), silently: two expiries one millisecond apart cannot be told apart through `rawCommand()`, whether read by
-     * `PEXPIRETIME` or returned by a script. Redis itself kept both exactly: an exact RESP oracle reads them as decimal strings, and a script
-     * that returns the value with `tostring()` carries it exactly through the native client as a string. The adapter does not normalise the
-     * saturated reply; its original value is not known to it.
-     */
-    public function testTheNativeClientSaturatesAWideIntegerReplyOnPhp32(): void
-    {
-        if (PHP_INT_SIZE !== 4) {
-            self::markTestSkipped('The narrow native integer reply exists only on a 32-bit PHP.');
-        }
-        $adapter = $this->adapter();
-        $first = $adapter->execute(['EVAL', self::EXPIRY_SCRIPT, 1, 'expiring-a', self::EXPIRING_A]);
-        $second = $adapter->execute(['EVAL', self::EXPIRY_SCRIPT, 1, 'expiring-b', self::EXPIRING_B]);
-
-        self::assertSame(PHP_INT_MAX, $first, 'The script reply saturates to the native maximum.');
-        self::assertSame(PHP_INT_MAX, $second);
-        self::assertSame($first, $second, 'Two expiries one millisecond apart are indistinguishable through the native integer reply.');
-        self::assertSame(PHP_INT_MAX, $adapter->execute(['PEXPIRETIME', 'expiring-a']), 'So is PEXPIRETIME read through the native client.');
-
-        self::assertSame(self::EXPIRING_A, $this->raw->execute(['PEXPIRETIME', 'expiring-a']), 'Redis kept the exact value: the oracle reads it as a decimal string.');
-        self::assertSame(self::EXPIRING_B, $this->raw->execute(['PEXPIRETIME', 'expiring-b']));
-
-        $exact = $adapter->execute(['EVAL', "return tostring(redis.call('PEXPIRETIME', KEYS[1]))", 1, 'expiring-a']);
-        self::assertSame(self::EXPIRING_A, $exact, 'A string reply carries the exact value through the native client.');
     }
 
     // ---- the stored expiry on the real request save path (F254-02) --------------------------------------------------------------

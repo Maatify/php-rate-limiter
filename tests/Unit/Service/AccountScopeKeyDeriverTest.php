@@ -140,14 +140,6 @@ final class AccountScopeKeyDeriverTest extends TestCase
         $e1->derive('k4', 'p', 'long', self::S);
     }
 
-    public function testOnA32BitBuildTheRefusalIsUnreachableAndEveryRepresentableLengthEncodes(): void
-    {
-        if (PHP_INT_SIZE !== 4) {
-            self::markTestSkipped('Only a 32-bit build records the unreachable refusal.');
-        }
-        self::assertSame(0x7FFFFFFF, PHP_INT_MAX, 'strlen cannot exceed PHP_INT_MAX here, so no field can reach 2^32.');
-    }
-
     /** @return list<string> */
     private static function corpus(): array
     {

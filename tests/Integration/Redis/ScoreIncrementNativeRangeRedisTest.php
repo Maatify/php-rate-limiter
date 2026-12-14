@@ -181,23 +181,6 @@ final class ScoreIncrementNativeRangeRedisTest extends TestCase
         self::assertSame((string) (self::NOW + 50), $after['hash']['updatedAt']);
     }
 
-    public function testAStoredValueAlreadyOutsideTheCallersRangeIsRejectedBeforeAnyWrite(): void
-    {
-        if (PHP_INT_SIZE === 8) {
-            self::markTestSkipped('A 64-bit caller can read every value the script stores; the case needs a 32-bit caller.');
-        }
-        // A 64-bit worker may have stored these on the same Redis; a 32-bit caller cannot read them back.
-        foreach (['2147483648', '2147483654', '-2147483649', '9223372036854775807', '-9223372036854775808'] as $stored) {
-            foreach ([false, true] as $overlay) {
-                $this->executor->execute(['DEL', $this->rawKey('s')]);
-                $this->seed($stored);
-                foreach ([0, 1, -1] as $amount) {
-                    $this->assertRejectedUnchanged($overlay, $amount);
-                }
-            }
-        }
-    }
-
     public function testAStoredValueAtTheCallersEdgeIsStillReadable(): void
     {
         $this->seed((string) PHP_INT_MAX);

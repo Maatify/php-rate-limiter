@@ -145,7 +145,7 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->calculateDecay(PHP_INT_MAX, 0, $level, $scope));
     }
 
-    /** Valid-range controls on every native width; they are not a float-precision defect witness on 32-bit. The D47 methods above carry the same group so the actual PHP32 lane executes their width-safe fixtures. */
+    /** Valid-range decay controls across representative integer timestamps. */
     public function testD77ValidRangeControlsAreExactOnEveryNativeWidth(): void
     {
         $now = 2_000_000_000;

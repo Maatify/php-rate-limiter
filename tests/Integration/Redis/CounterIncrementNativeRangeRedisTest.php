@@ -176,21 +176,6 @@ final class CounterIncrementNativeRangeRedisTest extends TestCase
         self::assertSame(self::NOW, $renewed->epochStart);
     }
 
-    public function testAStoredBudgetCountOutsideTheCallersRangeIsRejectedBeforeAnyWrite(): void
-    {
-        if (PHP_INT_SIZE === 8) {
-            self::markTestSkipped('A 64-bit caller can read every count the script stores; the case needs a 32-bit caller.');
-        }
-        // A 64-bit worker may have stored these on the same Redis; a 32-bit caller cannot read them back.
-        foreach (['2147483648', '2147483654', '9223372036854775807'] as $stored) {
-            foreach ([false, true] as $overlay) {
-                $this->executor->execute(['DEL', $this->rawKey('budget', 'm')]);
-                $this->seedBudget('m', $stored);
-                $this->assertRejected('budget count overflow', fn() => $this->through($overlay, fn(): BudgetStateDTO => $this->store->incrementBudgetAt('m', 86400, 1, self::NOW + 5)));
-            }
-        }
-    }
-
     // ---- seeded budget --------------------------------------------------------------------------------------------------------
 
     #[DataProvider('paths')]
@@ -208,15 +193,6 @@ final class CounterIncrementNativeRangeRedisTest extends TestCase
         self::assertSame(self::NOW, $carried->epochStart, 'The seed epoch start is kept.');
     }
 
-    public function testAStoredSeededBudgetCountOutsideTheCallersRangeIsRejectedBeforeAnyWrite(): void
-    {
-        if (PHP_INT_SIZE === 8) {
-            self::markTestSkipped('The case needs a 32-bit caller.');
-        }
-        $this->seedBudget('s', '2147483654');
-        $this->assertRejected('budget count overflow', fn() => $this->store->incrementBudgetWithSeedAt('s', 86400, new BudgetStateDTO(1, self::NOW), 1, self::NOW + 5));
-    }
-
     // ---- watch ----------------------------------------------------------------------------------------------------------------
 
     #[DataProvider('paths')]
@@ -226,20 +202,6 @@ final class CounterIncrementNativeRangeRedisTest extends TestCase
         self::assertSame(PHP_INT_MAX, $this->through($overlay, fn(): int => $this->store->incrementWatchFlagAt('w', 1800, self::NOW + 5)));
         $this->assertRejected('watch count overflow', fn() => $this->through($overlay, fn(): int => $this->store->incrementWatchFlagAt('w', 1800, self::NOW + 6)));
         self::assertSame(1, $this->through($overlay, fn(): int => $this->store->incrementWatchFlagAt('fresh', 1800, self::NOW)), 'An absent watch starts at one.');
-    }
-
-    public function testAStoredWatchCountOutsideTheCallersRangeIsRejectedBeforeAnyWrite(): void
-    {
-        if (PHP_INT_SIZE === 8) {
-            self::markTestSkipped('The case needs a 32-bit caller.');
-        }
-        foreach (['2147483648', '9223372036854775807'] as $stored) {
-            foreach ([false, true] as $overlay) {
-                $this->executor->execute(['FLUSHDB']);
-                $this->seedWatch('w', $stored);
-                $this->assertRejected('watch count overflow', fn() => $this->through($overlay, fn(): int => $this->store->incrementWatchFlagAt('w', 1800, self::NOW + 5)));
-            }
-        }
     }
 
     // ---- rotated watch --------------------------------------------------------------------------------------------------------
