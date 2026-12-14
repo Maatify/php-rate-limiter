@@ -5,8 +5,15 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Enum;
 
 /**
- * Outcome of verifying an admission credential. Anything but VALID means the request is not proven;
- * it is never an exception and never a refusal by itself.
+ * Outcome of verifying an admission credential via {@see \Maatify\RateLimiter\Service\AdmissionCredentialCodec::verify()}.
+ *
+ * Verdicts are evaluated in deterministic precedence order (`MALFORMED`, `INVALID_SIGNATURE`,
+ * `WRONG_ACCOUNT`, `WRONG_SUBJECT`, `WRONG_BUDGET_GROUP`, `WRONG_INSTANCE`, `EXPIRED`,
+ * `STALE_EPOCH`, then `VALID`). Anything other than `VALID` means the request is not proven;
+ * a non-valid verdict is never an exception and never a refusal by itself, and runtime
+ * policy eligibility and fleet-fence state govern lane selection (not this enum alone).
+ * Invalid caller verification input (e.g. negative `$now`) throws `RateLimiterException`
+ * before any verdict is produced.
  */
 enum AdmissionCredentialVerdictEnum: string
 {

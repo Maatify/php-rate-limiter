@@ -187,12 +187,16 @@ All fingerprint levels are combined into a single resolved identity.
 * Passive fingerprint (mandatory)
 * Client fingerprint (optional)
 * Session device identifier (optional)
+* Client instance identifier (optional untrusted continuity hint for admission K5 material; never raises confidence or trust)
 * Confidence level (derived)
-* Stability flag (derived)
+* Stability/churn signal (`churnDetected`, default `false`)
 
-The default resolver is stateless. It does not infer cross-request churn from
-headers or local history; churn state remains the responsibility of runtime
-correlation paths or an explicitly stateful custom resolver.
+The default resolver (`DeviceIdentityResolver`) is stateless and performs no
+Host trust verification on its own. It always returns `churnDetected = false`
+and does not infer cross-request churn from headers or local history; churn
+state remains the responsibility of runtime correlation paths or an explicitly
+stateful custom resolver, while `isSessionTrusted` and
+`isDevicePreviouslyVerifiedForAccount` remain Host-proven inputs.
 
 ### 4.2 Confidence Levels
 
@@ -294,8 +298,13 @@ Current identity-layer shape:
 
 * `FingerprintHasher` owns a single secret per instance.
 * `DeviceIdentityResolver` holds a current hasher plus an optional previous hasher.
-* `DeviceIdentityDTO` carries `fingerprintHash` and the nullable `previousFingerprintHash`
-  (additive last field; `null` when no previous hasher is configured).
+* `DeviceIdentityDTO` carries `fingerprintHash`, the nullable `previousFingerprintHash`
+  (`null` when no previous hasher is configured), and the subsequent optional
+  instance-id hashes `deviceIdHash` (populated whenever `clientInstanceId` is
+  present, i.e. non-null and non-empty, independently of whether a previous hasher
+  is configured; `null` when absent) and `previousDeviceIdHash` (populated only
+  when `clientInstanceId` is present and a previous hasher is configured; `null`
+  otherwise).
 
 When the Fingerprint HMAC secret is rotated, **effective derived identity**—not configured secret
 byte inequality—determines whether Current and Previous differ:
@@ -342,13 +351,18 @@ Locked public identity contract:
 ```
 fingerprintHash          // current-generation fingerprint component
 previousFingerprintHash  // previous-generation fingerprint component, nullable
+deviceIdHash             // optional current-generation instance-id hash, nullable
+previousDeviceIdHash     // optional previous-generation instance-id hash, nullable
 ```
 
-`previousFingerprintHash` is an **additive optional field at the end of `DeviceIdentityDTO`**
+`previousFingerprintHash` is an **additive optional field on `DeviceIdentityDTO`**
+(followed by the optional instance-id fields `deviceIdHash` and `previousDeviceIdHash`)
 representing the **previous-generation fingerprint component**:
 
 ```
 public ?string $previousFingerprintHash = null
+public ?string $deviceIdHash = null
+public ?string $previousDeviceIdHash = null
 ```
 
 It MUST NOT change the meaning of the existing `fingerprintHash`. It does not stand alone: it

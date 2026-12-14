@@ -505,14 +505,18 @@ interface SimpleRateLimitOperationalReaderInterface
 
 This is strictly a point-in-time inspection of persisted state. It is **not**
 a second enforcement operation: it is not `check()`, not `peek()` deciding
-whether a future `consume()` is allowed, not reservation or
-pre-authorization, and it never mutates state. `SimpleRateLimitOperationalReader`
-derives the exact same DEC-013 state identity `FixedWindowSimpleRateLimiter`
-writes (§6 above) and uses only the read-only store operations needed for
-inspection: `RateLimitStoreInterface::getBudget()` and
-`RateLimitStoreInterface::isHealthy()`. It never invokes
-`incrementBudget()`, `incrementBudgetWithSeed()`, `block()`, `set()`, or
-another mutation primitive.
+whether a future `consume()` is allowed, and not reservation or
+pre-authorization. `SimpleRateLimitOperationalReader` derives the exact same
+DEC-013 state identity `FixedWindowSimpleRateLimiter` writes (§6 above) and
+never invokes `incrementBudget()`, `incrementBudgetWithSeed()`, `block()`,
+`set()`, or another enforcement mutation primitive. Under DEC-032,
+`RateLimiterBuilder::buildOperationalReader()` requires
+`OperationalReadOnlyStoreInterface`, so reads use `peekBudget()` /
+`peekBudgetAt()` (plus `RateLimitStoreInterface::isHealthy()`) and never mutate
+persisted state; a directly constructed Advanced Path reader backed by a legacy
+store that does not implement `OperationalReadOnlyStoreInterface` falls back to
+`getBudget()` / `getBudgetAt()`, which may perform store-side expired-key
+cleanup.
 
 `SimpleRateLimitOperationalSnapshotDTO` exposes: `policyName`, `observedAt`,
 `backendHealthy`, `limit`, `intervalSeconds`, `count`, `remaining`,

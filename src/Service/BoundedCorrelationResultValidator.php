@@ -14,7 +14,13 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 final class BoundedCorrelationResultValidator
 {
     /**
+     * Validate a bounded count result before a correlation decision consumes it.
+     *
+     * Enforces `$maxDistinct >= 1`, `1 <= $result->count <= $maxDistinct`, and
+     * `$result->count === $maxDistinct` whenever `$result->accepted` is `false`.
+     *
      * @return int The validated effective logical distinct count.
+     * @throws RateLimiterException When `$maxDistinct` is non-positive or the store result violates bounded-distinct invariants.
      */
     public static function count(BoundedDistinctResultDTO $result, int $maxDistinct): int
     {
@@ -31,9 +37,22 @@ final class BoundedCorrelationResultValidator
     /**
      * Validate a bounded snapshot before a decision consumes its capability.
      *
-     * The optional member arguments let callers enforce the duplicate contract
-     * without making the validator aware of a particular correlation purpose.
-     * A rotation-aware caller supplies both current and previous representations.
+     * Enforces `$maxDistinct >= 1` and `$ttlSeconds >= 1` (not `$now > 0`; `$now = 0`
+     * is permitted when `$expiresAt` satisfies the window bounds), list-indexed unique
+     * non-empty string `$members` matching `$count` (`1 <= $count <= $maxDistinct`),
+     * fixed expiry bounds (`$now < $expiresAt <= $now + $ttlSeconds`), consistent
+     * `$accepted`/`$added` pairing (`$added` requires `$accepted`; rejection requires
+     * `$count === $maxDistinct` and `!$added`), and logical member representation
+     * checks when `$currentMember`/`$previousMember` are supplied:
+     * - rejected snapshots represent neither `$currentMember` nor `$previousMember`;
+     * - added snapshots represent `$currentMember` and not a distinct `$previousMember`;
+     * - accepted non-added snapshots (when `$currentMember !== null`) represent
+     *   `$currentMember` or `$previousMember`, and never both distinct representations.
+     *
+     * Invalid store responses raise `RateLimiterException` rather than being
+     * silently accepted as valid capacity or membership observations.
+     *
+     * @throws RateLimiterException When `$maxDistinct < 1`, `$ttlSeconds < 1`, or the snapshot violates any bounded-distinct or logical-membership invariant.
      */
     public static function snapshot(
         BoundedDistinctSnapshotDTO $result,

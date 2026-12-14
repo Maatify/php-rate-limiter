@@ -2863,11 +2863,15 @@ class EvaluationPipeline
     }
 
     /**
-     * Provenance of the issued SOFT_BLOCK: the union of the winning SOFT
-     * candidates' scopes. It is only collected here; process() then records
-     * exactly one event on one watcher: the account watcher for any account
-     * scope (mixed K4 + K5 included), the device watcher only for a K5-only
-     * SOFT with an eligible device, and the account watcher otherwise.
+     * Collect the union of scopes across all `SOFT_BLOCK` candidates when
+     * `$final` is `SOFT_BLOCK` (and clear it otherwise).
+     *
+     * This helper collects scopes only; `process()` later records at most one
+     * Anti-Equilibrium watcher event—and only for eligible non-success requests
+     * with a present account and non-null `BudgetConfig`—routing to the device
+     * watcher only when an eligible device watcher exists and the collected
+     * scopes are non-empty without `SCOPE_ACCOUNT`, and to the account watcher
+     * otherwise.
      *
      * @param array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}|null $final
      * @param list<array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}> $candidates

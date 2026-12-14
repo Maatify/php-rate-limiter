@@ -12,9 +12,9 @@ final readonly class RateLimitOperationalKeyStateDTO implements \JsonSerializabl
     /**
      * @param ?RateLimitStateDTO $score Stored score selected for the snapshot.
      * @param int $effectiveScore Score after the applicable decay calculation.
-     * @param bool $scoreFromPreviousGeneration Whether the score came from V1.
+     * @param bool $scoreFromPreviousGeneration Whether the selected score came from the Previous key-rotation generation (not an encoding version).
      * @param ?BlockStateDTO $activeHardBlock Active L2+ block, when present.
-     * @param bool $blockFromPreviousGeneration Whether the block came from V1.
+     * @param bool $blockFromPreviousGeneration Whether the selected block came from the Previous key-rotation generation (not an encoding version).
      */
     public function __construct(
         public ?RateLimitStateDTO $score,

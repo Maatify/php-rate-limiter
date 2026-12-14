@@ -101,13 +101,16 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
+          extensions: redis
       - name: Verify PHP Runtime Security Floor
         run: php scripts/ci/check-php-runtime-security.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check README Examples
         run: bash scripts/ci/check-readme-examples.sh
-      - name: Smoke Run Standalone Examples
+      - name: Verify Disposable Redis Lifecycle Exit Status
+        run: bash scripts/ci/check-redis-lifecycle-status.sh
+      - name: Smoke Run Standalone Examples (Offline + Live Disposable Redis)
         run: bash scripts/ci/run-examples.sh
 
   static-analysis:

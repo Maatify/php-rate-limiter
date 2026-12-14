@@ -36,7 +36,13 @@ class BudgetTracker implements OwnedResources
     }
 
     /**
-     * Return a normalized status, using zero values when the store is empty.
+     * Return a normalized status, using zero values (`count = 0, epochStart = 0`)
+     * when the store has no active budget entry for `$key`.
+     *
+     * Reads through `CallerTimeStore::getBudget()`, which uses the runtime
+     * budget-read path (may perform store-side expired-entry housekeeping on
+     * legacy/runtime stores, unlike DEC-032 `peekBudget` Operational Reads) and
+     * preserves the persisted `count` and `epochStart` when present.
      */
     public function getStatus(string $key): BudgetStatusDTO
     {

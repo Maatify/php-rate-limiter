@@ -6,10 +6,23 @@ namespace Maatify\RateLimiter\DTO;
 
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
-/** One all-or-nothing reservation over every scope of one verifier class. */
+/**
+ * One all-or-nothing admission reservation request over the scopes of one verifier class.
+ *
+ * Constructed by the internal admission runtime for `AdmissionReservationStoreInterface`;
+ * validates non-blank `$verifierClass` and non-empty `$scopes`, while individual scope
+ * validity and optional `$permit`/`$sharedConfig` invariants are owned by their DTOs and
+ * the reservation store.
+ */
 final readonly class AdmissionReservationRequestDTO
 {
-    /** @param list<AdmissionScopeDTO> $scopes */
+    /**
+     * @param string $verifierClass Non-blank verifier class identifier.
+     * @param list<AdmissionScopeDTO> $scopes Non-empty list of admission scopes to reserve atomically.
+     * @param ?AdmissionPermitDTO $permit Optional permit record to persist atomically with the reservation.
+     * @param ?AdmissionSharedConfigDTO $sharedConfig Optional shared admission configuration to bind/verify atomically (DEC-049).
+     * @throws RateLimiterException When `$verifierClass` is blank or `$scopes` is empty.
+     */
     public function __construct(
         public string $verifierClass,
         public array $scopes,

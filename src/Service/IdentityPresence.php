@@ -47,8 +47,12 @@ final class IdentityPresence
     }
 
     /**
-     * Whether the device carries a current fingerprint. No K3 / K5 key and no fingerprint state is derived for an absent
-     * one.
+     * Whether the device carries a current fingerprint (`fingerprintHash` is a
+     * non-empty string). No K3 or K5 key and no fingerprint state is derived for
+     * an absent one (`EvaluationPipeline::buildKeys()` requires both a present
+     * account and a present fingerprint for K5 eligibility; when eligible on a
+     * lane-bearing admission call, a present `deviceIdHash` selects the K5 key
+     * material without changing K5 derivation eligibility, DEC-026).
      *
      * @phpstan-assert-if-true non-empty-string $device->fingerprintHash
      */
