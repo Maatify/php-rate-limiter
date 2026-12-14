@@ -117,7 +117,6 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         self::assertSame(3, count($this->store->load('p')->failures ?? []));
     }
 
-    #[Group('php32')]
     public function testD48BothCircuitWritesAcceptValidStatusesZeroAndNativeMaxWithOrderPreserved(): void
     {
         $max = PHP_INT_MAX;
@@ -228,7 +227,7 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         $before = $this->executor->execute(['GET', $policyKey]);
 
         // Catching the pre-dispatch invalid save inside transactRequest() must NOT stage any change for $policy
-        // and must NOT poison DEC-051's overlay read-set, allowing an independent valid write in the same request to commit.
+        // and must NOT poison DEC-050's overlay read-set, allowing an independent valid write in the same request to commit.
         /** @phpstan-ignore argument.type */
         $invalid = new CircuitBreakerStateDTO(FailureStateDTO::STATE_CLOSED, ['123'], 0, 0, 0, [], 0);
         $independent = self::state(2);
@@ -375,7 +374,6 @@ final class FencedAuxiliaryStoreRedisTest extends TestCase
         }
     }
 
-    #[Group('php32')]
     public function testD71CircuitCasMatchesReaderNativeIntegerBoundsOn32And64Bit(): void
     {
         $maxStr = (string) PHP_INT_MAX;

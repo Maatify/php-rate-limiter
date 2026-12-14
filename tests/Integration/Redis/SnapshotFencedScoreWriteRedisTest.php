@@ -19,7 +19,6 @@ use PHPUnit\Framework\TestCase;
  * returns null; malformed state is an error, never a miss; the TTL applies only on creation.
  */
 #[Group('f-185-08')]
-#[Group('php32')]
 final class SnapshotFencedScoreWriteRedisTest extends TestCase
 {
     private const NOW = 1_800_000_000;

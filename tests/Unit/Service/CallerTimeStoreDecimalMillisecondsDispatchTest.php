@@ -24,15 +24,13 @@ use Maatify\RateLimiter\Repository\CorrelationRotationStoreInterface;
 use Maatify\RateLimiter\Repository\PunishmentLifecycleStoreInterface;
 use Maatify\RateLimiter\Service\CallerTimeStore;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The six millisecond dispatch sites of `CallerTimeStore` (#215, DEC-039), each with a store that implements the decimal capability,
+ * The six millisecond dispatch sites of `CallerTimeStore`, each with a store that implements the decimal capability,
  * a store that only has the native-integer caller-time method, and a store that keeps its own clock. The instant is a contemporary
  * epoch time whose millisecond value does not fit a native integer where `PHP_INT_SIZE` is 4.
  */
-#[Group('php32')]
 final class CallerTimeStoreDecimalMillisecondsDispatchTest extends TestCase
 {
     private const NOW = '2026-11-14 10:00:00.123456 UTC';

@@ -9,7 +9,7 @@ use Maatify\RateLimiter\DTO\RateLimitContextDTO;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Canonical Admission `a1` key, cohort, token-MAC, and permit-commitment derivation (DEC-048, DEC-049).
+ * Canonical Admission `a1` key, cohort, token-MAC, and permit-commitment derivation (DEC-047, DEC-048).
  *
  * Every preimage uses `KeyPreimageFraming::encodeTuple()` (`u32be` checked byte lengths and tuple counts in `0..4294967295`
  * before packing or HMAC, with zero trimming or normalization of opaque field bytes) and a dedicated Admission `a1` / `v2`
@@ -57,7 +57,7 @@ final class AdmissionKeyDeriver
     private readonly string $cohort;
 
     /**
-     * Construct the canonical `a1` admission key and cohort deriver (DEC-048 D1/D2).
+     * Construct the canonical `a1` admission key and cohort deriver (DEC-047 D1/D2).
      *
      * Validates that `$environmentScope`, `$admissionTrustDomain`, and
      * `$admissionStateSecret` are non-blank (the blankness check strips ASCII
@@ -202,7 +202,7 @@ final class AdmissionKeyDeriver
     }
 
     /**
-     * Derive the durable shared-configuration (`pcfg`) key for `$budgetGroup` under `admissionStateSecret` (DEC-049).
+     * Derive the durable shared-configuration (`pcfg`) key for `$budgetGroup` under `admissionStateSecret` (DEC-048).
      *
      * Logical form: `a1.pcfg.{64 lowercase hex}`.
      */
@@ -222,7 +222,7 @@ final class AdmissionKeyDeriver
     /**
      * Fixed-length keyed commitment (`64` lowercase hex) binding an admission permit to its trust cohort, group, operation,
      * canonical admission source, explicit presence/value of account, effective subject, client instance, and digest of any
-     * presented admission credential (DEC-048 D6). Uses `admissionStateSecret` only (never a rotating secret).
+     * presented admission credential (DEC-047 D6). Uses `admissionStateSecret` only (never a rotating secret).
      */
     public function permitContextCommitment(string $budgetGroup, string $operation, RateLimitContextDTO $context): string
     {

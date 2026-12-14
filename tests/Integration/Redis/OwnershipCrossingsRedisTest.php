@@ -47,7 +47,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * #260 (DEC-041) real-Redis ownership crossing and composition rollback suite.
+ * #260 (DEC-040) real-Redis ownership crossing and composition rollback suite.
  *
  * Covers the historical F266-10..20 review corrections (unmarked Host crossings on policy getters, store clock, readers' clock
  * and device resolver; failed build rollback and binding lifetimes), D66 (failure-atomic composition rollback on destruction of
@@ -56,7 +56,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('integration')]
 #[Group('fiber-ownership-260')]
-#[Group('php32')]
 final class OwnershipCrossingsRedisTest extends TestCase
 {
     private const REFUSAL = 'Maatify\\RateLimiter\\Exception\\OverlappingRequestException';

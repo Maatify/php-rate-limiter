@@ -36,7 +36,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('integration')]
 #[Group('fallback-accounting-259')]
-#[Group('php32')]
 final class LocalFallbackRecoveryAccountingRedisTest extends TestCase
 {
     private const OPENED = 999_000;

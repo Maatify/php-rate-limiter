@@ -111,11 +111,11 @@ class EvaluationPipeline
      * @param RateLimitStoreInterface $store Score and block persistence boundary.
      *     Must implement `E1KeyspaceStoreInterface` yielding a distinct, stable,
      *     idempotent E1 account view that preserves all root interfaces and
-     *     capabilities (including `RateLimitStoreInterface`; DEC-046).
+     *     capabilities (including `RateLimitStoreInterface`; DEC-045).
      * @param CorrelationStoreInterface $correlationStore Correlation persistence boundary.
      *     Must implement `E1KeyspaceStoreInterface` yielding a distinct, stable,
      *     idempotent E1 account view that preserves all root interfaces and
-     *     capabilities (including `CorrelationStoreInterface`; DEC-046).
+     *     capabilities (including `CorrelationStoreInterface`; DEC-045).
      * @param DecayCalculator $decayCalculator Score decay service.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is
@@ -131,7 +131,7 @@ class EvaluationPipeline
      * @throws RateLimiterException When $keySecret or $envScope is empty or
      *     whitespace-only, when a non-null $previousKeySecret is empty or
      *     whitespace-only, or when `$store` or `$correlationStore` fails E1
-     *     account-view capture or storage-role preservation (DEC-046).
+     *     account-view capture or storage-role preservation (DEC-045).
      */
     public function __construct(
         private readonly RateLimitStoreInterface $store,
@@ -187,7 +187,7 @@ class EvaluationPipeline
         return $key !== null && isset($this->accountScopedKeys[$key]) ? $this->accountStore : $this->store;
     }
 
-    /** DEC-044: derive an account-bearing key and remember that this evaluation issued it as one, so it is read and written in its layout. */
+    /** DEC-043: derive an account-bearing key and remember that this evaluation issued it as one, so it is read and written in its layout. */
     private function deriveAccountKey(string $purpose, string $policyName, string $accountId, string $secret, ?string $material = null): string
     {
         $key = $this->accountKeys->derive($purpose, $policyName, $accountId, $secret, $material);
@@ -286,7 +286,7 @@ class EvaluationPipeline
      * `trusted_advisory:*` candidates are persisted separately regardless of the
      * final decision (including `ALLOW`). Returning a decision does not by itself
      * prove persistent save across stores (DEC-029 bounded K4 publication
-     * deferral/drop, DEC-051 overlay commit boundaries, and no cross-store
+     * deferral/drop, DEC-050 overlay commit boundaries, and no cross-store
      * atomicity across separately composed stores).
      *
      * The optional admission lane is a call parameter, never object state.
@@ -302,7 +302,7 @@ class EvaluationPipeline
      * When the store implements `RequestAtomicStoreInterface` and is also the correlation store (`requestStore()`),
      * the evaluation runs through `transactRequest()`: overlaid store writes of the attempt are held back and
      * committed together only over a complete trusted read set, and the evaluation is repeated from a fresh read
-     * after a verified conflict within the store's retry bound (DEC-051, superseding DEC-037); pre-commit rejection
+     * after a verified conflict within the store's retry bound (DEC-050, superseding DEC-037); pre-commit rejection
      * or conflict exhaustion leaves held writes unsaved, while a lost commit reply leaves an unknown outcome.
      * Any other store—or a separately composed correlation store—has no joint held save opened by the pipeline
      * itself: each store retains its own write or save semantics (including any outer held context already open on
@@ -320,7 +320,7 @@ class EvaluationPipeline
      *     exceeds the native integer range. That arithmetic error is a non-backend
      *     refusal — never itself saturated, mapped to fallback, or converted into
      *     a normal decision, and issuing no new cooldown in that attempt; inside
-     *     `transactRequest()`, final outward outcome still follows DEC-051
+     *     `transactRequest()`, final outward outcome still follows DEC-050
      *     verified-conflict / verification precedence and bounded retry, while
      *     sequential non-atomic custom stores keep their per-step write semantics.
      */
@@ -337,7 +337,7 @@ class EvaluationPipeline
             $this->assertLaneAllowed($policy, $lane);
             // When the store supports RequestAtomicStoreInterface and is also the correlation store,
             // overlaid writes of the evaluation are held back and saved together over a complete trusted
-            // read set, repeating after verified conflicts within the store's bound (DEC-051). Otherwise
+            // read set, repeating after verified conflicts within the store's bound (DEC-050). Otherwise
             // the pipeline opens no joint held save across separate stores; each store retains its own
             // write or save semantics (including any outer held context already open on that store).
             if ($this->store instanceof RequestAtomicStoreInterface && $this->correlationStore === $this->store) {
@@ -1798,7 +1798,7 @@ class EvaluationPipeline
     }
 
     /**
-     * Build the account device-cap observation with K4 and K1 framed as separate fields (DEC-047).
+     * Build the account device-cap observation with K4 and K1 framed as separate fields (DEC-046).
      *
      * @param array<string, string|null> $keysV2
      * @param array<string, string|null> $keysV1
@@ -2520,7 +2520,7 @@ class EvaluationPipeline
      * publication conflicts it never throws `RateLimitConcurrencyException`:
      * on sequential stores the request's K4 mutation and K5 increment are
      * already committed (and inside `transactRequest()` they are held in the
-     * same overlay attempt under DEC-051), so a publication conflict must not
+     * same overlay attempt under DEC-050), so a publication conflict must not
      * be reported as "nothing recorded". Actual persistence, malformed-state,
      * or backend failures still propagate. A publication that is still not
      * applied after conflict attempts is reported per key in the return value
@@ -2536,7 +2536,7 @@ class EvaluationPipeline
      *
      * Remaining eligible blocks in the selected candidate set are attempted for
      * persistence (written directly on sequential stores, or staged in the overlay
-     * for final commit inside `transactRequest()` under DEC-051); actual persistence,
+     * for final commit inside `transactRequest()` under DEC-050); actual persistence,
      * malformed-state, or backend errors still propagate, distinct from DEC-029
      * bounded K4 publication conflicts. The K4 mutation exhaustion
      * (`RateLimitConcurrencyException` before any K4 or K5 write) is not here.
@@ -3899,7 +3899,7 @@ class EvaluationPipeline
     }
 
     /**
-     * DEC-041: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
+     * DEC-040: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
      *
      * @template T
      * @param callable(): T $call

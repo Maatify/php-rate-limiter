@@ -28,7 +28,6 @@ use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 use Maatify\SharedCommon\Infrastructure\SystemClock;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Throwable;
 
@@ -41,7 +40,6 @@ use Throwable;
  * does not see them, after the fix every comparison follows the caller.
  * RED-11 (F-P2-03, PLAN §12) fails on `38c5ce7`, the first RESULTS head.
  */
-#[Group('php32')]
 final class CallerTimeAuthorityRedisTest extends TestCase
 {
     private const VALIDATOR_MESSAGE = 'Bounded correlation store returned an invalid snapshot.';

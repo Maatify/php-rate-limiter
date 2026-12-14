@@ -12,7 +12,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * The values the supported composition applies are the package constants of `packageDefaults()` (DEC-035): the builder
  * constructs the admission runtime with them, and no Host input sets any of those package constants; the sole
  * Host-configurable admission bound is the optional `provenPendingPermitCap` set via
- * `RateLimiterBuilder::withProvenPendingPermitLimit()` (DEC-049). The constructor stays open to the
+ * `RateLimiterBuilder::withProvenPendingPermitLimit()` (DEC-048). The constructor stays open to the
  * package's own verification harness; it is not part of the supported public surface.
  *
  * `provenPendingPermitCap` (#206) bounds the permits a source holds at once on the proven lane, from the reservation until
@@ -28,7 +28,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 final readonly class AdmissionBudgetsDTO
 {
     /**
-     * The supported range of the proven pending-permit limit is 1 to this value (#206, DEC-049, successor of DEC-038), as a decimal string: the largest
+     * The supported range of the proven pending-permit limit is 1 to this value (#206, DEC-048, successor of DEC-038), as a decimal string: the largest
      * integer that Lua and Redis represent exactly (2^53 - 1), which is also the largest scope capacity the Redis admission store
      * accepts and the largest value the registered shared configuration can hold. It is a string so that no comparison depends on
      * the width of the native PHP integer: 32-bit PHP cannot hold it in an `int`.

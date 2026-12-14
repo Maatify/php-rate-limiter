@@ -30,9 +30,7 @@ use Maatify\RateLimiter\Tests\Support\Redis\NativeDomain;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('php32')]
 final class RedisFullCapabilityStoreIntegrationTest extends TestCase
 {
     private RedisFullCapabilityStore $store;

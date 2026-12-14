@@ -24,7 +24,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('f-185-12')]
 #[Group('f-185-13')]
-#[Group('php32')]
 final class ExactCounterReplyRedisTest extends TestCase
 {
     private const NOW = 1_800_000_000;

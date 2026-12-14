@@ -8,7 +8,7 @@ use DateTimeImmutable;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * The caller's semantic time in epoch milliseconds as a canonical decimal string (#215, DEC-039).
+ * The caller's semantic time in epoch milliseconds as a canonical decimal string.
  *
  * A millisecond epoch value (about 1.7e12) does not fit a native integer where `PHP_INT_SIZE` is 4,
  * so the decimal-millisecond store capabilities carry it as a string: `0` or digits with no leading

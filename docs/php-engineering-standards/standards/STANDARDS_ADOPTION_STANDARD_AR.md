@@ -3,7 +3,7 @@
 ## بيانات المعيار
 
 - **Standard ID:** `std-standards-adoption`
-- **Standard Version:** `5.0.2`
+- **Standard Version:** `5.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 - **اللغة المعتمدة:** العربية.
 - **النطاق:** آلية اختيار المعايير وتثبيتها وتوزيعها وتفعيلها داخل المشاريع التابعة لمنظومة Maatify.
@@ -294,17 +294,19 @@ Resolution Status = INVALID
 
 يجوز للمشروع تفعيل عدة Profiles في Repository واحدة، كما يجوز أن تنطبق عدة Activations على الملف نفسه. لا يعني Scope الأكثر تحديدًا إلغاء Scope أوسع تلقائيًا؛ بل تُجمع Profiles المنطبقة، ما لم يوجد استثناء مشروع موثق بسلطة مناسبة.
 
-عند تنفيذ مهمة، يجب على الوكيل:
+إذا عبر النطاق أكثر من Activation/Scope، فالنتيجة union للـ Final Applicable Standards عبر الـActivations المنطبقة. في Adoption أو Upgrade أو Manifest Validation يُنتج هذا الـunion بتنفيذ الحل البنيوي وتقييم applicability لكل Activation/Scope بصورة مستقلة وفق §7 و§16.6. أما في المهمة الهندسية العادية فيُقرأ من attribution المسجلة في Manifest المكتملة وفق §10.1، بلا إعادة حل. وفي الحالتين لا تحذف خصوصية Scope أوسع أو أضيق Profile موروثة من مجموعة المرشحين؛ تظل applicability لكل Standard هي الحاكمة للنتيجة النهائية.
 
-1. تحديد الملفات والمسارات المتأثرة وحقائق الـartifact ذات الصلة، مثل كونه مكتبة مستقلة أو موديولًا قابلًا للاستخراج أو ميزة مرتبطة بـHost.
-2. مطابقة المسارات مع Profile Activations وتحديد كل Activation/Scope على حدة.
-3. تنفيذ Structural / Transitive Resolution لكل Activation: حل Profiles النشطة والموروثة، وجمع كل مراجع Required Standards المباشرة والموروثة وأي Explicit Additional Standards، والتحقق من سلامة graph والروابط والـmetadata قبل أي تصفية بسبب applicability.
-4. بعد نجاح الحل البنيوي، تقييم كل Candidate Standard Reference مقابل Scope وحقائق الـartifact وcanonical Applicability أو Conditional Applicability التي تملكها تلك Standard.
-5. أخذ Union للـStandards المنطبقة فقط لتكوين Final Resolved Applicable Standards Set عبر الـActivations المنطبقة.
-6. قراءة وتطبيق Standards الموجودة في المجموعة النهائية فقط.
-7. تطبيق التعليمات المحلية والاستثناءات الموثقة وفق precedence المشروع.
+تملك §7 إجراء المرحلتين، ويملك §10 حدود استخدامه. لا ينشئ هذا القسم مسارًا موازيًا:
 
-إذا عبرت المهمة أكثر من Scope، ينفذ الحل البنيوي وتقييم applicability لكل Activation/Scope بصورة مستقلة، ثم يستخدم Union للـ Final Applicable Standards الناتجة. لا تحذف خصوصية Scope أوسع أو أضيق Profile موروثة من مجموعة المرشحين؛ تظل applicability لكل Standard هي الحاكمة للنتيجة النهائية.
+```text
+Adoption / Upgrade / Manifest Validation
+→ §10.2 ثم §7 ثم §16.6
+
+Normal Engineering Task
+→ §10.1 وحده
+```
+
+فلا تُنفذ Stage 1 أو Stage 2 ولا يُقرأ exact upstream في المهمة الهندسية العادية.
 
 ## 7. Transitive Profile Resolution
 
@@ -436,6 +438,8 @@ Pinned Operational Assets Set إن كانت Operational Assets معتمدة:
 
 يسجل `Explicit Exceptions/Overrides` الاستثناءات المعتمدة والموثقة الداخلة في Adoption مكتملة فقط. لا يمثل هذا الـManifest حالة مقترحة أو غير محسومة؛ تطبق عليه حدود الاكتمال والترقية في §16.
 
+وتوضيحًا لحد `inventory/resolver record` نفسه: الـManifest سجل current state للاعتماد المكتمل، لا أرشيف. تكفيه الحقول أعلاه وحقائق الانطباق المادية بالحد اللازم، ولا يلزمه سجل الترقيات السابقة أو pins سابقة أو سرد المراجعات أو نتائج CI أو نسخة من قواعد هذا المعيار. تبقى تفاصيل المقارنة والأدلة والقرارات التاريخية مملوكة للـPR/Issue المالكة، ويجوز أن تحيل إليها الـManifest برابط دقيق عند الحاجة. لا يُبطل هذا التوضيح Manifest قائمة صحيحة، ولا يفرض ترحيلها أو حذف دليل تاريخي وحيد منها.
+
 عند اعتماد Operational Assets، يجب أن يظهر inventory canonical بعنوان exact هو `Pinned Operational Assets Set`، وأن يسجل لكل ملف الحقول الأربعة فقط اللازمة لإثبات الهوية: `Kind` و`Upstream Path` و`Local Path` و`SHA-256`. لا تضاف حقول جديدة إلى inventory (مثل Source Commit أو Asset Commit أو Provider أو Registry ID أو Asset ID)؛ وعند وجود استثناء مصرح به لـ mixed pinning، تُستمد exact alternate source identity من سجل الاستثناء المعتمد والموثق المسجل تحت `Explicit Exceptions/Overrides`، بينما يظل inventory محصورًا في الحقول الأربعة. لا تضع الـManifest workflow rules أو Skill bodies أو Decision rationale؛ تظل inventory/resolver record فقط. إذا لم يعتمد المشروع أي Operational Assets، لا يكون هذا الـheading إلزاميًا وتظل Manifest المتوافقة تاريخيًا صالحة دون migration شكلية.
 
 ### 9.1 سجل استثناء Operational Asset Mixed-Pinning
@@ -462,17 +466,30 @@ Pinned Operational Assets Set إن كانت Operational Assets معتمدة:
 
 ### 10.1 Normal Engineering Task
 
-في المهمة الهندسية العادية:
+المهمة الهندسية العادية مسار واحد من ثلاث خطوات:
 
-1. يقرأ الوكيل `STANDARDS_MANIFEST.md`.
-2. يحدد Scope الملفات المتأثرة.
-3. يحدد Profile Activations المنطبقة المسجلة محليًا.
-4. يستخدم الـ Applicable Standards Set المسجلة في Manifest.
-5. يمكنه التحقق من composition عبر Profile manifests المحلية المثبتة.
-6. يقرأ Applicable Standards فقط.
-7. إذا كانت `Pinned Operational Assets Set` موجودة، يستخدم فقط الـOperational Assets المحلية المثبتة والمسجلة فيها حسب الحاجة للعملية التشغيلية القائمة.
+```text
+repo / governed scope + exact working/comparison state
++ affected paths وحقائق الـartifact
+↓
+AGENTS.md + STANDARDS_MANIFEST.md المكتملة
+→ Profile Activations المنطبقة المسجلة محليًا وScope كل منها
+→ union attribution الخاصة بها داخل Final Resolved Applicable Standards Set
+→ الـOperational Assets المسجلة إن وجدت
+↓
+العقود والقرارات المنطبقة على Concern المهمة
++ التعليمات المحلية والاستثناءات المعتمدة وفق §13
+```
 
-في هذا المسار يستخدم الوكيل Final Resolved Applicable Standards المحلية فقط؛ لا يعيد Stage 1 أو Stage 2 ولا يحتاج Candidate Standards غير المنطبقة أو الاتصال بـ upstream. كما أن Governance Context Reconciliation أثناء المهمة العادية في Scope يستخدم Selective Adoption لا يعد Adoption re-resolution ولا يغير Manifest أو Adoption Commit. لا يعاد بناء adoption من upstream في كل Task، ولا يحتاج الوكيل الاتصال بـ upstream لإتمام مهمة عادية.
+عمليًا: تُحدد الملفات والمسارات المتأثرة وحقائق الـartifact، ثم تُطابق مع Profile Activations المسجلة في Manifest لتحديد كل Activation/Scope منطبقة على حدة، ثم يُؤخذ union للـStandards المنسوبة إليها داخل المجموعة النهائية المسجلة. لا تُسقط حوكمة Scope أوسع لأن Scope أضيق ينطبق أيضًا، ولا تُقرأ قواعد Host على أنها قواعد package أو العكس؛ attribution المسجلة لكل Activation هي ما يحدد ما ينطبق على كل مسار. هذا استهلاك للنتيجة المسجلة، لا إعادة Stage 1 أو Stage 2.
+
+تُقرأ الأقسام المنطبقة بمعناها الكامل من الملفات المثبتة محليًا، لا كل ملف في المجموعة. ويحتفظ الوكيل بالـapplicable set المتراكم للمهمة ويصالحه عند تغير مادي أو فقد سياق أو استبدال actor؛ ولا يعيد تحميل الملفات أو الفحص الميكانيكي الصالح لمجرد انتقال شكلي بين خطوات. ويجوز له التحقق من composition عبر Profile manifests المحلية المثبتة.
+
+وإذا كانت `Pinned Operational Assets Set` موجودة، فلا يُستخدم إلا الـOperational Assets المحلية المثبتة والمسجلة فيها، بحسب حاجة العملية التشغيلية القائمة. وغياب المجموعة يعني عدم اعتماد Operational Assets، فتُستخدم العقود المثبتة نفسها بلا installation مفروضة. ولا يُجلب Skill أو asset من `main` أو أي مرجع متحرك في المهمة العادية.
+
+في هذا المسار تُستخدم Final Resolved Applicable Standards المحلية فقط؛ لا تُعاد Stage 1 أو Stage 2، ولا تلزم Candidate Standards غير المنطبقة أو الاتصال بـ upstream. وGovernance Context Reconciliation أثناء المهمة العادية في Scope يستخدم Selective Adoption ليست Adoption re-resolution ولا تغير Manifest أو Adoption Commit.
+
+تغير Concern المهمة داخل اعتماد صالح ليس Upgrade؛ تُختار منه المواد اللازمة داخل العقود المثبتة نفسها. أما إذا تغيرت حقائق الـartifact أو الـScope بحيث لم تعد Manifest تغطي الواقع، فيتوقف الجزء المتأثر ويُعرض الـmismatch والاعتماد المطلوب وفق §16؛ لا يُوسَّع pin أو applicability ضمنيًا ولا تُعدل Manifest لمجرد reconciliation عادية.
 
 ### 10.2 Adoption / Upgrade / Manifest Validation
 
@@ -508,6 +525,20 @@ Pinned Operational Assets Set إن كانت Operational Assets معتمدة:
 - أي تغيير في `Pinned Operational Assets Set` عند وجودها: الملفات/المسارات/الـKind/الـSHA-256، مع إثبات exact same-commit pinning افتراضيًا أو exact alternate source identity المصرح بها في استثناء canonical معتمد وموثق (`APPROVED_AND_DOCUMENTED`).
 
 الترقية لا تعني Refresh شاملًا للمستودع. يعاد Resolve للـ Profiles المفعلة فقط، وتبقى Standards غير المنطبقة خارج النسخة المحلية.
+
+### 12.1 الترقية بالفرق المثبت
+
+تحتفظ الترقية بـexact single Adoption Commit وبإعادة الحل على الهدف الجديد، ويجوز أن تعمل على الفرق المثبت بين الـsnapshot القديمة والجديدة بدل إعادة عمل غير متأثر:
+
+- يُقارن فعليًا الـControl Set وgraph الـProfiles وتعريفات كل Candidate Standard وحقائق applicability والأصول المختارة بين المصدرين.
+- لا يُستبدل ملف محتواه مطابق لمجرد تغير الـCommit SHA.
+- يُثبت كل ملف نهائي مقابل exact target والـidentity والـFrozen Version Baseline وreference closure والـSHA-256 عند انطباقه.
+
+يجوز الاستناد إلى حكم applicability أو دليل تحقق سابق فقط عند إثبات أن كل مدخلاته المؤثرة — العقد والـScope وحقائق الـartifact وتعريف الـStandard — ثابتة، مع إعادة حسم النتيجة للهدف الحالي. ويُعاد تقييم كل ما تغيرت مدخلاته أو تعذر إثبات ثباتها.
+
+لا يصلح تطابق SHA أو Version وحده أساسًا لإعادة استخدام حكم كامل، ولا تُسقط الترقية سلامة Stage 1/Stage 2 أو أيًا من الفحوص المطلوبة في §16.6. ولا ينشئ هذا القسم cache أو registry أو snapshot جديدة، ولا يجعل mixed pinning مسارًا عاديًا.
+
+تحديث المصدر المركزي لا يغير أي مستهلك تلقائيًا. وكل governed adoption root يُرقّى بصورة مستقلة ومصرح بها على حدة، مع مصالحة `AGENTS.md` الخاصة به واختيار الأصول اللازمة فقط.
 
 ## 13. Adoption Precedence
 
@@ -547,41 +578,25 @@ Operational asset alternate source requires approved documented exception: YES
 Operational asset hash verification mandatory and fail-closed: YES
 ```
 
-## 15. Adoption Review Checklist
+## 15. مسار مراجعة الاعتماد
 
-قبل قبول Adoption أو Upgrade، يجب التحقق من:
+لا يملك هذا القسم قواعد مستقلة ولا ينشئ Checklist أو artifact أو مرحلة بديلة، ولا يُسقط أي التزام مملوك لقسم آخر. مسار الفحص الإلزامي قبل قبول Adoption أو Upgrade أو Manifest Validation هو العقد المرتب في §16.6، والحقائق التي يجب أن تظل صحيحة بعده هي §14. يُقرأ كل موضوع من القسم المالك له:
 
-- [ ] وجود Upstream Repository وAdoption Commit ثابت.
-- [ ] وجود Adoption Standard محليًا ضمن Pinned Adoption Control Set.
-- [ ] وجود كل Active Profile manifest محليًا ومثبتًا.
-- [ ] وجود كل inherited Profile manifest لازمة للحل محليًا ومثبتة.
-- [ ] عدم نسخ Profile غير مستخدمة.
-- [ ] عدم استخدام floating `main`.
-- [ ] عدم نسخ `standards/` بالكامل افتراضيًا أو احتياطيًا.
-- [ ] وجود Profile ID وVersion وScope لكل Activation.
-- [ ] وجود `project-host @ /` في نفس Repository لكل `project-aware-slim-module` activation؛ وغيابه ينتج `Resolution Status = INVALID`.
-- [ ] سلامة inheritance وعدم وجود cycle.
-- [ ] وجود وصحة بنيوية لكل مراجع `Required Standards` المباشرة والموروثة في `Stage 1 / Candidate Standard References`؛ يظل أي مرجع Required Standard مفقود أو مكسور `Structural Invalidity` قبل Stage 2.
-- [ ] اقتصار `Pinned / Final Resolved Applicable Standards Set` على Standards التي اجتازت canonical applicability الخاصة بها في `Stage 2`.
-- [ ] كون المجموعة المحلية النهائية المثبتة locally reference-closed بعد تكوين Final Set؛ ويظل فشل الإغلاق `Structural Invalidity` fail-closed.
-- [ ] عدم إنشاء `Reference Support Set` أو نسخ Standard غير منطبقة لمجرد إبقاء رابط حيًا.
-- [ ] عدم اشتراط إدراج Candidate Standard استُبعدت بصورة deterministic وفق canonical applicability المملوكة لها في مجموعة `Final / Pinned Applicable Standards Set`.
-- [ ] تطبيق resolution عابر للـ Profiles دون تكرار يدوي.
-- [ ] تطابق Control Set وApplicable Standards Set مع Manifest.
-- [ ] عدم حاجة المهمة الهندسية العادية إلى upstream network.
-- [ ] الحفاظ على relative links والبنية اللازمة لها.
-- [ ] تسجيل Additional Standards والاستثناءات صراحةً.
-- [ ] عدم إدخال historical Audit/Verification artifacts أو Decision records ضمن Adoption Set لمجرد وجودها في المستودع المركزي.
-- [ ] قراءة الوكيل للـ Standards المنطبقة فقط على Scope المهمة.
-- [ ] سلامة البنية قبل تقييم Exceptions، وعدم تحويل Structural Invalidity إلى حالة قابلة للـwaive.
-- [ ] تسجيل Resolution Status لكل Profile Activation/Scope بصورة مستقلة، دون إخفاء نتيجة غير صحيحة بنتيجة أخرى.
-- [ ] تطبيق أولوية التجميع `INVALID` ثم `OWNER DECISION REQUIRED` ثم `VALID`.
-- [ ] الفصل بين Resolution Status وException State واستخدام الحالات الثلاث المحددة لكل منهما فقط.
-- [ ] عدم تطبيق Requested Exception أو اعتبارها موافقة.
-- [ ] عدم إنشاء أو تحديث canonical Manifest لحالة Adoption/Upgrade غير محسومة، مع إبقاء Manifest صالحة سابقة كما هي أثناء Upgrade غير محسومة.
-- [ ] عند وجود `Pinned Operational Assets Set`: استخدام الـheading exact، وحصر `Kind` في `skill` أو `deterministic-helper` أو `provider-adapter`، وتسجيل `Upstream Path` و`Local Path` و`SHA-256` لكل ملف، والتحقق من raw-content SHA-256 ومن exact authoritative source identity المصرح بها (سواء كانت exact Adoption Commit افتراضيًا، أو exact alternate canonical commit/source identity المصرح بها صراحةً في استثناء APPROVED_AND_DOCUMENTED).
-- [ ] اعتبار غياب `Pinned Operational Assets Set` حالة صحيحة تعني عدم اعتماد Operational Assets، وعدم فرض migration على Consumer بلا Assets.
-- [ ] عدم إدخال Operational Assets في Candidate/Final Standards Sets أو Profile composition أو تحويل Manifest إلى workflow/policy owner.
+```text
+منع Full Repository Snapshot                     → §2
+طبقات الاعتماد وinventory الأصول المثبتة          → §3
+Selective Pinned Adoption وsame-commit pinning   → §4
+Profiles والإصدارات وقاعدة No-Cascade            → §5
+Scope والتفعيل وعقد project-host                 → §6
+المرحلتان وreference closure النهائي              → §7
+بنية المجلد المحلي وسلامة الروابط                 → §8
+عقد Manifest وسجل استثناء mixed-pinning          → §9
+حدود المهمة العادية مقابل Adoption/Upgrade/MV     → §10
+Additional Standards                             → §11
+الترقية والفرق المثبت                             → §12
+Adoption Precedence                              → §13
+حالات resolution والاستثناءات وصلاحية Manifest    → §16
+```
 
 ## 16. حسم Adoption وفشلها والاستثناءات
 
@@ -724,6 +739,32 @@ APPROVED_AND_DOCUMENTED
 
 `OWNER DECISION REQUIRED` ليست نجاحًا، و`REQUESTED` ليست موافقة، و`APPROVED_AND_DOCUMENTED` لا تصلح Structural Invalidity.
 
+### 16.7 حدود الفحص الميكانيكي وتعدد Governed Adoption Roots
+
+لا ينشئ هذا المعيار أداة فرض، ولا يصبح أي فحص ميكانيكي مالكًا لنتيجة §16.6. الأداة الميكانيكية تثبت ما تفحصه فقط: الـinventory والهوية والإصدار المعلن والمسارات ووجود الملفات وتطابق raw-content SHA-256 وسلامة المراجع المعلنة. ولا تثبت semantic applicability ولا تنفذ Stage 1/Stage 2 كاملتين. لذلك:
+
+```text
+mechanical VALID
+≠
+semantic acceptance
+```
+
+فنتيجة ميكانيكية ناجحة لا تُقدَّم وحدها دليلًا على اجتياز §16.6، وتكفي الـdiagnostics ذات الصلة والإحالة إلى الدليل بدل نسخ المخرجات كاملة. ويظل فشل أداة مدعومة أو نقص دليل فعلي سببًا لإيقاف الجزء المتأثر، لا شيئًا يُتجاوز.
+
+قد تحتوي Repository واحدة على أكثر من governed adoption root. الـroot المستقل هو ما له اعتماد فعلي خاص به، أي `STANDARDS_MANIFEST.md` خاصة به وأسطح حوكمته، ويُحدد من الـartifact الفعلي. ولا يجعل هذا العقد كل Scope أو Profile Activation داخل Manifest واحدة اعتمادًا مستقلًا، ولا يفرض `AGENTS.md` أو Manifest إضافية على بنية قائمة صحيحة. لا يُختار أول Manifest موجودة، ولا يُرفع Scope محلي `/` داخل artifact إلى repository-wide scope.
+
+وإذا كانت الأداة لا تدعم هذه الـtopology، يُستخدم مسار العقود المباشر ويُحدد كل governed root صراحةً. عدم دعم الوسيلة لا يضيف فحصًا ولا يسقط فحصًا منطبقًا؛ فيظل نوع العمل هو ما يحدد المطلوب:
+
+```text
+Normal Engineering Task
+→ المصالحة المباشرة وفق §10.1 وAI Collaboration §7.1
+
+Adoption / Upgrade / Manifest Validation
+→ §10.2 و§7 و§16.6 كاملة لكل governed root على حدة
+```
+
+ولا توصف Adoption صحيحة بأنها `INVALID` لمجرد أن الاستدعاء الميكانيكي غير مدعوم فيها، ولا يتحول فشل استدعاء غير مدعوم إلى حكم على الاعتماد. ويظل fail-closed قائمًا بلا تخفيف عند فشل أداة مدعومة أو نقص input مطلوب.
+
 
 ## 17. سجل تغييرات المعيار
 
@@ -752,3 +793,12 @@ APPROVED_AND_DOCUMENTED
 - ثبتت `5.0.1` كـFrozen Version Baseline في ترقية مكتملة بحالة `VALID`، بالـblob `071b76486a6d44f7828d0b762d2e2d8d8fa2ad2e` عند Adoption Commit `1f560795397f24bddcc3d09b982ff93a77f7154e`. [دليل الترقية المكتملة](https://github.com/Maatify-ltd/php-engineering-standards/pull/210#issuecomment-7114166541)
 - صحّح PR #205 ضمن Issue #204 مسار المستودع المركزي في §1 وفي إشارة `DEC-032` في §9.1 إلى `Maatify-ltd/php-engineering-standards`. المسار السابق `Maatify/php-engineering-standards` يحيل إلى المستودع نفسه (repository ID `1304138984`). كان التغيير مسجلًا تحت `5.0.1` في snapshot `6f3cd481f09d6f00aebd4ddedeab8d7ea656e044` (blob `7f4561ebad78804cf89551b214ece891100fcb78`). يصحح هذا القيد إسناده إلى الإصدار المناسب بعد التجميد.
 - تصنيف الأثر التراكمي `CLARIFICATION / NO_CONTRACT_CHANGE / Patch`، لأن تصحيح المسار لم يغير هوية المصدر أو عقد الاعتماد أو Manifest schema. الناتج `5.0.2` بوصفه Mutable Candidate محسوبة من `5.0.1` المجمدة. يظل إثبات أي Freeze جديدة مرتبطًا باعتماد أو ترقية مكتملة بحالة `VALID`.
+
+### `5.1.0`
+
+- Issue #244 (F244-01): حُسم التعارض بين §6.1 و§10.1. لم يعد §6.1 يطلب من الوكيل تنفيذ Stage 1/Stage 2 «عند تنفيذ مهمة»؛ صار يحيل إلى المالك الواحد لكل مسار: `Adoption / Upgrade / Manifest Validation` عبر §10.2 ثم §7 ثم §16.6، و`Normal Engineering Task` عبر §10.1 وحده. وأعيدت صياغة §10.1 كمسار واحد من ثلاث خطوات يحفظ الـapplicable set المتراكم، ويقرأ الأقسام المنطبقة بمعناها بدل إعادة تحميل كل ملف، وينص على أن تغير Concern داخل اعتماد صالح ليس Upgrade، وأن mismatch بين حقائق الـartifact/Scope والـManifest يوقف الجزء المتأثر دون توسيع pin أو applicability ضمنيًا. وتبقى في §10.1 التزاماتها السابقة كما هي: مطابقة affected paths وحقائق الـartifact مع Profile Activations المسجلة محليًا وأخذ union الـattribution الخاصة بها داخل المجموعة النهائية المسجلة، وتطبيق التعليمات المحلية والاستثناءات المعتمدة وفق §13، والاقتصار على Operational Assets المثبتة والمسجلة عند وجود المجموعة، ومنع جلب أي asset من مرجع متحرك، وجواز التحقق من composition عبر Profile manifests المحلية المثبتة. وقُيّدت في §6.1 جملة الحل البنيوي لكل Activation/Scope بالمسارات الثلاثة صراحةً، مع بقاء union الصحيح للمهمة العادية مقروءًا من attribution المسجلة.
+- Issue #244 (F244-03): توضيح حد `inventory/resolver record` في §9 بأن الـManifest سجل current state لا أرشيف ترقيات أو مراجعات أو نتائج CI، مع بقاء Manifest القائمة صحيحة بلا ترحيل. واستُبدل تكرار §15 بإحالة موجزة إلى §16.6 و§14 وإلى مالك كل موضوع، دون Checklist أو artifact أو مرحلة بديلة ودون حذف أي التزام مملوك في §§3، 6–7، 9، 12، 14، 16.
+- Issue #244 (F244-04): §12.1 الجديدة تسمح صراحةً بتنفيذ الترقية على الفرق المثبت: مقارنة فعلية للـControl Set والـgraph وتعريفات المرشحين وحقائق applicability والأصول، وعدم استبدال ملف مطابق لمجرد تغير الـCommit SHA، وإعادة استخدام حكم applicability أو دليل سابق فقط بإثبات ثبات كل مدخلاته المؤثرة مع إعادة حسم النتيجة للهدف الحالي. تبقى سلامة Stage 1/Stage 2 وفحوص §16.6 كاملة، ولا ينشأ cache أو registry أو mixed pinning عادي، ويبقى كل governed adoption root مستقلًا بترقيته.
+- Issue #244 (F244-06): §16.7 الجديدة تثبت أن `mechanical VALID` ليست `semantic acceptance`، وأن الفحص الميكانيكي لا يملك نتيجة §16.6 ولا يثبت semantic applicability، مع بقاء فشل أداة مدعومة أو نقص input مطلوب موقفًا للجزء المتأثر. والـgoverned adoption root المستقل هو ما له اعتماد فعلي وManifest خاصة به، فلا يصير كل Scope أو Activation داخل Manifest واحدة اعتمادًا مستقلًا ولا تُفرض AGENTS أو Manifest إضافية؛ ولا تُختار أول Manifest ولا يُرفع Scope محلي إلى repository-wide. ولا يضيف عدم دعم الوسيلة فحصًا ولا يسقط فحصًا منطبقًا: يظل نوع العمل هو الحاكم، فالمهمة العادية تصالح وفق §10.1 وAI §7.1، وAdoption أو Upgrade أو Manifest Validation وحدها تنفذ §10.2 و§7 و§16.6 كاملة لكل governed root. ولا توصف Adoption صحيحة بأنها `INVALID` لمجرد أن الاستدعاء الميكانيكي غير مدعوم في تلك الـtopology.
+- بلا تغيير في Profiles الستة أو IDs/versions/composition، ولا في Manifest schema أو حقولها، ولا في عقود DEC-009/032/036/055/066 وضماناتها، ولا في Operational Assets كطبقة اختيارية.
+- التصنيف `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE / Minor` من Frozen Version Baseline `5.0.2` (blob `2d9849361ff3b99561b7cb4cb40e11e70dd2e190`) إلى Mutable Candidate `5.1.0`. أعلى أثر فعلي توسعة permission متوافقة في §12.1 مع إزالة التزام مكرر ومتعارض في §6.1؛ يبقى كل consumer كان compliant قبل التغيير compliant بعده، ولا تُفرض migration على Manifest أو Adoption قائمة. لا Freeze ولا Version Finalization ولا Adoption ضمن هذا التغيير.

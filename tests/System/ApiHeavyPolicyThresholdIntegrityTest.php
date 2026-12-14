@@ -34,10 +34,8 @@ use Maatify\RateLimiter\Tests\Support\ExpectedStoreLayout;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use Maatify\RateLimiter\Tests\Support\NonAccountKeyOracle;
 use Maatify\RateLimiter\Tests\Support\RateLimiter\InMemoryRateLimitStore;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
-#[Group('php32')]
 final class ApiHeavyPolicyThresholdIntegrityTest extends TestCase
 {
     private const SECRET = 'test_secret';

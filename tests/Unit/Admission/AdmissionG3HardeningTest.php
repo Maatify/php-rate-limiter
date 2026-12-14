@@ -42,11 +42,10 @@ use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
 use Maatify\RateLimiter\Tests\Support\RateLimiter\InMemoryRateLimitStore;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * G3 (#284, DEC-048, DEC-049, DEC-050): canonical Admission `a1` key framing, closed 12-purpose registry,
+ * G3 (#284, DEC-047, DEC-048, DEC-049): canonical Admission `a1` key framing, closed 12-purpose registry,
  * explicit trust domain + durable state secret (`admissionStateSecret`), v2 credential/permit context binding,
  * independent synthetic vector oracle, red/green detectors for A1–A3 and direct-store wrapper framing,
  * public usability / fail-fast configuration boundaries, and D7 closed-fence settlement.
@@ -61,10 +60,9 @@ final class AdmissionG3HardeningTest extends TestCase
     private const T0 = 1_767_225_600;
 
     // ------------------------------------------------------------------
-    // 1. Independent Oracle & DEC-048 Synthetic Vectors (all 12 purposes)
+    // 1. Independent Oracle & DEC-047 Synthetic Vectors (all 12 purposes)
     // ------------------------------------------------------------------
 
-    #[Group('php32')]
     public function testIndependentOracleAndSyntheticVectorsMatchAllAdmissionFamilies(): void
     {
         $deriver = new AdmissionKeyDeriver(self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
@@ -151,7 +149,6 @@ final class AdmissionG3HardeningTest extends TestCase
         );
     }
 
-    #[Group('php32')]
     public function testClosedPurposeRegistryRejectsUnknownPurposesAndMismatchedLabels(): void
     {
         $deriver = new AdmissionKeyDeriver(self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
@@ -178,7 +175,6 @@ final class AdmissionG3HardeningTest extends TestCase
     // 2. Permanent Red/Green Detectors: A1, A2, A3, Direct-Store Wrapper
     // ------------------------------------------------------------------
 
-    #[Group('php32')]
     public function testDetectorA1LegacyNulJoinCollidesWhileCanonicalAdmissionFramingSeparates(): void
     {
         // Red (legacy NUL-delimited preimage): shifting a field boundary across "\0" produces identical bytes.
@@ -186,7 +182,7 @@ final class AdmissionG3HardeningTest extends TestCase
         $legacyB = hash_hmac('sha256', implode("\0", ['prod', 'a', "b\0src", 'c', '']), self::OUTER_SECRET);
         self::assertSame($legacyA, $legacyB, 'DETECTOR (Red): legacy NUL-delimited Admission preimage collides across field boundaries');
 
-        // Green (G3 DEC-048): canonical length-prefixed framing separates every shifted NUL boundary.
+        // Green (G3 DEC-047): canonical length-prefixed framing separates every shifted NUL boundary.
         $deriverA = new AdmissionKeyDeriver("prod\0x", 'auth.example.test', self::STATE_SECRET);
         $deriverB = new AdmissionKeyDeriver('prod', "x\0auth.example.test", self::STATE_SECRET);
         self::assertNotSame($deriverA->cohort(), $deriverB->cohort());
@@ -206,7 +202,6 @@ final class AdmissionG3HardeningTest extends TestCase
         );
     }
 
-    #[Group('php32')]
     public function testDetectorA2FenceAndEpochAreSeparatedByDomainSecretAndLogicalPrefix(): void
     {
         // Even with identical outer secret and state secret and identical identifier ('login'), fence and epoch cannot collide.
@@ -229,7 +224,6 @@ final class AdmissionG3HardeningTest extends TestCase
         self::assertSame(1, $store->readAdmissionFence('same-key', null), 'A2: epoch write must not affect fence family');
     }
 
-    #[Group('php32')]
     public function testDetectorA3EpochIsAccountWideAcrossGroupsAndIndependentOfOuterRotation(): void
     {
         $deriver = new AdmissionKeyDeriver(self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
@@ -283,7 +277,6 @@ final class AdmissionG3HardeningTest extends TestCase
         self::assertSame('U', $runtimeAfterTwoRotations->resolveLane('login', $ctx)->lane->value, 'Old epoch=0 credential stays U after >=2 outer rotations');
     }
 
-    #[Group('php32')]
     public function testDirectStoreWrapperSeparatesNulBoundaryAcrossVerifierClassAndKey(): void
     {
         $store = new AdmissionInMemoryReferenceStore(new FixedClock('@' . self::T0));
@@ -310,7 +303,6 @@ final class AdmissionG3HardeningTest extends TestCase
     // 3. Opaque Inputs, U32±1 Framing Boundaries, and Preserved E1/f1/Simple Bytes
     // ------------------------------------------------------------------
 
-    #[Group('php32')]
     public function testOpaqueInputsAndCheckedU32Boundaries(): void
     {
         $deriver = new AdmissionKeyDeriver("prod\0مصر", "auth\0🔐.test", str_repeat("\0x", 16));
@@ -351,14 +343,13 @@ final class AdmissionG3HardeningTest extends TestCase
         );
     }
 
-    #[Group('php32')]
     public function testPreservedE1NonAccountF1AndSimpleFixedWindowVectorsAreUnchanged(): void
     {
         $e1 = new E1AccountScopeKeyDeriver('test-env');
         $f1 = new NonAccountScopeKeyDeriver('test-env');
         $simple = new SimpleFixedWindowKeyDeriver('test-env');
 
-        // Cross-check against exact DEC-046 / DEC-047 independent framing formulas.
+        // Cross-check against exact DEC-045 / DEC-046 independent framing formulas.
         $e1Expected = 'e1.' . self::oracleHmacHex(
             'test-secret',
             E1AccountScopeKeyDeriver::KEY_DOMAIN,
@@ -479,7 +470,6 @@ final class AdmissionG3HardeningTest extends TestCase
     // 5. Credential v2 Hardening (v1 rejected, account vs subject, cohorts, rotations)
     // ------------------------------------------------------------------
 
-    #[Group('php32')]
     public function testCredentialV2RejectsV1SeparatesAccountFromSubjectAndEnforcesCohortAndRotation(): void
     {
         $codec = new AdmissionCredentialCodec(self::BINDING_SECRET, self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
@@ -617,7 +607,7 @@ final class AdmissionG3HardeningTest extends TestCase
     }
 
     /**
-     * D50 (DEC-048 D2/D5/D6): a permit v2 whose MAC is valid but whose raw id / lane-specific proof reference breaks the
+     * D50 (DEC-047 D2/D5/D6): a permit v2 whose MAC is valid but whose raw id / lane-specific proof reference breaks the
      * producer grammar (id: 32 lowercase hex; j: null for U, 32 lowercase hex for P) is `permit_unknown`, decided before the
      * context comparison, any claim, refund or scoring. A well-formed permit of another context stays `permit_rejected`.
      * The synthetic MAC-signed payloads model a token the runtime itself would never produce; no exploit is claimed.
@@ -817,7 +807,6 @@ final class AdmissionG3HardeningTest extends TestCase
         return $value;
     }
 
-    #[Group('php32')]
     public function testPermitSizeCap512AbsentVsDashDistinctnessAndCrossPolicyOperationRejection(): void
     {
         $codec = new AdmissionCredentialCodec(self::BINDING_SECRET, self::ENV, self::TRUST_DOMAIN, self::STATE_SECRET);
@@ -893,7 +882,7 @@ final class AdmissionG3HardeningTest extends TestCase
     }
 
     // ------------------------------------------------------------------
-    // 7. D7 (DEC-050): Closed-Fence Permit Settlement & S0 Non-Scoring
+    // 7. D7 (DEC-049): Closed-Fence Permit Settlement & S0 Non-Scoring
     // ------------------------------------------------------------------
 
     public function testD7ClosedFenceSettlesOutstandingPermitOnceAndNeverScoresInvalidPermitsInS0(): void

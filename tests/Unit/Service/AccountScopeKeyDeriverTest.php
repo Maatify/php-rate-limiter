@@ -12,10 +12,9 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-044 / E1 contract AC-1, AC-2 and AC-3 (source part): the vectors, the V2 goldens, the injectivity of the encoding, the length bound
+ * DEC-043 / E1 contract AC-1, AC-2 and AC-3 (source part): the vectors, the V2 goldens, the injectivity of the encoding, the length bound
  * and the single derivation source. Synthetic data only; the secrets are fixtures.
  */
-#[Group('php32')]
 #[Group('key-scope-e1')]
 final class AccountScopeKeyDeriverTest extends TestCase
 {

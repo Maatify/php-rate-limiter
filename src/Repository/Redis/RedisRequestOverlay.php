@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Repository\Redis;
 
 /**
  * Lua building blocks of the request-atomic transaction used by
- * {@see RedisFullCapabilityStore::transactRequest()} (DEC-051, superseding DEC-037).
+ * {@see RedisFullCapabilityStore::transactRequest()} (DEC-050, superseding DEC-037).
  *
  * Overlaid store scripts executed within one `transactRequest()` attempt run
  * against a request overlay (independent commands such as `PING` and standalone
@@ -18,16 +18,16 @@ namespace Maatify\RateLimiter\Repository\Redis;
  * key type or ACL refusal) and the script returns a tagged result, the overlay
  * emits an explicit `{"incomplete":true}` marker inside the normal 2-element
  * `[deltaJson, result]` envelope instead of a partial delta so PHP records an
- * incomplete-overlay failure (DEC-051, D67); an uncaught script/live-load
+ * incomplete-overlay failure (DEC-050, D67); an uncaught script/live-load
  * error or top-level Redis error table exits directly as a Redis error reply
  * instead of an envelope. Serialized entries containing non-UTF-8 raw bytes
  * are transported inside an ASCII hex envelope carrying the dirty flag `d`,
  * and decoded back to exact bytes on subsequent steps and at commit (D104).
  * When an evaluation returns normally, is eligible to save after backend and
- * incomplete-overlay failure checks (DEC-051), and has at least one dirty held
+ * incomplete-overlay failure checks (DEC-050), and has at least one dirty held
  * entry over a complete trusted read set, one commit script compares every key
  * the request read with the state it was built on, validates the write plan and
- * ACL/expiry preconditions (DEC-042, DEC-045), and only if all of them still
+ * ACL/expiry preconditions (DEC-041, DEC-044), and only if all of them still
  * match applies the held changes in one batch. No rollback is promised if Redis
  * errors after writes begin, and a lost commit reply leaves an unknown outcome.
  *
@@ -142,7 +142,7 @@ local function __loadLive(key)
     error({err = 'WRONGTYPE Operation against a key holding the wrong kind of value'})
   end
   e.o = __real.sha1hex(__ser(e.t, e.v, e.x))
-  -- The second value tells whether the expiry reached Lua as a double that may be rounded (>= 2^53 ms): the commit refuses to rewrite such a key (DEC-045).
+  -- The second value tells whether the expiry reached Lua as a double that may be rounded (>= 2^53 ms): the commit refuses to rewrite such a key (DEC-044).
   return e, ms >= 9007199254740992
 end
 LUA;
@@ -629,7 +629,7 @@ local function __call(name, ...)
 end
 local __overlayRedis = setmetatable({
   -- #270: an overlaid store script never issues a real expiry command, so its refusals are never classified by the
-  -- account's permission: the direct-call judge (`expiryApplied`) sees no `acl_check_cmd` here. DEC-042 owns the ACL check.
+  -- account's permission: the direct-call judge (`expiryApplied`) sees no `acl_check_cmd` here. DEC-041 owns the ACL check.
   acl_check_cmd = false,
   call = __call,
   pcall = function(name, ...)
@@ -673,7 +673,7 @@ LUA;
      * After the comparison and the validation, and before the first write, the write plan (the exact commands, keys, arguments, order and batches
      * the save will issue) is checked, command by command, with `redis.acl_check_cmd` (Redis 7.0), and the same plan is then executed. A command
      * the account may not run refuses the whole save with a `NOPERM request commit: …` error reply that names the command and its position, never a
-     * key or a value (DEC-042). The check answers the ACL question only; it is not a rollback for any other Redis error.
+     * key or a value (DEC-041). The check answers the ACL question only; it is not a rollback for any other Redis error.
      */
     private const COMMIT = <<<'LUA'
 local __payload = cjson.decode(ARGV[1])
@@ -693,10 +693,10 @@ for index, entry in ipairs(__entries) do
   __unreadable[index] = rounded
 end
 if ARGV[2] == 'verify' then return 1 end
--- #287 (DEC-045): Lua reads a key's expiry as a double, exact only below 2^53 ms, so such an expiry can neither be saved back to the millisecond nor
+-- #287 (DEC-044): Lua reads a key's expiry as a double, exact only below 2^53 ms, so such an expiry can neither be saved back to the millisecond nor
 -- proven unchanged by the fingerprint above. When the request writes anything, every key it read must be provably unchanged: one whose expiry is at or
--- above that range refuses the save here, after the fingerprints matched (a changed state is a conflict first, DEC-051, superseding DEC-037), before the plan is validated (a
--- plan derived from a rounded value must not be judged) and before the first write. A request that writes nothing is not refused (reads, DEC-040).
+-- above that range refuses the save here, after the fingerprints matched (a changed state is a conflict first, DEC-050, superseding DEC-037), before the plan is validated (a
+-- plan derived from a rounded value must not be judged) and before the first write. A request that writes nothing is not refused (reads, DEC-039).
 local __writes = false
 for _, entry in ipairs(__entries) do
   if entry[2].d == 1 then __writes = true end
@@ -758,7 +758,7 @@ for _, entry in ipairs(__entries) do
   end
 end
 -- The write plan: the exact command sequence the save will issue, with its real keys, arguments, order and batches. It is built first, from the
--- validated entries, so that what is checked for permission below is what is executed afterwards, not a description of it (#261, DEC-042).
+-- validated entries, so that what is checked for permission below is what is executed afterwards, not a description of it (#261, DEC-041).
 local __ops = {}
 local function __batches(command, key, flat)
   local i = 1

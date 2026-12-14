@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Tests\Fixtures;
 use Maatify\RateLimiter\Service\AccountScopePurpose;
 
 /**
- * Historical source fixture pinned to main@6db1378 (not a runtime option). V2: the same preimage text and the same plain HMAC as before DEC-044, moved behind the single derivation
+ * Historical source fixture pinned to main@6db1378 (not a runtime option). V2: the same preimage text and the same plain HMAC as before DEC-043, moved behind the single derivation
  * source. Its output is byte-identical to the derivation it replaced.
  *
  * @internal

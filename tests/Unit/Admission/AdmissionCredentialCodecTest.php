@@ -312,7 +312,7 @@ final class AdmissionCredentialCodecTest extends TestCase
     }
 
     /**
-     * D76 (DEC-017, DEC-048 D5): the trusted caller `$now` is not part of the credential; a negative value is an invalid
+     * D76 (DEC-017, DEC-047 D5): the trusted caller `$now` is not part of the credential; a negative value is an invalid
      * caller input, rejected with the package exception before any credential verdict, whatever the credential is.
      */
     public function testNegativeTrustedCallerTimeIsRejectedWithPackageExceptionBeforeAnyCredentialVerdict(): void

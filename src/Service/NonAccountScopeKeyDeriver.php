@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Canonical non-account key derivation for K1–K3, correlation and adaptive IPv6 families (DEC-047).
+ * Canonical non-account key derivation for K1–K3, correlation and adaptive IPv6 families (DEC-046).
  *
  * Preimage wire format:
  *   `MAGIC || u32be(N) || u32be(strlen(f_1)) || f_1 || ... || u32be(strlen(f_N)) || f_N`

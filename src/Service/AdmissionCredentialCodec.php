@@ -13,7 +13,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
  * Encodes and verifies v2 admission credentials and authenticates v2 permit-token envelopes bound to an explicit trust context
- * (`environmentScope`, `admissionTrustDomain`, and `admissionStateSecret`; DEC-048 D1/D5/D6).
+ * (`environmentScope`, `admissionTrustDomain`, and `admissionStateSecret`; DEC-047 D1/D5/D6).
  *
  * It is the format authority and nothing more: it never decides when a credential is issued, for how long,
  * or to whom (those are Host decisions).
@@ -53,11 +53,11 @@ final class AdmissionCredentialCodec
     private readonly ?string $previousKeyId;
 
     /**
-     * Public issuer/verifier constructor (DEC-048 D1).
+     * Public issuer/verifier constructor (DEC-047 D1).
      *
      * Requires a non-blank `$bindingKey`, an optional non-blank `$previousBindingKey`, and a valid trust context
      * (non-blank `$environmentScope` and `$admissionTrustDomain`, plus a durable `$admissionStateSecret` of at least 32 bytes
-     * under DEC-048, via `AdmissionKeyDeriver`).
+     * under DEC-047, via `AdmissionKeyDeriver`).
      *
      * @throws RateLimiterException when any binding key is blank/whitespace-only or the trust context/state secret is invalid.
      */
@@ -85,7 +85,7 @@ final class AdmissionCredentialCodec
 
     /**
      * Construct a codec sharing the exact environment scope, trust domain, state secret, and binding keys of
-     * `$config` (DEC-048 D1). This is the unified setup path for both the Host issuer and `RateLimiterBuilder`.
+     * `$config` (DEC-047 D1). This is the unified setup path for both the Host issuer and `RateLimiterBuilder`.
      *
      * @throws RateLimiterException when `$config` lacks `bindingKeySecret`, `admissionTrustDomain`, or `admissionStateSecret`.
      */
@@ -117,7 +117,7 @@ final class AdmissionCredentialCodec
 
     /**
      * Sign the v2 claims with the current binding key under this trust context's framed credential MAC domain
-     * (DEC-048 D5), enforcing the 4096-character maximum encoded token length.
+     * (DEC-047 D5), enforcing the 4096-character maximum encoded token length.
      *
      * Any `$claims->keyId` on the input DTO is ignored; the encoded token always stamps this codec's active key id.
      * Issuance authorization and claim lifetime/epoch selection remain Host responsibilities.
@@ -224,7 +224,7 @@ final class AdmissionCredentialCodec
 
     /**
      * Package-runtime-owned permit-envelope helper: sign raw permit payload bytes with the current binding key under
-     * the framed v2 permit MAC domain (DEC-048 D5/D6), enforcing the 512-character maximum token length.
+     * the framed v2 permit MAC domain (DEC-047 D5/D6), enforcing the 512-character maximum token length.
      *
      * This helper frames and authenticates opaque raw bytes (including any non-empty or empty string within the length
      * ceiling) without validating JSON schema or payload version; the internal admission runtime owns permit v2

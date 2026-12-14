@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-php-coding-style`
-- **Standard Version:** `1.0.3`
+- **Standard Version:** `1.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 ## 1. Purpose and Canonical Ownership
@@ -19,7 +19,7 @@ It does not own or redefine:
 - architecture;
 - source placement;
 - module or package structure;
-- namespace architecture beyond requirements imposed directly by the external coding-style baseline;
+- namespace architecture beyond requirements imposed directly by the selected coding-style reference;
 - DocBlock coverage or DocBlock requirements;
 - documentation language;
 - API or BFF contracts;
@@ -29,17 +29,13 @@ It does not own or redefine:
 
 Other Standards remain the canonical owners of those concerns. This Standard does not collect their rules as local coding-style preferences.
 
-## 2. External Normative Baseline
+## 2. Reference and Baseline
 
-The exact external normative baseline for this Standard is:
+The PHP-FIG PER/PSR coding-style family is the reference for PHP formatting decisions in Maatify-owned PHP code. This Standard does not claim exhaustive mechanical conformance to a single external PER version, and it does not require proving coverage for every rule in that reference.
 
-```text
-PHP-FIG PER Coding Style 3.1
-```
+When a suitable formatter is available for the scope, the formatting baseline is a **supported, ready-made formatter** configured with a simple, version-controlled, non-risky preset/ruleset that is actually supported by the formatter and PHP syntax used by the scope. `@PER-CS3x0` is an acceptable practical starting point when it is supported by the selected tool/runtime; it is not a claim of full PER-CS 3.1 conformance. A repository MAY use another supported preset or an explicitly documented narrow adjustment when needed, but it MUST NOT introduce a floating alias that changes formatting without review.
 
-The adopted PHP-FIG coding-style version is specifically `3.1`. The selector `latest`, any floating PHP-FIG coding-style reference, and any unpinned future version MUST NOT be used as the normative baseline. Moving to another PER Coding Style version requires a separate reviewed Standards change.
-
-According to PHP-FIG, PER Coding Style 3.1 extends and replaces PSR-12 and builds on PSR-1. This Standard references that baseline; it does not reproduce its detailed rules. PSR-12 alone is not an equivalent baseline for this contract.
+If no suitable formatter is available for the project and its PHP syntax, the repository MUST still keep formatting consistent and readable through direct formatting review. No dummy config, exemption record, or extra decision is required for that fallback.
 
 ## 3. Applicability
 
@@ -65,76 +61,28 @@ The presence of this Standard in a Profile produces only a Candidate Standard Re
 
 ## 4. Normative Contract
 
-1. Every applicable PHP source file **MUST conform to PHP-FIG PER Coding Style 3.1**.
-2. Any formatter, linter, or configuration used to check that conformance is an implementation mechanism only. This Standard remains the canonical source of truth.
-3. A tool preset or configuration used for verification MUST pin or otherwise explicitly establish the same `PHP-FIG PER Coding Style 3.1` baseline. It MUST NOT introduce conflicting rules and present them as a replacement for that baseline.
-4. Additional local rules are not part of this Standard unless they are an independent coding-style concern with an appropriate canonical owner. This Standard MUST NOT be used to collect architecture, documentation, or project-preference rules unrelated to the coding-style contract.
-5. Adoption of this Standard does not require automatic formatting or automatic remediation for existing consumers. Existing violations are Findings to be addressed by independent Work Units.
-6. PER Coding Style 3.1 does not establish a requirement for a DocBlock above every class, method, or function. Documentation requirements remain owned by the applicable documentation Standards.
+1. Applicable PHP source MUST be formatted consistently and kept readable. Formatting rules MUST be stable, explicit, and version-controlled in repository-owned configuration.
+2. The selected formatter configuration MUST be non-risky: it MUST NOT change runtime behavior, semantics, public meaning, or remove explanatory comments/DocBlocks. Documentation coverage and meaning remain owned by the applicable documentation Standards.
+3. The configured preset/ruleset MUST be the one actually supported by the selected formatter and by the PHP syntax used in the scope. Repositories MUST NOT force an unsupported formatter/runtime combination, and MUST NOT block valid project PHP syntax because a style tool cannot parse it.
+4. Additional local formatting rules are allowed only for a concrete, documented need. They MUST remain narrow, transparent, and non-conflicting with the selected supported preset. This Standard MUST NOT be used to collect architecture, typing, autoload, security, testing, or documentation rules owned by other Standards.
+5. When Composer is used and a formatter is configured, repositories SHOULD expose `composer format` and `composer format:check` (or equivalent documented commands) that use the same configuration. A repository MAY choose a different supported formatter when it better fits the scope; it does not need to migrate solely for tool preference.
+6. Adoption of this Standard does not require automatic mass reformatting of existing consumers. Existing formatting drift is handled by normal scoped work, not by a standalone formatting project.
 
-## 5. Mechanical Verification
+## 5. Verification
 
-Every applicable repository or scope MUST provide a deterministic, repository-owned, non-mutating verification command and configuration capable of demonstrating coding-style compliance with `PHP-FIG PER Coding Style 3.1`.
+When a supported formatter is available for the scope, the repository MUST provide a deterministic, repository-owned, non-mutating formatting check.
 
-The contract does not prescribe a particular formatter or linter. A suitable tool MAY be used when:
+The check:
 
-- verification is non-mutating when used as a quality gate;
-- its configuration is version-controlled;
-- its result is deterministic; and
-- its configuration does not replace the normative baseline stated in this Standard.
+- MUST use the repository's version-controlled formatter configuration;
+- MUST run on one PHP environment that supports the formatter and can parse the project's PHP syntax;
+- SHOULD run as a focused style check, not as a matrix multiplied across every runtime/DB lane;
+- MUST NOT rewrite files during a required quality gate; and
+- MUST be runnable locally with the same verification contract used by CI.
 
-### Composite Verification Coverage
+This Standard does not require a custom supplemental checker, conformance suite, mutation evidence, or per-rule proof to compensate for formatter coverage gaps. When a specific formatting rule is unsupported, misleading, or conflicts with valid syntax, the repository MUST handle that rule narrowly and transparently (adjust, replace, or exclude the rule, or use a supported formatter) without weakening unrelated safety, static-analysis, syntax, test, or documentation requirements.
 
-When verification is composed from a base ruleset, local overrides, and one or more supplemental verifiers, the combined verification surface MUST demonstrate the complete normative baseline.
-
-Disabling, overriding, or weakening a rule inherited from the selected base ruleset MUST be treated as removing verification coverage for every normative obligation represented by that rule.
-
-Such an override is valid only when every displaced normative obligation remains mechanically verified elsewhere in the repository-owned verification surface without conflict or coverage gap.
-
-A successful tool exit status does not establish compliance when the configured verification surface omits part of the normative baseline.
-
-For example, a repository can demonstrate the existing replacement coverage by running representative conforming and nonconforming fixtures through the same composed verification command and rule configuration used in CI. Those outcomes provide evidence that the combined command accepts conforming input and rejects violations of the affected obligation. Where a rule interprets comments, representative fixtures may include Unicode or quoting cases. Any fixture-specific review records are test inputs for the existing rule configuration. A shared versioned suite is one optional source of evidence.
-
-**Example of verifying a repair to pipe placement and indentation**
-
-Consider a formatter and a supplemental checker that together verify [operator placement in PER Coding Style 3.1 §6.4](https://www.php-fig.org/per/coding-style/#64-operators-placement). A checker that inspects only the whitespace next to `|>` can miss a line break inside a block comment. This can cause it to accept a pipe placed after the comment on a continuation line.
-
-**Nonconforming placement**
-
-```php
-$result = $source /* Normalize the value.
-    End of note. */ |> trim(...);
-```
-
-**Conforming placement**
-
-```php
-$result = $source /* Normalize the value.
-    End of note. */
-    |> trim(...);
-```
-
-A checker can also miscalculate the continuation indent if it uses the last line of a multiline left operand as its reference. In the conforming fixture, the pipe is indented once relative to the start of the statement.
-
-**Conforming indentation**
-
-```php
-$result = $provider
-    ->value()
-    |> trim(...);
-```
-
-**Nonconforming indentation**
-
-```php
-$result = $provider
-    ->value()
-        |> trim(...);
-```
-
-Each snippet can be syntax-checked in a separate PHP file on a PHP version that supports `|>`. In this example, the earlier revision accepted the nonconforming placement and rejected the conforming indentation. A repository can reproduce those outcomes on that revision, then run all four fixtures separately through the composed command and rule configuration used in CI on the repaired revision. The expected results are rejection of both nonconforming fixtures for the applicable rule and acceptance of both conforming fixtures. If the affected checker also runs independently, running the relevant fixtures through that entry point can provide additional evidence.
-
-When a tool limitation or preset behavior conflicts with the canonical coding-style contract, this Standard remains authoritative. The repository MUST resolve the source shape, tool configuration, or verifier composition without silently weakening normative coverage.
+If no suitable formatter is available for the project's PHP syntax, use direct formatting review as the temporary/manual fallback and do not run an unsupported tool as proof. This fallback does not by itself make a product release-invalid; real implementation, syntax, test, security, and documentation failures remain blocking under their owning contracts.
 
 When independently applicable, `CI_WORKFLOW_STANDARD.md` remains the sole canonical owner of CI execution and enforcement. Referencing it by canonical filename does not create a Required Standard, Candidate dependency, or pinned-file requirement, and does not expand Project Host composition. This Standard does not define CI orchestration or duplicate CI workflow rules.
 

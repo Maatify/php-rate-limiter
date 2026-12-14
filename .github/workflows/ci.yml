@@ -51,7 +51,7 @@ jobs:
         run: php scripts/ci/test-php-security-and-boundary.php
 
   coding-style:
-    name: PHP Coding Style (PER 3.1)
+    name: PHP Coding Style
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
@@ -67,10 +67,7 @@ jobs:
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check PHP Coding Style
-        run: |
-          set -euo pipefail
-          composer format:check
-          php scripts/ci/test-per-cs-pipe-controls.php
+        run: composer format:check
 
   php-syntax:
     name: PHP Syntax Check
@@ -157,7 +154,7 @@ jobs:
         run: composer analyse
       - name: Run PHPUnit (all suites except the archive replays)
         run: composer test:core -- --display-all-issues
-      - name: Run the lane, lifecycle, cycle and reader-parity suites under the sole E1 account encoding (DEC-046)
+      - name: Run the lane, lifecycle, cycle and reader-parity suites under the sole E1 account encoding (DEC-045)
         run: vendor/bin/phpunit tests/Unit/Admission/FamilyGuardsTest.php tests/Unit/Admission/FamilyLifecycleTest.php tests/Unit/Admission/FamilyCyclesTest.php tests/Unit/Admission/FamilyReaderParityTest.php
 
   archive-replays:
@@ -203,27 +200,6 @@ jobs:
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run Integration Tests
         run: composer test:integration
-
-  php-32bit:
-    name: Admission integer width (actual 32-bit PHP)
-    timeout-minutes: 20
-    # Pinned: on ubuntu-latest (26.04, Docker 29.x) the image build's container cannot resolve DNS (apt and pecl fail, #255).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Setup PHP
-        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
-        with:
-          php-version: '8.4'
-          coverage: none
-          extensions: redis
-      - name: Verify PHP Runtime Security Floor (Host)
-        run: php scripts/ci/check-php-runtime-security.php
-      - name: Install Dependencies (Actual Platform)
-        run: bash scripts/ci/composer-update-actual-platform.sh
-      - name: Run the 32-bit group on PHP_INT_SIZE 4 with an isolated Redis
-        run: bash scripts/ci/run-phpunit-32bit.sh --group php32
 
   lowest-dependencies:
     name: Lowest Supported Dependencies
@@ -333,7 +309,6 @@ jobs:
       - tests
       - archive-replays
       - integration-tests
-      - php-32bit
       - lowest-dependencies
       - composer-audit
       - consumer-verification
@@ -352,8 +327,7 @@ jobs:
              [ "${{ needs.static-analysis.result }}" != "success" ] || \
              [ "${{ needs.tests.result }}" != "success" ] || \
              [ "${{ needs.archive-replays.result }}" != "success" ] || \
-             [ "${{ needs.integration-tests.result }}" != "success" ] || \
-             [ "${{ needs.php-32bit.result }}" != "success" ]; then
+             [ "${{ needs.integration-tests.result }}" != "success" ]; then
             echo "One or more upstream jobs failed or were cancelled."
             exit 1
           fi

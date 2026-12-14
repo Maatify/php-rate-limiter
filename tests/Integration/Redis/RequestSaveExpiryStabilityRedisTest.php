@@ -23,7 +23,6 @@ use PHPUnit\Framework\TestCase;
  * Every check reads `DUMP` and `PEXPIRETIME` from outside Lua as decimal text and compares them byte for byte and millisecond for millisecond.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('request-expiry-stability')]
 final class RequestSaveExpiryStabilityRedisTest extends TestCase
 {
@@ -240,7 +239,7 @@ final class RequestSaveExpiryStabilityRedisTest extends TestCase
     }
 
     /**
-     * Assert that one legacy-read path satisfies the DEC-040 / DEC-045 contract:
+     * Assert that one legacy-read path satisfies the DEC-039 / DEC-044 contract:
      * - On 64-bit: succeeds with exact DTO fields and `expiresAt` within the path-specific closed interval `[minExpected, maxExpected]`.
      * - On 32-bit: refuses with the classified `Malformed generation-bound expiry` exception.
      * - On both: leaves `DUMP` and `PEXPIRETIME` byte-exact unchanged.
@@ -280,7 +279,7 @@ final class RequestSaveExpiryStabilityRedisTest extends TestCase
 
     public function testAReadInsideARequestAnswersAsTheDirectReadDoesWhenTheExpiryIsUnreadable(): void
     {
-        // F294-01 (DEC-040 / DEC-045): the guard concerns the save only. Direct and read-only transactRequest() legacy reads each
+        // F294-01 (DEC-039 / DEC-044): the guard concerns the save only. Direct and read-only transactRequest() legacy reads each
         // follow their own contract: on 64-bit each derives ceil((nowMs + pttl) / 1000) within its own observed clock/PTTL bracket
         // (overlay captures PEXPIRETIME as a Lua double before subtracting its own Redis TIME); on 32-bit each refuses with the
         // classified native DTO expiry exception. Neither path writes or triggers the save guard.
@@ -488,7 +487,7 @@ final class RequestSaveExpiryStabilityRedisTest extends TestCase
 
     public function testAReadOnlyRequestOverAnUnreadableExpiryIsNotRefused(): void
     {
-        // DEC-040: reading alone stays as it was.
+        // DEC-039: reading alone stays as it was.
         $this->seedReadOnlyKey('9007199254740995');
 
         $state = $this->store->transactRequest(fn(): ?RateLimitStateDTO => $this->store->get('a'));

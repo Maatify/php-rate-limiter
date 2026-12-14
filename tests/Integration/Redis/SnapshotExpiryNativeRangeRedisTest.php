@@ -28,7 +28,6 @@ use PHPUnit\Framework\TestCase;
  * input is not rejected there. Rejections are judged on the byte-exact DUMP and the exact PEXPIRETIME of EVERY key, an unrelated control key included.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('snapshot-expiry')]
 final class SnapshotExpiryNativeRangeRedisTest extends TestCase
 {

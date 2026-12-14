@@ -72,7 +72,7 @@ final class AdmissionSettlementOptInRedisTest extends AdmissionRedisGateTestCase
     }
 
     /**
-     * #185 DEC-033 + #284 DEC-048: independent key-identity bijection oracle for OFF-PARITY.
+     * #185 DEC-033 + #284 DEC-047: independent key-identity bijection oracle for OFF-PARITY.
      *
      * Maps every physical key of the frozen `d6aea4d` (`:adm:{family}:{oldSha256}`) and production `a1`
      * (`:adm:a1:{family}:{framedSha256}`) layouts back to its immutable logical identity `(kind, verifierClass, family, opaqueKey)`

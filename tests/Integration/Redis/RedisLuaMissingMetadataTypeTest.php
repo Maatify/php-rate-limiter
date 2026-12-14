@@ -23,7 +23,6 @@ use PHPUnit\Framework\TestCase;
  * F-185-39 / LT-185-39 regression suite: Missing metadata key or field returns classified malformed error without raw Lua crash, leaving store unmutated.
  */
 #[Group('f-185-39')]
-#[Group('php32')]
 final class RedisLuaMissingMetadataTypeTest extends TestCase
 {
     private const NOW = 1_793_793_600;
@@ -158,7 +157,7 @@ final class RedisLuaMissingMetadataTypeTest extends TestCase
     public static function millisecondInterfaces(): array
     {
         return [
-            'decimal-millisecond capability (DEC-039)' => [false],
+            'decimal-millisecond capability' => [false],
             'native-int millisecond interface' => [true],
         ];
     }

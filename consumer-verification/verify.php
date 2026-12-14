@@ -1799,7 +1799,7 @@ for ($i = 0; $i < 25; $i++) {
 }
 requireCondition($cvh6Dropped === 24, 'CVH-6: a dropping Host was not held at the source capacity 24.');
 
-// CVH-7 (G3 DEC-048/DEC-049/DEC-050): fail-fast config validation before any Redis command, revocation survival across >=2 outer rotations, and closed-fence permit settlement.
+// CVH-7 (G3 DEC-047/DEC-048/DEC-049): fail-fast config validation before any Redis command, revocation survival across >=2 outer rotations, and closed-fence permit settlement.
 $cvh7Commands = 0;
 $cvh7CountingStore = new RedisFullCapabilityStore(new CallableRedisCommandExecutor(static function (array $command) use ($raw, &$cvh7Commands): mixed {
     $cvh7Commands++;
@@ -1922,7 +1922,7 @@ $concSpec = static fn(array $overrides): array => ConcurrencyFixture::validate(a
 $concOutcome = static fn(array $w): array => [$w['decision'], $w['blockLevel'], $w['failureMode'], $w['cause'], $w['scope']];
 $concResultOutcome = static fn(RateLimitResultDTO $r): array => [$r->decision, $r->blockLevel, $r->failureMode, $r->metadata?->cause, $r->metadata?->context?->scope];
 $concCheckOutcome = static fn(RateLimitResultDTO $r): array => [$r->decision, $r->blockLevel, $r->failureMode, $r->metadata?->cause];
-// Public Operational Read (DEC-012/032/046): a new reader graph over a new Redis connection for every read.
+// Public Operational Read (DEC-012/032/045): a new reader graph over a new Redis connection for every read.
 $concSnapshot = static function (array $spec) use ($host, $port): array {
     $reader = ConcurrencyFixture::builder($spec, new RespRedisCommandExecutor($host, (int) $port), new RecordingFailureSignalEmitter())->buildOperationalReader();
     $snapshot = $reader->readScorePolicy(ConcurrencyFixture::context($spec), ConcurrencyFixture::POLICY);
@@ -1983,7 +1983,7 @@ $concOverlap = static function (array $run, string $prefix) use ($concFail): voi
     }
 };
 
-// Scenario 1 (DEC-036 / DEC-048-050): two processes settle the same permit concurrently. Exactly one settlement
+// Scenario 1 (DEC-036 / DEC-047-049): two processes settle the same permit concurrently. Exactly one settlement
 // is accepted and one is permit_duplicate; the public state equals one independent sequential settlement.
 $assertPermitSettlement = static function (array $obs, array $exp) use ($concOverlap, $concValidWorker, $concOutcome, $concFail): void {
     $concOverlap($obs['run'], 'S1');
@@ -2146,7 +2146,7 @@ $s1Observed = [
 $assertPermitSettlement($s1Observed, $s1Expected);
 requireCondition($s1Emitter->signals() === [], 'F05-S1: parent runtimes emitted failure signals.');
 
-// Scenario 2 (DEC-051 / DEC-041): two processes record a failure for the same account concurrently through the
+// Scenario 2 (DEC-050 / DEC-040): two processes record a failure for the same account concurrently through the
 // request-atomic evaluation. The public state equals two sequential updates; no update is lost or duplicated.
 // The overlap is verified at the first executor call; a save conflict and retry are possible but not asserted.
 $assertScoreEvaluation = static function (array $obs, array $exp) use ($concOverlap, $concValidWorker, $concOutcome, $concFail): void {
@@ -2159,7 +2159,7 @@ $assertScoreEvaluation = static function (array $obs, array $exp) use ($concOver
         }
         $outcomes[] = $concOutcome($w);
     }
-    // DEC-051: no published decision from a discarded attempt; the unordered pair equals the sequential pair.
+    // DEC-050: no published decision from a discarded attempt; the unordered pair equals the sequential pair.
     $canonical = static function (array $pair): array {
         usort($pair, static fn(array $a, array $b): int => strcmp(json_encode($a, JSON_THROW_ON_ERROR), json_encode($b, JSON_THROW_ON_ERROR)));
 

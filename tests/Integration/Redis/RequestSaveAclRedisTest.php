@@ -33,10 +33,9 @@ use PHPUnit\Framework\TestCase;
  * `ACL_261_EVIDENCE` set to a file path each case appends one JSON line of what it observed; the assertions below are the observed
  * contract, and the issue's inferred-from-source expectations that the observation refuted are recorded in the study's README.
  * F11–15 add permanent actual-plan ACL regressions; F16 checks native returned-field refusal before mutation on both
- * client shapes, including complete-delta caught refusals under DEC-051. These current contracts do not rewrite the study.
+ * client shapes, including complete-delta caught refusals under DEC-050. These current contracts do not rewrite the study.
  */
 #[Group('redis-acl-request-save-261')]
-#[Group('php32')]
 final class RequestSaveAclRedisTest extends TestCase
 {
     private const PASSWORD = 'synthetic-study-password';
@@ -919,7 +918,7 @@ final class RequestSaveAclRedisTest extends TestCase
     /**
      * F15 reconciles the original direct #270 score-expiry case: the required EXPIRE permission is refused by the whole
      * actual plan before HSET, with an exact native NOPERM and no ACL log entry from executing a denied command.
-     * Historical reached-expiry evidence remains in #270; genuine non-ACL expiry refusal keeps DEC-043 cleanup.
+     * Historical reached-expiry evidence remains in #270; genuine non-ACL expiry refusal keeps DEC-042 cleanup.
      */
     public function testADirectScriptThatMayNotRunExpireAnswersNoperm(): void
     {
@@ -3612,7 +3611,7 @@ final class RequestSaveAclRedisTest extends TestCase
             self::assertSame($shape === 'resp' ? \Maatify\RateLimiter\Exception\RateLimiterException::class : \RedisException::class, $thrown);
             self::assertNotSame(BackendFailureException::class, $thrown);
             if ($kind === 'preflight') {
-                // The refusal names the command and its position in the plan, never a key or a value (DEC-042).
+                // The refusal names the command and its position in the plan, never a key or a value (DEC-041).
                 self::assertMatchesRegularExpression('/^thrown [^:]+: NOPERM request commit: the account may not run [A-Z]+ \(plan step \d+ of \d+\)$/', $record['result']);
             }
         } elseif ($kind === 'transport') {

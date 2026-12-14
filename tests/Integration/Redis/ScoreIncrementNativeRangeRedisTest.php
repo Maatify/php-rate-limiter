@@ -31,7 +31,6 @@ use PHPUnit\Framework\TestCase;
  * and as the exact `PEXPIRETIME` (an `int`, or its decimal string where it exceeds the native integer: see #219).
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('score-range')]
 final class ScoreIncrementNativeRangeRedisTest extends TestCase
 {

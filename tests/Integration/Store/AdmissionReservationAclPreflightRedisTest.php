@@ -30,11 +30,10 @@ use PHPUnit\Framework\Attributes\Group;
 /**
  * #281 F-G4-02: direct `reserveAdmission()` (`RESERVE`) and `applyAdmissionOutcome()` (`OUTCOME`) under partial
  * Redis ACL accounts. Both scripts derive their exact write plan from validated state and check every planned
- * command with `redis.acl_check_cmd` before the first write (DEC-042 pattern).
+ * command with `redis.acl_check_cmd` before the first write (DEC-041 pattern).
  */
 #[Group('integration')]
 #[Group('admission-reservation-acl-g4')]
-#[Group('php32')]
 final class AdmissionReservationAclPreflightRedisTest extends AdmissionRedisGateTestCase
 {
     private const NOW = S::NOW;
@@ -393,7 +392,7 @@ final class AdmissionReservationAclPreflightRedisTest extends AdmissionRedisGate
         self::assertTrue($mismatchThrew);
         self::assertSame($snap, $this->observe());
 
-        // 2. Public runtime checkOnly inside request overlay: whole ACL succeeds; missing HSET fails at DEC-042 commit with unchanged keyspace.
+        // 2. Public runtime checkOnly inside request overlay: whole ACL succeeds; missing HSET fails at DEC-041 commit with unchanged keyspace.
         $rlConfig = new RateLimiterConfig('outer-acl', 'fp-acl', 'prod', bindingKeySecret: 'bind-acl', admissionTrustDomain: 'acl.example.test', admissionStateSecret: str_repeat('s', 32));
         $wholeStore = $this->storeOf($this->account('overlay-whole', []));
         $rtWhole = RateLimiterBuilder::fromFullCapabilityStore($rlConfig, $wholeStore, new RecordingFailureSignalEmitter())
@@ -422,7 +421,7 @@ final class AdmissionReservationAclPreflightRedisTest extends AdmissionRedisGate
         }
         self::assertNotNull($commitErr);
         self::assertStringContainsString('NOPERM request commit', $commitErr);
-        self::assertSame($beforeDenyOverlay, $this->observe(), 'DEC-042 commit refusal must leave Redis keyspace unchanged');
+        self::assertSame($beforeDenyOverlay, $this->observe(), 'DEC-041 commit refusal must leave Redis keyspace unchanged');
     }
 
     private function buildReserveRequest(string $case): AdmissionReservationRequestDTO

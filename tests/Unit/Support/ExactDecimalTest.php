@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Tests\Unit\Support;
 
 use Maatify\RateLimiter\Tests\Support\Redis\ExactDecimal;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /** #234: the fixture arithmetic is exact past 2^53 and past a 32-bit `int`, on every width. */
-#[Group('php32')]
 final class ExactDecimalTest extends TestCase
 {
     public function testAdditionAndSubtractionAreExactPastTheNativeAndTheFloatRange(): void

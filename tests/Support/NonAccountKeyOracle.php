@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Tests\Support;
 
 /**
- * Independent test oracle for the DEC-047 canonical non-account key framing (`f1`).
+ * Independent test oracle for the DEC-046 canonical non-account key framing (`f1`).
  *
  * Implements the wire contract directly without delegating to production `NonAccountScopeKeyDeriver`, so tests
  * pre-seeding or asserting K1–K3, correlation and IPv6 adaptive keys verify the runtime independently.

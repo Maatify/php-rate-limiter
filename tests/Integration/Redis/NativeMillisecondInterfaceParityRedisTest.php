@@ -10,12 +10,11 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * #240: the lifecycle suites moved to the DEC-039 decimal-millisecond capability so that they run on a 32-bit build, where `NOW * 1000` is a float.
+ * #240: the lifecycle suites moved to the decimal-millisecond capability so that they run on a 32-bit build, where `NOW * 1000` is a float.
  * The native-int millisecond interface stays covered where its instant fits (64-bit): for the same instant it answers exactly what the decimal one
  * does, for the read, the mutation and the claim of a generation-bound score.
  */
 #[Group('integration')]
-#[Group('php32')]
 final class NativeMillisecondInterfaceParityRedisTest extends TestCase
 {
     private const NOW = 1_800_000_000;

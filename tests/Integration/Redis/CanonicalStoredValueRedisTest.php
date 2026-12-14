@@ -21,12 +21,11 @@ use PHPUnit\Framework\TestCase;
  * script itself (not a raw Redis error), and the state is left byte-identical: no delete, no repair (DEC-017).
  */
 #[Group('f-185-19')]
-#[Group('php32')]
 final class CanonicalStoredValueRedisTest extends TestCase
 {
     private const NOW = 1_793_793_600;
 
-    /** The same instant as the decimal epoch milliseconds the DEC-039 capability takes; `NOW * 1000` is a float on a 32-bit build (#240). */
+    /** The same instant as the decimal epoch milliseconds the decimal-millisecond capability takes; `NOW * 1000` is a float on a 32-bit build (#240). */
     private const NOW_MS = self::NOW . '000';
 
     private const NAMESPACE = 'f185-19';

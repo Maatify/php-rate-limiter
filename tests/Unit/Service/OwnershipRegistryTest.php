@@ -16,12 +16,11 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-041: the ownership registry on its own, with plain objects as resources (no Redis): all-or-none acquisition and the cleanup of
+ * DEC-040: the ownership registry on its own, with plain objects as resources (no Redis): all-or-none acquisition and the cleanup of
  * exactly what a call took, the two-phase acquisition around a Host provider, the failure-atomic domain binding, the provider lease of an
  * active scope, retention (nothing holds a resource or an execution context alive) and the nesting rule.
  */
 #[Group('unit')]
-#[Group('php32')]
 #[Group('ownership-260')]
 final class OwnershipRegistryTest extends TestCase
 {

@@ -11,7 +11,6 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\Redis\CallableRedisCommandExecutor;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
@@ -559,7 +558,6 @@ final class RedisFullCapabilityStoreMalformedReplyTest extends TestCase
         }
     }
 
-    #[Group('php32')]
     public function testNativeOverflowDoesNotWaiveAppliedResultConditionsOnActual32BitPhp(): void
     {
         $nearMax32 = 2_147_483_600;

@@ -18,7 +18,6 @@ use PHPUnit\Framework\TestCase;
  * (type, content, expiry) must be equal.
  */
 #[Group('t5-request-atomicity')]
-#[Group('php32')]
 final class RequestOverlayDifferentialRedisTest extends TestCase
 {
     private const EXPIRY_DELTA_MILLISECONDS = 400;
@@ -104,7 +103,7 @@ final class RequestOverlayDifferentialRedisTest extends TestCase
     }
 
     /**
-     * `NOW` in epoch milliseconds plus `$offsetMilliseconds`, as the exact canonical decimal the DEC-039 capabilities take: a current epoch
+     * `NOW` in epoch milliseconds plus `$offsetMilliseconds`, as the exact canonical decimal the decimal-millisecond capabilities take: a current epoch
      * value in milliseconds is above a 32-bit native integer, so it is built from the seconds and a three-digit remainder, never as an `int`.
      */
     private static function ms(int $offsetMilliseconds = 0): string

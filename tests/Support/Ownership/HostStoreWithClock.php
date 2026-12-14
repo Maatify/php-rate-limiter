@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
-/** A Host store that ALSO implements the clock interface (DEC-041, F266-14): its role in the graph is the store, so it stays protected. */
+/** A Host store that ALSO implements the clock interface (DEC-040, F266-14): its role in the graph is the store, so it stays protected. */
 final class HostStoreWithClock extends HostStore implements ClockInterface
 {
     public function now(): \DateTimeImmutable

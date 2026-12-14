@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Contract\ExecutionContextProviderInterface;
 
 /**
- * One recorded binding of a resource to a context domain (DEC-041, M2), with the calls that stand on THIS binding and the state it
+ * One recorded binding of a resource to a context domain (DEC-040, M2), with the calls that stand on THIS binding and the state it
  * replaced. A binding is a generation of its own: a call that stood on an earlier generation never keeps a later one alive, so a
  * rollback of a replacement is decided by the holders of the replacement alone (#260, F266-17). A generation never points at the one
  * it replaced: the state it replaced is only ever unbound or vacated, so what an undo restores is the three fields below and the

@@ -7,7 +7,6 @@ namespace Maatify\RateLimiter\Tests\Unit\Admission;
 use Maatify\RateLimiter\Tests\Support\Admission\AdmissionRaceRunner;
 use Maatify\RateLimiter\Tests\Support\Admission\RaceRunFailure;
 use Maatify\RateLimiter\Tests\Support\Clock\MonotonicClock;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
@@ -17,7 +16,6 @@ use PHPUnit\Framework\TestCase;
  * exit status of a failing worker, and reaps every child on success and on failure. Stand-in workers record when they were ready and
  * when they were released; no Redis is involved, so the result does not depend on the speed of the machine or of the PHP width.
  */
-#[Group('php32')]
 final class AdmissionRaceRunnerReadinessTest extends TestCase
 {
     private string $directory;

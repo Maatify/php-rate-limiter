@@ -2,7 +2,7 @@
 
 # Maatify Rate Limiter
 
-> Pre-Stable breaking changes ([DEC-046](docs/decisions/DEC-046_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md), [DEC-047](docs/decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md), [DEC-048](docs/decisions/DEC-048_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-049](docs/decisions/DEC-049_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-050](docs/decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)): account keys use E1 only, non-account K1–K3/correlation/adaptive IPv6 keys use canonical `f1` framing, and Admission keys/tokens use canonical `a1` framing (`:adm:a1:*`), explicit `admissionTrustDomain` + stable ≥ 32-byte `admissionStateSecret`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement. Non-opted consumers require no Admission configuration; legacy state for affected families is not migrated, and mixed workers or live rollback are unsupported. See [the Usage Guide](docs/guides/USAGE_GUIDE.md#admission-reservation-policies) and [examples/admission-hardening.php](examples/admission-hardening.php). `1.0.0-rc.4` is the exact release target of this artifact. This document claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-053), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. A first Stable release additionally requires a published RC, the Consumer Verification Harness run on it, and Real Host Validation in two independent projects.
+> Pre-Stable breaking changes ([DEC-045](docs/decisions/DEC-045_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md), [DEC-046](docs/decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md), [DEC-047](docs/decisions/DEC-047_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-048](docs/decisions/DEC-048_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-049](docs/decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)): account keys use E1 only, non-account K1–K3/correlation/adaptive IPv6 keys use canonical `f1` framing, and Admission keys/tokens use canonical `a1` framing (`:adm:a1:*`), explicit `admissionTrustDomain` + stable ≥ 32-byte `admissionStateSecret`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement. Non-opted consumers require no Admission configuration; legacy state for affected families is not migrated, and mixed workers or live rollback are unsupported. See [the Usage Guide](docs/guides/USAGE_GUIDE.md#admission-reservation-policies) and [examples/admission-hardening.php](examples/admission-hardening.php). `1.0.0-rc.4` is the exact release target of this artifact. This document claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-052), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. A first Stable release additionally requires a published RC, the Consumer Verification Harness run on it, and Real Host Validation in two independent projects.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://www.maatify.dev/company-profile/maatify_logo_white.svg">
@@ -48,7 +48,7 @@ This artifact is **Release Candidate `1.0.0-rc.4`**. Publication State at qualif
 
 ## Requirements
 
-- PHP `^8.4`.
+- PHP `^8.4` (PHP 32-bit is outside the supported and verified scope).
 - PHP extensions `date`, `filter`, `hash`, `json`, `pcre`, and `random`.
 - `maatify/exceptions` `^1.0`.
 - `maatify/shared-common` `^1.0`.
@@ -85,12 +85,12 @@ use Maatify\RateLimiter\Repository\FullCapabilityStoreInterface;
 // emitter; $customPolicy is optional (may be omitted or null for the default graph).
 // FullCapabilityStoreInterface alone is not sufficient for build(): the concrete
 // store must also implement E1KeyspaceStoreInterface (yielding a distinct, stable,
-// idempotent e1Keyspace() view preserving required capabilities per DEC-046),
+// idempotent e1Keyspace() view preserving required capabilities per DEC-045),
 // SnapshotFencedScoreStoreInterface, ScoreReplaceStoreInterface, and
 // CircuitBreakerStateCasStoreInterface (RedisFullCapabilityStore implements all
 // of them). Any optional $customPolicy passed here must be a non-admission policy
 // compatible with this config/store; ADMISSION_RESERVATION policies require the
-// documented Admission config fields and Admission store capabilities (DEC-048/049).
+// documented Admission config fields and Admission store capabilities (DEC-047/048).
 /** @var FullCapabilityStoreInterface $fullCapabilityStore */
 /** @var FailureSignalEmitterInterface $failureSignalEmitter */
 /** @var string $activeKeySecret */
@@ -137,7 +137,7 @@ use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 // and emitter. The constructor parameter types are the base interfaces, which are
 // not sufficient alone for build(): $rateLimitStore and $correlationStore must
 // satisfy E1KeyspaceStoreInterface (distinct, stable, idempotent e1Keyspace()
-// views preserving required capabilities per DEC-046) plus their respective
+// views preserving required capabilities per DEC-045) plus their respective
 // Builder preflight capabilities, and $circuitBreakerStore must satisfy its
 // Builder preflight capabilities (CircuitBreakerProbeStoreInterface and
 // CircuitBreakerStateCasStoreInterface; E1KeyspaceStoreInterface is not required
@@ -245,7 +245,7 @@ The host remains the authority for account, session, authentication, authorizati
 
 The package keeps transport behavior and host business identity outside its boundary, and its operational read API does not expose raw storage keys, raw fingerprint material, or host-owned records.
 
-**Threat-model limits.** Policies that do not opt into the admission reservation keep the DEC-050 posture (superseding DEC-027): clients that share an IP prefix and user agent behind NAT can be blocked together, and trusted sessions on several accounts are bounded per account but not across accounts. The admission policy (the active decisions DEC-022, DEC-023, DEC-024, DEC-026, DEC-033, DEC-034, DEC-035, DEC-048, DEC-049 and DEC-050, as listed in Decision Matrix §12) is the supported alternative. The limits, with their measured numbers, are in [Decision Matrix §10.1](docs/DECISION_MATRIX.md#101-threat-model-limits-non-guarantees).
+**Threat-model limits.** Policies that do not opt into the admission reservation keep the DEC-049 posture (superseding DEC-027): clients that share an IP prefix and user agent behind NAT can be blocked together, and trusted sessions on several accounts are bounded per account but not across accounts. The admission policy (the active decisions DEC-022, DEC-023, DEC-024, DEC-026, DEC-033, DEC-034, DEC-035, DEC-047, DEC-048 and DEC-049, as listed in Decision Matrix §12) is the supported alternative. The limits, with their measured numbers, are in [Decision Matrix §10.1](docs/DECISION_MATRIX.md#101-threat-model-limits-non-guarantees).
 
 See [Device Fingerprint](docs/DEVICE_FINGERPRINT.md), [Failure Semantics](docs/FAILURE_SEMANTICS.md), and the [Package Reference](RATE_LIMITER_PACKAGE_REFERENCE.md) for the detailed contracts.
 

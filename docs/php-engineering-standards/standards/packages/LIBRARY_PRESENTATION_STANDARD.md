@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-library-presentation`
-- **Standard Version:** `7.0.1`
+- **Standard Version:** `7.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 ## 1. Normative Language
@@ -67,7 +67,8 @@ Every other language or ecosystem MUST have a separate Standard when needed.
 | Scope | Consumer documentation and artifact presentation | GitHub/repository surfaces |
 |---|---|---|
 | Standalone reusable Package repository | Full Usage Guide, root `examples/`, Package Reference, README, badges, and release-facing presentation when applicable | The actual Package repository only |
-| Extractable Base Module Artifact Root | Usage Guide, root `examples/`, Package Reference, Quick Usage, and artifact-local README rules | The actual Host/repository remains Host-owned; artifact distribution badges are conditional |
+| Extractable Base Module Artifact Root (Embedded inside a Host) | Usage Guide, root `examples/`, Package Reference, Quick Usage, and artifact-local README rules | The actual Host/repository remains Host-owned; artifact distribution badges are conditional |
+| Independent Base Module at its own repository root | Full presentation rules as for a standalone Package; during development, the narrow deferral eligibility condition in `PACKAGE_BUILDING_STANDARD.md` §3 governs what may be deferred (see §6) | The Independent Base repository only; distribution badges conditional on actual publication |
 | Host repository root | Host-owned presentation only; it does not represent an embedded Base Module contract | Host-owned Description, Topics, Releases, Deployments, Packages, and other repository surfaces |
 
 Artifact-owned rules apply only where the artifact owns the relevant file or contract. Host metadata MUST NOT present the Host as the embedded Base Package.
@@ -91,7 +92,8 @@ The examples in this Standard use canonical placeholders. When applying these te
 
 * `{PACKAGE_DISPLAY_NAME}`: The human-readable display name of the package.
 * `{COMPOSER_PACKAGE_NAME}`: The full Composer package name (e.g., `vendor/package`).
-* `{REPOSITORY_SLUG}`: The repository name within the Maatify organization.
+* `{REPOSITORY_SLUG}`: The actual repository name segment, including its actual casing, for the actual repository.
+* `{GITHUB_REPOSITORY}`: The full GitHub repository identity in `owner/name` form, using the actual owner, repository name, and casing.
 * `{PACKAGE_BADGE_NAME}`: The display name used inside badges.
 * `{PACKAGE_BADGE_TOKEN}`: The text used within shields.io badges (note that hyphens `-` in the text might need to be encoded as `--`).
 * `{PACKAGE_REFERENCE_FILE}`: The specific reference markdown file for the package.
@@ -144,6 +146,8 @@ Every reusable standalone Package and every applicable Base Module Artifact Root
 * The canonical Package Reference and Quick Usage links to the Guide and examples.
 
 The number of examples is determined by the actual public capabilities; this Standard does not impose a fixed count. A Host repository does not inherit these artifact requirements merely because it contains a Base Module.
+
+**Independent Base in development.** For an Independent Base Module, the deferral eligibility condition and the precise set of what may be deferred are defined in `PACKAGE_BUILDING_STANDARD.md` §3 (the canonical readiness condition). That condition is fail-closed: if eligibility cannot be proven from facts, the full presentation contract applies. This Standard owns the specific presentation obligations and their timing; `PACKAGE_BUILDING_STANDARD.md` §3 owns eligibility and what is in scope for deferral. `MODULE_BUILDING_STANDARD.md` §2.1 owns the topology context.
 
 The `README.md` MUST NOT be overloaded with all the details present in the Package Reference.
 
@@ -413,6 +417,8 @@ For every reusable standalone Package and every applicable Base Module Artifact 
 
 The CI Workflow Standard owns execution and enforcement of syntax, static, and smoke validation. The Package Building Standard owns the technical workflow contract; this Standard owns artifact presence, presentation, navigation, and discoverability.
 
+An Independent Base during an eligible development phase (see `PACKAGE_BUILDING_STANDARD.md` §3 for the eligibility condition) MAY defer the full distribution-oriented Guide and `examples/`. When a partial Guide is present, it MUST accurately reflect the current consumer's workflow and technical contract, and every maintained example MUST pass applicable syntax/static/smoke validation; the full capability map covering all advertised consumer capabilities and the complete `examples/` set are deferred to the deferral end point. `LIBRARY_PRESENTATION_STANDARD.md` §6 and `PACKAGE_BUILDING_STANDARD.md` §3 define the deferral end condition. No CVH reduction is permitted during deferral.
+
 ### 10.3 AI Consumer Discovery / Navigation Contract
 
 For every reusable standalone Package and every applicable extractable Base Module Artifact Root, `llms.txt` MUST be a plain Markdown AI Consumer Discovery / Navigation Layer at the actual Artifact Root. It is written for an Agent acting as a consumer of the artifact, not for an Agent contributing to or modifying the repository.
@@ -575,6 +581,8 @@ Unless a subsequent decision alters this Standard.
 
 **Publication State Definition:** For this Standard and cross-Standard use, a package/version is Published only when that exact package identity and exact version are externally resolvable and installable by an external consumer through an actual recognized Composer distribution source. Packagist MAY be such a source, but it is not the only possible source. A branch, commit, tag, GitHub Release, Draft PR, successful CI run, local path repository, documentation claim, or Git tag without evidence of external Composer resolution and installation does not by itself establish Published state. Use this definition for actual Publication in either first-Stable path under Section 14.1.
 
+**Bounded development-phase VCS consumption is not Publication.** An eligible Independent Base consumed under a development VCS reference (e.g., `dev-main`) within the authorized scope of `PACKAGE_BUILDING_STANDARD.md` §3 is not Published in the sense defined above. The consumer's locked revision of that VCS reference is not a Published version and does not satisfy any RC or Stable Publication step in §14.1. This distinction does not weaken the protections for any contract that is actually Published or live-supported.
+
 ### 14.1 First Stable Release Gate
 
 This gate applies only to the first Stable target of a package that has never published a Stable release. RC releases and later Stable releases follow their own applicable release controls. The package MUST satisfy the default path or a valid Owner-authorized exception path for first-Stable eligibility. Both paths remain subject to Section 14.1.4.
@@ -715,8 +723,8 @@ The undated exact-target section is required in the release-qualified tree. When
 
 ### Links Template:
 ```markdown
-[Unreleased]: https://github.com/Maatify/{REPOSITORY_SLUG}/compare/v{LATEST_ACTUAL_PUBLISHED_VERSION}...HEAD
-[{PUBLISHED_RELEASE_VERSION}]: https://github.com/Maatify/{REPOSITORY_SLUG}/releases/tag/v{PUBLISHED_RELEASE_VERSION}
+[Unreleased]: https://github.com/{GITHUB_REPOSITORY}/compare/v{LATEST_ACTUAL_PUBLISHED_VERSION}...HEAD
+[{PUBLISHED_RELEASE_VERSION}]: https://github.com/{GITHUB_REPOSITORY}/releases/tag/v{PUBLISHED_RELEASE_VERSION}
 ```
 
 Include the `[Unreleased]` compare link only when `[Unreleased]` is present and an actual Published base exists. Include a version Release link only after that exact release/tag exists. A first-release preparation has no previous published base or release link to invent. After Publication, links in the live/default-branch CHANGELOG MUST represent actual published-release truth; this does not require rewriting an immutable tagged artifact to add links that became true only later.
@@ -1018,6 +1026,13 @@ for the terms.
 ```
 
 ## Version History
+
+### `7.1.0`
+
+- Issue #255 (`DEC-073`, R3): add bounded development-phase VCS consumption vs. Published distinction to §14 Publication State Definition. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor, cumulative).
+- Issue #255 (`DEC-073`): update §3 applicability matrix, §6 required files section, and §10.2 for Independent Base deferral; all eligibility references point to the canonical condition in `PACKAGE_BUILDING_STANDARD.md` §3. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Issue #239: replace the CHANGELOG compare and release URL placeholders that hardcoded `github.com/Maatify/{REPOSITORY_SLUG}` with `{GITHUB_REPOSITORY}`, so the links use the actual GitHub owner, repository name, and casing; define `{GITHUB_REPOSITORY}` and align the `{REPOSITORY_SLUG}` definition with the actual repository identity. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Frozen Version Baseline `7.0.1` (exact artifact blob `83a25ab15baab1acc2e52a2f773c0a5ca2faf712`, proven by a completed VALID consumer Adoption at upstream Adoption Commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` (identity withheld per `DEC-042`)): Issue #239 Minor → Mutable Candidate `7.1.0`. Candidate only; no Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed.
 
 ### `7.0.1`
 

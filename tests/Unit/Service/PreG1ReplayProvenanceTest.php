@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\Tests\Unit\Service;
 
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /** The V2 historical controls retain the exact executable bodies from the approved G1 base. */
-#[Group('php32')]
 final class PreG1ReplayProvenanceTest extends TestCase
 {
     public function testHistoricalBodiesHaveNotBeenChangedToMakeOldMixedVersionDetectorsPass(): void

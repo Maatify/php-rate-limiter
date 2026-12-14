@@ -18,7 +18,6 @@ use PHPUnit\Framework\TestCase;
  * script accepts (up to 2^53), was stored as "1e+14", and the next call read its own history as malformed.
  */
 #[Group('f-185-20')]
-#[Group('php32')]
 final class HardBlockCanonicalTimeRedisTest extends TestCase
 {
     private const NAMESPACE = 'f185-20';

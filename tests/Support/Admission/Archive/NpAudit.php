@@ -41,7 +41,7 @@ final class NpAudit
         return $out;
     }
 
-    /** Independent oracle of the Admission `a1` `dev` scope key (DEC-048 D2), intentionally not calling `AdmissionKeyDeriver`. */
+    /** Independent oracle of the Admission `a1` `dev` scope key (DEC-047 D2), intentionally not calling `AdmissionKeyDeriver`. */
     private static function devKey(string $value): string
     {
         $cohortSubkey = hash_hmac('sha256', 'maatify.rate-limiter.key-domain.admission.cohort.a1', EngineLab::STATE_SECRET, true);

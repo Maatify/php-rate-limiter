@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Repository;
 
 /**
- * Decimal-millisecond mirror of `CallerTimeCorrelationRotationStoreInterface` (#215, DEC-039).
+ * Decimal-millisecond mirror of `CallerTimeCorrelationRotationStoreInterface`.
  *
  * Additive, optional capability. `CallerTimeCorrelationRotationStoreInterface` takes the caller's time in milliseconds as a native
  * `int`, which cannot hold a current epoch value where `PHP_INT_SIZE` is 4. A store that implements this
@@ -23,7 +23,7 @@ namespace Maatify\RateLimiter\Repository;
  *
  * Why separate methods: PHP lets an implementation widen its own parameter, but widening the published interface
  * parameter in place would force every existing int-only implementation to accept the new type, and one that does
- * not would stop loading. An added method leaves every existing store compatible (DEC-039).
+ * not would stop loading. An added method leaves every existing store compatible.
  */
 interface CallerTimeDecimalMillisecondsCorrelationRotationStoreInterface extends CallerTimeCorrelationRotationStoreInterface
 {
@@ -36,7 +36,7 @@ interface CallerTimeDecimalMillisecondsCorrelationRotationStoreInterface extends
      *
      * @param string $nowMilliseconds canonical decimal epoch milliseconds, `0` or no leading zero, at most 9007199254740991
      * @throws \Maatify\RateLimiter\Exception\RateLimiterException before any backend command, when `$nowMilliseconds`
-     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991 (DEC-039)
+     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991
      * @see CallerTimeCorrelationRotationStoreInterface::addDistinctAcrossRotationAt()
      * @see CorrelationRotationStoreInterface::addDistinctAcrossRotation()
      */

@@ -30,7 +30,7 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
 
 /**
  * The admission runtime that a policy declaring `PolicyCapabilityEnum::ADMISSION_RESERVATION` needs (DEC-023, DEC-024,
- * DEC-034, DEC-036, DEC-048, DEC-049): lane resolution from a verified v2 cohort-bound credential, the all-or-nothing
+ * DEC-034, DEC-036, DEC-047, DEC-048): lane resolution from a verified v2 cohort-bound credential, the all-or-nothing
  * reservation at `checkOnly`, the context-bound v2 permit, durable account-wide binding epochs, durable shared
  * configuration, and the atomic outcome hooks. It holds no budget value of its own: every budget and the permit timing
  * arrive in `AdmissionBudgetsDTO`.
@@ -68,7 +68,7 @@ final class AdmissionRuntime implements OwnedResources
      *
      * Requires a non-blank `$keySecret`, an optional non-blank `$previousKeySecret`, and a valid trust context
      * (non-blank `$envScope` and `$admissionTrustDomain`, plus a durable `$admissionStateSecret` of at least 32 bytes
-     * under DEC-048) whose derived `cohort()` matches `$codec->cohort()`.
+     * under DEC-047) whose derived `cohort()` matches `$codec->cohort()`.
      *
      * @throws RateLimiterException when a key secret is blank, the trust context/state secret is invalid, or `$codec` cohort mismatches.
      */
@@ -101,7 +101,7 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Run one request of an opted policy (lane, evaluation, and reservation) through `$this->store->transactRequest()`
-     * when `$this->store` implements `RequestAtomicStoreInterface` (DEC-051, superseding DEC-037). This covers only
+     * when `$this->store` implements `RequestAtomicStoreInterface` (DEC-050, superseding DEC-037). This covers only
      * operations targeting `$this->store`; there is no cross-store atomicity across separately composed stores, each of
      * which uses its own write or save semantics.
      *
@@ -114,7 +114,7 @@ final class AdmissionRuntime implements OwnedResources
         return $this->store instanceof RequestAtomicStoreInterface ? $this->store->transactRequest($request) : $request();
     }
 
-    /** The fence reads the current fence key, else the previous one, so an outer key-secret rotation does not close it (DEC-048 D3/D4). */
+    /** The fence reads the current fence key, else the previous one, so an outer key-secret rotation does not close it (DEC-047 D3/D4). */
     public function fenceOpen(string $budgetGroup): bool
     {
         return $this->store->readAdmissionFence(
@@ -137,7 +137,7 @@ final class AdmissionRuntime implements OwnedResources
         return $this->previousKeySecret === null ? null : $this->keys->fenceKey($budgetGroup, $this->previousKeySecret);
     }
 
-    /** The effective durable shared configuration of a budget group as this worker holds it (DEC-049), carried by every reservation. */
+    /** The effective durable shared configuration of a budget group as this worker holds it (DEC-048), carried by every reservation. */
     private function sharedConfig(string $budgetGroup): AdmissionSharedConfigDTO
     {
         return AdmissionSharedConfigDTO::forLimit(
@@ -147,7 +147,7 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * Register this worker's effective shared configuration for `$budgetGroup` as the value every worker must hold (DEC-049).
+     * Register this worker's effective shared configuration for `$budgetGroup` as the value every worker must hold (DEC-048).
      * An explicit operator action; no request path calls it.
      *
      * @throws AdmissionConfigurationException when the store cannot hold a shared configuration
@@ -160,13 +160,13 @@ final class AdmissionRuntime implements OwnedResources
         $this->store->rebindAdmissionConfig($budgetGroup, $this->sharedConfig($budgetGroup));
     }
 
-    /** Read the account-wide durable binding epoch (DEC-048 D3/D4: independent of outer key-secret rotation). */
+    /** Read the account-wide durable binding epoch (DEC-047 D3/D4: independent of outer key-secret rotation). */
     public function bindingEpoch(string $accountId): int
     {
         return $this->store->readBindingEpoch($this->keys->epochKey($accountId));
     }
 
-    /** Atomically bump the account-wide durable binding epoch (DEC-048 D3/D4). */
+    /** Atomically bump the account-wide durable binding epoch (DEC-047 D3/D4). */
     public function revokeAccountBinding(string $accountId): void
     {
         $this->store->bumpBindingEpoch($this->keys->epochKey($accountId));
@@ -175,7 +175,7 @@ final class AdmissionRuntime implements OwnedResources
     /**
      * Any failed check is the unproven lane. A credential is only looked at when the request carries a credential, an
      * instance id and an account (so the epoch is not read for a request that cannot be proven). Both the explicit
-     * account claim and the effective correlation subject must match the signed credential (DEC-048 D5).
+     * account claim and the effective correlation subject must match the signed credential (DEC-047 D5).
      */
     public function resolveLane(string $budgetGroup, RateLimitContextDTO $context): AdmissionLaneDTO
     {
@@ -254,9 +254,9 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Verify the v2 permit and its context commitment before touching the store, then atomically claim the permit with
-     * the outcome (DEC-048 D6). Returns the lane of the admission when the claim is accepted (the store has atomically
+     * the outcome (DEC-047 D6). Returns the lane of the admission when the claim is accepted (the store has atomically
      * claimed the permit and applied its admission outcome; the caller then proceeds to the separate score pipeline —
-     * claim completion is independent of later score-save completion per DEC-036/DEC-051, and a duplicate claim never
+     * claim completion is independent of later score-save completion per DEC-036/DEC-050, and a duplicate claim never
      * replays scoring), or the non-applied result of the claim (no admission write, no scoring, no exception).
      */
     public function applyOutcome(
@@ -378,7 +378,7 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * The pending-permit slot of the source on the proven lane (#206, DEC-049), null when no cap is configured. A counter whose
+     * The pending-permit slot of the source on the proven lane (#206, DEC-048), null when no cap is configured. A counter whose
      * member is the derived permit record id and whose lifetime is the permit deadline `D`, so an unclaimed permit frees its
      * slot when it expires. Its key is its own purpose (`ppend`): it shares nothing with the failure sets.
      */
@@ -406,7 +406,7 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * The scopes that free the pending-permit slot of an accepted outcome, whichever outcome it is (#206, DEC-049).
+     * The scopes that free the pending-permit slot of an accepted outcome, whichever outcome it is (#206, DEC-048).
      *
      * Invariant: release once per distinct derived key. A permit reserved before an outer key-secret rotation holds its
      * member under the previous outer secret's derived key, where the current-generation scope does not look; when
@@ -448,7 +448,7 @@ final class AdmissionRuntime implements OwnedResources
      * The scopes an accepted outcome applies with its own kind. U: the net failure set (a failure adds the subject,
      * a success removes it) and, on a success, the bucket refund. P: on a success the refund of the four proof
      * counters, plus—only when a proven pending-permit limit is configured (`provenPendingPermitCap !== null`,
-     * DEC-049)—on either outcome (success or failure) the `ppend` pending-permit release scopes (the current key,
+     * DEC-048)—on either outcome (success or failure) the `ppend` pending-permit release scopes (the current key,
      * plus a second target scope for the previous outer secret only when it derives a distinct key); a failure
      * refunds no proof counter (its D8 entry is `crossAccountFailure()`, which is never sent on success).
      *
@@ -589,7 +589,7 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * Runtime owner of the permit v2 payload schema (DEC-048 D2/D5/D6): the codec only authenticates the framed MAC and the
+     * Runtime owner of the permit v2 payload schema (DEC-047 D2/D5/D6): the codec only authenticates the framed MAC and the
      * size bound. A malformed payload (ordered keys, version, raw id grammar, lane-specific proof reference, `t0`, `ctx`)
      * is `null`, which the caller reports as `permit_unknown` before any context comparison, claim, refund or scoring.
      *

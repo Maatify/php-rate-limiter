@@ -29,7 +29,6 @@ use PHPUnit\Framework\TestCase;
  * after, so a changed value, a changed metadata hash, a created key and a one-millisecond expiry change are all visible.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('counter-range')]
 final class CounterIncrementNativeRangeRedisTest extends TestCase
 {

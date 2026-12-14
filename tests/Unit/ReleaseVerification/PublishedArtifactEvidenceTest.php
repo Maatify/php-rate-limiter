@@ -72,6 +72,64 @@ final class PublishedArtifactEvidenceTest extends TestCase
         self::assertStringNotContainsString('secret', $verifier->evaluateChannelBinding($bound, 'https://user:secret@mirror.example.test')['message']);
     }
 
+    public function testPreInstallDistCorrespondenceBindsChannelArchiveAndReusesProvenEquivalentMap(): void
+    {
+        $verifier = new PublishedArtifactVerifier();
+        $evidence = EvidenceFixtures::validDist();
+        /** @var array<string, mixed> $distEvidence */
+        $distEvidence = $evidence['distribution_evidence'];
+        /** @var array<string, string> $manifest */
+        $manifest = $evidence['content_manifest'];
+
+        $bound = $verifier->resolveExpectedDistCorrespondence(
+            ReleaseContract::DEFAULT_DISTRIBUTION_CHANNEL,
+            $distEvidence,
+            $manifest,
+        );
+        self::assertSame('PASS', $bound['status']);
+        self::assertSame($manifest, $bound['hashes']);
+        self::assertSame('git_archive', $bound['details']['expected_archive'] ?? null);
+        self::assertTrue($bound['details']['archive_hash_parity'] ?? false);
+        self::assertTrue($bound['details']['reused_equivalent_hash_map'] ?? false);
+
+        // Unrecognized dist channel fails closed before installation
+        $badChannel = $verifier->resolveExpectedDistCorrespondence(
+            'https://mirror.example.test/packages',
+            $distEvidence,
+            $manifest,
+        );
+        self::assertSame('FAIL', $badChannel['status']);
+        self::assertNull($badChannel['hashes']);
+
+        // Missing or unverified channel-corresponding git_archive fails closed
+        $missingGit = $distEvidence;
+        unset($missingGit['git_archive']);
+        $missingGitResult = $verifier->resolveExpectedDistCorrespondence(
+            ReleaseContract::DEFAULT_DISTRIBUTION_CHANNEL,
+            $missingGit,
+            $manifest,
+        );
+        self::assertSame('FAIL', $missingGitResult['status']);
+        self::assertNull($missingGitResult['hashes']);
+
+        // Contradictory composer_archive hashes fail closed rather than choosing-after-match
+        $divergent = $distEvidence;
+        /** @var array<string, mixed> $comp */
+        $comp = $divergent['composer_archive'];
+        /** @var array<string, string> $compHashes */
+        $compHashes = $comp['release_facing_hashes'];
+        $compHashes['README.md'] = str_repeat('a', 64);
+        $comp['release_facing_hashes'] = $compHashes;
+        $divergent['composer_archive'] = $comp;
+        $divergentResult = $verifier->resolveExpectedDistCorrespondence(
+            ReleaseContract::DEFAULT_DISTRIBUTION_CHANNEL,
+            $divergent,
+            $manifest,
+        );
+        self::assertSame('FAIL', $divergentResult['status']);
+        self::assertNull($divergentResult['hashes']);
+    }
+
     public function testQualifyingSourceOnlyPavFailsWhenRepositoryHistoryIsUnavailable(): void
     {
         $result = (new PublishedArtifactVerifier())->verify([

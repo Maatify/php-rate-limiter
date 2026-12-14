@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 
 use Maatify\RateLimiter\Config\SimpleThrottlePolicyInterface;
 
-/** A simple throttle policy whose limit getter runs a Host callback (DEC-041) and can report a configurable limit. */
+/** A simple throttle policy whose limit getter runs a Host callback (DEC-040) and can report a configurable limit. */
 final class ReentrantSimplePolicy implements SimpleThrottlePolicyInterface
 {
     public ?\Closure $reenter = null;

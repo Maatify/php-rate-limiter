@@ -7,7 +7,6 @@ namespace Maatify\RateLimiter\Tests\Unit\Command;
 use Maatify\RateLimiter\Command\RateLimitCommand;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class RateLimitCommandTest extends TestCase
@@ -80,7 +79,6 @@ class RateLimitCommandTest extends TestCase
         $this->assertTrue($command->isSuccess);
     }
 
-    #[Group('php32')]
     #[DataProvider('invalidPermits')]
     public function testInvalidPermitIsRejected(bool $isPreCheck, bool $isFailure, bool $isSuccess, string $permit): void
     {
@@ -101,7 +99,6 @@ class RateLimitCommandTest extends TestCase
         ];
     }
 
-    #[Group('php32')]
     #[DataProvider('outcomeIntents')]
     public function testOutcomePreservesPermit(bool $isFailure, bool $isSuccess): void
     {

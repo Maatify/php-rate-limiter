@@ -28,7 +28,6 @@ use PHPUnit\Framework\TestCase;
  * every width must answer.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('lifecycle-native-range')]
 final class LifecycleNativeRangeRedisTest extends TestCase
 {

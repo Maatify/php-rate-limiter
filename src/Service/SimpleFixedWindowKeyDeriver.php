@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Shared internal key derivation for simple fixed-window rate limiting (DEC-012, DEC-013, DEC-047).
+ * Shared internal key derivation for simple fixed-window rate limiting (DEC-012, DEC-013, DEC-046).
  *
  * Consolidates writer (`FixedWindowSimpleRateLimiter`) and operational reader (`SimpleRateLimitOperationalReader`)
  * onto one immutable implementation while preserving the exact existing preimage layout and HMAC output byte-for-byte

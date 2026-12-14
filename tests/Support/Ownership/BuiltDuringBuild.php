@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 use Maatify\RateLimiter\Service\CompositeRateLimiterRuntimeInterface;
 use Maatify\RateLimiter\Service\CompositeRateLimitOperationalReaderInterface;
 
-/** The runtime or reader that Host code built while another build was still running (DEC-041, F266-15). */
+/** The runtime or reader that Host code built while another build was still running (DEC-040, F266-15). */
 final class BuiltDuringBuild
 {
     public ?CompositeRateLimiterRuntimeInterface $runtime = null;

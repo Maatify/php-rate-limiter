@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-// HISTORICAL DIAGNOSTIC ARTIFACT — UNSUPPORTED ON CURRENT BASELINE (DEC-033 / DEC-048):
+// HISTORICAL DIAGNOSTIC ARTIFACT — UNSUPPORTED ON CURRENT BASELINE (DEC-033 / DEC-047):
 // Preserved verbatim as the historical #173 (investigations/cvh2-window-173/PLAN.md §4, §9) reproducer for the
 // pre-DEC-033 fixed-window (`intdiv(t, 600)`) CVH-2 split. Current admission uses continuous sliding windows
-// (DEC-033) and requires explicit `admissionTrustDomain` + `admissionStateSecret` (DEC-048), so this script
+// (DEC-033) and requires explicit `admissionTrustDomain` + `admissionStateSecret` (DEC-047), so this script
 // is NOT part of the current Consumer Verification Harness (`verify.php`) and will not reproduce the historical
 // fixed-window split on current `main`.
 //

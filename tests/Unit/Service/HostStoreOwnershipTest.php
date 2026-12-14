@@ -17,14 +17,13 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-041, F266-14, through the public entry: two `FixedWindowSimpleRateLimiter` instances that share a Host store which implements
+ * DEC-040, F266-14, through the public entry: two `FixedWindowSimpleRateLimiter` instances that share a Host store which implements
  * only `RateLimitStoreInterface` (never the package's Redis store) and has a method named like the package's internal inventory method.
  * The store is protected as a shared resource by its object identity, also when it implements the clock interface as well (the
  * exclusion of a raw Host clock is by role, not by type). The refusal string is the class name so the test also runs on a source
  * without the refusal.
  */
 #[Group('unit')]
-#[Group('php32')]
 #[Group('ownership-260')]
 final class HostStoreOwnershipTest extends TestCase
 {

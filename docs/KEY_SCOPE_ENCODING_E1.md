@@ -1,8 +1,8 @@
 # Key Scope Encoding E1 — Derivation Contract and Key Map
 
-> **Current contract: ACTIVE under [DEC-046](decisions/DEC-046_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md).** E1 is the sole account-scope derivation. No release acceptance is claimed. The opt-in implementation accepted in #295 is historical evidence retained in §12.
+> **Current contract: ACTIVE under [DEC-045](decisions/DEC-045_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md).** E1 is the sole account-scope derivation. No release acceptance is claimed. The opt-in implementation accepted in #295 is historical evidence retained in §12.
 >
-> [KEY_STRATEGY](KEY_STRATEGY.md) remains the normative owner. There is no encoding selector or injected deriver. Non-account key derivations (K1–K3, correlation, and adaptive IPv6 families under physical `v1`) were subsequently amended by [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md) (`f1` canonical length-prefixed framing) without changing E1 (`Set A`) bytes or physical `e1:` storage.
+> [KEY_STRATEGY](KEY_STRATEGY.md) remains the normative owner. There is no encoding selector or injected deriver. Non-account key derivations (K1–K3, correlation, and adaptive IPv6 families under physical `v1`) were subsequently amended by [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md) (`f1` canonical length-prefixed framing) without changing E1 (`Set A`) bytes or physical `e1:` storage.
 
 ## 1. Purpose, scope and non-goals
 
@@ -26,9 +26,9 @@ IP/UA correlation, simple fixed-window throttling, the admission layer, the circ
 
 | Term | Meaning | Where |
 |---|---|---|
-| **Store layout `v1`** | the physical prefix `maatify:rate-limiter:v1` (holds non-account `f1` keys under `DEC-047`, simple fixed-window keys, `circuit`/`probe`, and plain-string calls) | `RedisFullCapabilityStore::PREFIX` |
-| **Derivation `V2` (historical, removed)** | the historical literal `v2` in pre-`DEC-046` colon-joined account preimages (removed; retained in this document only as historical reference) | superseded by `E1AccountScopeKeyDeriver` (`DEC-046`) |
-| **Encoding `E1`** | this contract (sole active account-scope derivation under `DEC-046`) | this document |
+| **Store layout `v1`** | the physical prefix `maatify:rate-limiter:v1` (holds non-account `f1` keys under `DEC-046`, simple fixed-window keys, `circuit`/`probe`, and plain-string calls) | `RedisFullCapabilityStore::PREFIX` |
+| **Derivation `V2` (historical, removed)** | the historical literal `v2` in pre-`DEC-045` colon-joined account preimages (removed; retained in this document only as historical reference) | superseded by `E1AccountScopeKeyDeriver` (`DEC-045`) |
+| **Encoding `E1`** | this contract (sole active account-scope derivation under `DEC-045`) | this document |
 
 `v1` and `V2` are unrelated numbers. Separately, the code calls the previous key-secret generation `keysV1` / `previousKey`;
 "Previous" in this document always means that generation (KEY_STRATEGY §4.3), never the V2 derivation.
@@ -141,7 +141,7 @@ space; the storage identity (§6) separates the physical space. They are three l
 
 ```
 E1Key = "e1." ‖ digest              (67 ASCII characters: "e1." then [0-9a-f]{64})
-V2Key = digest                     (64 characters, historical V2; current non-account f1 keys under DEC-047 also emit 64 lowercase hex)
+V2Key = digest                     (64 characters, historical V2; current non-account f1 keys under DEC-046 also emit 64 lowercase hex)
 ```
 
 The pipeline and the stores pass keys around as plain strings, and some of them must survive as strings: the
@@ -217,7 +217,7 @@ are historical `main@35398c11` reference coordinates). "Writer" is `EvaluationPi
 
 ### 5.1 Set A — re-derived by E1 (account-bearing preimages)
 
-The physical key of every row is `maatify:rate-limiter:e1:{sha256(namespace)}:{family}:{sha256(E1Key)}` (§6) for every account-scope runtime and reader. The historical V2 column below identifies the removed pre-`DEC-046` preimage; it is not an available runtime path.
+The physical key of every row is `maatify:rate-limiter:e1:{sha256(namespace)}:{family}:{sha256(E1Key)}` (§6) for every account-scope runtime and reader. The historical V2 column below identifies the removed pre-`DEC-045` preimage; it is not an available runtime path.
 
 | Identity | Inputs | Historical V2 preimage → E1 | Families written / read | Writer (historical `main@35398c11` coords) | Reader (historical `main@35398c11` coords) | Rotation, atomicity, expiry path |
 |---|---|---|---|---|---|---|
@@ -234,37 +234,37 @@ The physical key of every row is `maatify:rate-limiter:e1:{sha256(namespace)}:{f
 The reader reads K1–K5 scores and blocks, the pause state, the K4 budget, the micro-cap and the cooldown. It does not read
 the `aux` families or the `reentry-claim`; they have a writer only. (Request path: when the rate-limit store implements
 `RequestAtomicStoreInterface` and is also the correlation store, overlaid writes of one evaluation go through the overlay
-and one commit over a complete trusted read set under DEC-051, superseding DEC-037—independent admission outcome
+and one commit over a complete trusted read set under DEC-050, superseding DEC-037—independent admission outcome
 settlement stays separate, and there is no cross-store atomicity across separately composed stores, each of which uses its
 own write or save semantics; the overlay and commit receive physical keys and are indifferent to how they were built.)
 
-### 5.2 Set B — derivative: identity follows the E1 key; outer framing amended by DEC-047
+### 5.2 Set B — derivative: identity follows the E1 key; outer framing amended by DEC-046
 
 These state keys take an E1-derived `K4` (or `K5`) key as an input. E1 does not move them to the `e1:` physical prefix — they remain physically under `v1`, and K5 snapshot members remain raw E1 enforcement keys (`e1.<64hex>`) that are later blocked under `e1:block:`.
 
-Under G1 (`DEC-046`, historical D-2 in §10), E1 alone left their outer preimages untouched. Under **G2 ([DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md))**, the removed colon-joined outer preimages (`{policy}:…:{env}:` and the legacy `accountAnchor()` `K4 ‖ ":" ‖ K1` join) were replaced with canonical `f1` length-prefixed framing (`NonAccountScopeKeyDeriver`, normative contract in `DEC-047` §2–§3 and `KEY_STRATEGY.md`):
+Under G1 (`DEC-045`, historical D-2 in §10), E1 alone left their outer preimages untouched. Under **G2 ([DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md))**, the removed colon-joined outer preimages (`{policy}:…:{env}:` and the legacy `accountAnchor()` `K4 ‖ ":" ‖ K1` join) were replaced with canonical `f1` length-prefixed framing (`NonAccountScopeKeyDeriver`, normative contract in `DEC-046` §2–§3 and `KEY_STRATEGY.md`):
 
-| Identity | Account-bearing input & current `DEC-047` framing | Source |
+| Identity | Account-bearing input & current `DEC-046` framing | Source |
 |---|---|---|
 | distributed-account device set, bridge, and watch | `f1` purposes `correlation.distributed_account_devices.{scope,bridge}` and `correlation.distributed_account_watch` framing `K4` (or `scopeKey`); members remain raw `e1.<64hex>` K5 keys later blocked directly under `e1:block:` | `EvaluationPipeline.php`, `NonAccountScopeKeyDeriver.php` |
 | distributed-account occurrence history | `f1` purposes `correlation.distributed_account_occurrences.{scope,window,bridge}` framing `K4`, `windowExpiresAt`, or `scopeKey` | `EvaluationPipeline.php`, `NonAccountScopeKeyDeriver.php` |
 | account-anchored correlation (`device_cap_account`) | `f1` purpose `correlation.device_cap_account.scope` framing `K4` and `K1` as separate fields (plus `.member` / `.bridge`); legacy `K4 ‖ ":" ‖ K1` `accountAnchor()` removed | `EvaluationPipeline.php`, `NonAccountScopeKeyDeriver.php` |
 
-### 5.3 Set C — outside E1 (`e1:` layout); current `DEC-047` status
+### 5.3 Set C — outside E1 (`e1:` layout); current `DEC-046` status
 
-| Family | Relationship to E1 and current `DEC-047` disposition | Source |
+| Family | Relationship to E1 and current `DEC-046` disposition | Source |
 |---|---|---|
-| K1, K2, K3 | Outside E1 (`e1:` layout); **amended by [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** to canonical `f1` framing under physical `v1` (shared `NonAccountScopeKeyDeriver` for writer and operational reader) | `NonAccountScopeKeyDeriver.php`, `EvaluationPipeline.php`, `RateLimitOperationalReader.php` |
-| IPv6-adaptive hierarchy, churn anchor, churn, spray, and credential-spray | Outside E1 (`e1:` layout); hierarchy, churn anchor, churn, and spray keys **amended by [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** to canonical `f1` framing under physical `v1`; K1-based `credential_spray` wrappers retain safe grammar and inherit K1 isolation | `NonAccountScopeKeyDeriver.php`, `EvaluationPipeline.php` |
-| Simple fixed-window throttling | Outside E1; already length-prefixed (`pack('N')`, `KEY_STRATEGY` §4.7); **consolidated into `SimpleFixedWindowKeyDeriver` with checked `u32be` bounds under [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** with byte-identical physical `v1` keys | `SimpleFixedWindowKeyDeriver.php`, `FixedWindowSimpleRateLimiter.php`, `SimpleRateLimitOperationalReader.php` |
-| `circuit`, `probe` | Keyed by policy name; unchanged by E1 and `DEC-047` | `RedisFullCapabilityStore.php` |
-| Admission layer (`adm:a1:*`) | Outside E1 (`e1:` layout); unchanged by E1 and `DEC-047`, and **subsequently hardened under G3 ([DEC-048](decisions/DEC-048_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-049](decisions/DEC-049_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-050](decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md))** | `AdmissionKeyDeriver.php`, `AdmissionRuntime.php`, `RedisAdmissionOperations.php` |
-| `LocalFallbackLimiter` | In-process, no Redis; unchanged by E1 and `DEC-047` (safe colon-free UA grammar) | `LocalFallbackLimiter.php` |
+| K1, K2, K3 | Outside E1 (`e1:` layout); **amended by [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** to canonical `f1` framing under physical `v1` (shared `NonAccountScopeKeyDeriver` for writer and operational reader) | `NonAccountScopeKeyDeriver.php`, `EvaluationPipeline.php`, `RateLimitOperationalReader.php` |
+| IPv6-adaptive hierarchy, churn anchor, churn, spray, and credential-spray | Outside E1 (`e1:` layout); hierarchy, churn anchor, churn, and spray keys **amended by [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** to canonical `f1` framing under physical `v1`; K1-based `credential_spray` wrappers retain safe grammar and inherit K1 isolation | `NonAccountScopeKeyDeriver.php`, `EvaluationPipeline.php` |
+| Simple fixed-window throttling | Outside E1; already length-prefixed (`pack('N')`, `KEY_STRATEGY` §4.7); **consolidated into `SimpleFixedWindowKeyDeriver` with checked `u32be` bounds under [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)** with byte-identical physical `v1` keys | `SimpleFixedWindowKeyDeriver.php`, `FixedWindowSimpleRateLimiter.php`, `SimpleRateLimitOperationalReader.php` |
+| `circuit`, `probe` | Keyed by policy name; unchanged by E1 and `DEC-046` | `RedisFullCapabilityStore.php` |
+| Admission layer (`adm:a1:*`) | Outside E1 (`e1:` layout); unchanged by E1 and `DEC-046`, and **subsequently hardened under G3 ([DEC-047](decisions/DEC-047_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-048](decisions/DEC-048_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-049](decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md))** | `AdmissionKeyDeriver.php`, `AdmissionRuntime.php`, `RedisAdmissionOperations.php` |
+| `LocalFallbackLimiter` | In-process, no Redis; unchanged by E1 and `DEC-046` (safe colon-free UA grammar) | `LocalFallbackLimiter.php` |
 
-### 5.4 Adjacent historical findings from G1 (`A1`–`A3`, now resolved by G3 `DEC-048`)
+### 5.4 Adjacent historical findings from G1 (`A1`–`A3`, now resolved by G3 `DEC-047`)
 
-1. **Historical NUL join (`A1`) and shared physical epoch namespace (`A2`) — resolved in G3 (`DEC-048`).** Prior to G3 (`main@1d87036c`), `AdmissionRuntime::key()` / `epochKey()` / `fenceKey()` joined fields with `"\0"` (`A1`) and stored both `admission_fence` and `binding_epoch` in the same physical `:adm:epoch:` family (`A2`). Under `DEC-048` (`D2`–`D4`), all Admission preimages use checked `u32be` framing (`AdmissionKeyDeriver`, `KeyPreimageFraming::encodeTuple()`), and `:adm:a1:fence:` and `:adm:a1:epoch:` are strictly separated.
-2. **Historical `binding_epoch` contract-vs-source discrepancy (`A3`) — resolved in G3 (`DEC-048` D4).** `DEC-048` confirms one account-wide `binding_epoch` across all budget groups within `(cohort, env, admissionTrustDomain)`, keyed solely by `admissionStateSecret` (removing `{budget group}` and surviving arbitrary outer `keySecret` rotations). `KEY_STRATEGY.md` §4.6 and §4.8 reflect the active contract.
+1. **Historical NUL join (`A1`) and shared physical epoch namespace (`A2`) — resolved in G3 (`DEC-047`).** Prior to G3 (`main@1d87036c`), `AdmissionRuntime::key()` / `epochKey()` / `fenceKey()` joined fields with `"\0"` (`A1`) and stored both `admission_fence` and `binding_epoch` in the same physical `:adm:epoch:` family (`A2`). Under `DEC-047` (`D2`–`D4`), all Admission preimages use checked `u32be` framing (`AdmissionKeyDeriver`, `KeyPreimageFraming::encodeTuple()`), and `:adm:a1:fence:` and `:adm:a1:epoch:` are strictly separated.
+2. **Historical `binding_epoch` contract-vs-source discrepancy (`A3`) — resolved in G3 (`DEC-047` D4).** `DEC-047` confirms one account-wide `binding_epoch` across all budget groups within `(cohort, env, admissionTrustDomain)`, keyed solely by `admissionStateSecret` (removing `{budget group}` and surviving arbitrary outer `keySecret` rotations). `KEY_STRATEGY.md` §4.6 and §4.8 reflect the active contract.
 
 ## 6. Storage identity
 
@@ -284,7 +284,7 @@ Non-E1 (v1) physical  = "maatify:rate-limiter:v1:" ‖ sha256(namespace) ‖ ":"
 **The layout is carried explicitly; it is never inferred from the key string.** `RateLimitStoreInterface::increment/get/set/block`
 and the correlation store accept any `string`, and the package reserves no `e1.` prefix. A direct caller may pass
 `e1.…`-shaped or 64-hex keys to the root store. Routing by string shape would move or refuse such direct calls. Under
-mandatory E1 (`DEC-046`), the contract is therefore four invariants, implemented by the approved layout-bound view (D-4):
+mandatory E1 (`DEC-045`), the contract is therefore four invariants, implemented by the approved layout-bound view (D-4):
 
 1. **Plain strings on the root store are untouched.** For every `string` passed to an existing root store method, in every
    family, including one that begins with `e1.`, equals `e1.` plus 64 hex characters, or is malformed in any way, the
@@ -304,11 +304,11 @@ mandatory E1 (`DEC-046`), the contract is therefore four invariants, implemented
    `distinct` and `distinct-meta` hold only Set B hashes) throws `RateLimiterException` before any Redis command.
 
 **The two layouts must be one transaction.** On `main@35398c11` the held request state (`$this->requestState`), the
-exclusive request ownership of DEC-041 (`guarded()`) and the evaluation in the overlay (`eval()` → `evalInRequest()`) live
+exclusive request ownership of DEC-040 (`guarded()`) and the evaluation in the overlay (`eval()` → `evalInRequest()`) live
 **inside the store object**, and `transactRequest()` commits that one state. Sharing a Redis executor between two store
 objects does not join them: each would hold its own overlay and its own ownership, and a request that writes a K1 key
 (`v1`) and a K4 key (`e1`) would commit twice, so it could be saved in one layout and refused or lost in the other. That
-would break the request-atomic all-or-none save (DEC-051, superseding DEC-037) for exactly the requests E1 is for.
+would break the request-atomic all-or-none save (DEC-050, superseding DEC-037) for exactly the requests E1 is for.
 
 D-4 approved **(a)**, the **view bound to the E1 layout of the same store instance** exposed by
 `E1KeyspaceStoreInterface::e1Keyspace()`. The root and view share `requestState`, the ownership guard and
@@ -323,13 +323,13 @@ ownership from the original. Cloning an E1 view keeps it bound to the same root 
 Redis executor between a store and its clone does not combine them into one transaction or provide an independent Redis
 connection or support interleaved connection I/O.
 
-Consequences checked across E1 and G2 (`DEC-047`): every Set A key exists only under `…:e1:…` and never under `…:v1:…`;
-non-account `f1` keys (`K1–K3`, correlation, adaptive IPv6, and Set B outer keys under `DEC-047`) stay under `…:v1:…`;
+Consequences checked across E1 and G2 (`DEC-046`): every Set A key exists only under `…:e1:…` and never under `…:v1:…`;
+non-account `f1` keys (`K1–K3`, correlation, adaptive IPv6, and Set B outer keys under `DEC-046`) stay under `…:v1:…`;
 simple fixed-window keys keep byte-identical `v1:budget` keys; and a direct-call differential (invariant 1) shows that
 plain strings, including `e1.`-prefixed and 64-hex ones in each of the ten families, keep the physical keys of
 `main@35398c11` and are not refused. A policy name can never route a key to `e1`: a string never selects a layout, and
 `circuit`/`probe` are outside the family set. (In the historical G1 / opt-in AC-5 check in §9, K1–K3 and Set C were
-compared directly against a V2 runtime prior to `DEC-047`.)
+compared directly against a V2 runtime prior to `DEC-046`.)
 
 ### 6.3 Consequences for the Host
 
@@ -337,10 +337,10 @@ compared directly against a V2 runtime prior to `DEC-047`.)
   runtimes and operational readers, **for reads as well as writes**. Distinct guards act on different paths and must not
   be confused:
   - **Entry guard (before the save).** A refusal of a read command, of `EVAL` itself, or of the key scope happens before
-    that operation or held save writes (DEC-042, Context; it does not roll back independent or earlier completed effects).
+    that operation or held save writes (DEC-041, Context; it does not roll back independent or earlier completed effects).
     With only the `v1` grant, an E1 request is refused here, at the read or script entry, and never reaches `commit`. This
-    is not the DEC-042 preflight.
-  - **Save guard (DEC-042).** When a held request reaches `commit` with dirty keys, `commit` always checks its actual write
+    is not the DEC-041 preflight.
+  - **Save guard (DEC-041).** When a held request reaches `commit` with dirty keys, `commit` always checks its actual write
     plan with `redis.acl_check_cmd` after the state comparison and before the first write; if any planned write command is
     refused, it raises `NOPERM request commit: …` before any write, deletion, or expiry change of that held commit (distinct
     from a lost commit reply leaving an unknown outcome, or other mid-write Redis errors).
@@ -349,14 +349,14 @@ compared directly against a V2 runtime prior to `DEC-047`.)
     actual-plan ACL preflights** (bounded observation/device-cap plans, correlation `DISTINCT`/`WATCH` per F-G4-13,
     hard-block publication, budget/score, and admission write paths) check their planned write commands with
     `redis.acl_check_cmd` *before* the first write and refuse with `NOPERM` leaving that operation's target state
-    unchanged; and (b) for remaining direct **expiry** refusals when DEC-043's `redis.pcall` judge is actually reached,
-    DEC-043 classifies `NOPERM` and deletes only the keys *that call created* (it does not restore a key the branch had
-    already deleted or rewritten, and an unchanged keyspace is evidenced only for the states DEC-043 measured). Neither
+    unchanged; and (b) for remaining direct **expiry** refusals when DEC-042's `redis.pcall` judge is actually reached,
+    DEC-042 classifies `NOPERM` and deletes only the keys *that call created* (it does not restore a key the branch had
+    already deleted or rewritten, and an unchanged keyspace is evidenced only for the states DEC-042 measured). Neither
     mechanism promises blanket rollback for arbitrary Redis runtime errors or whole-plan ACL preflight on every direct
     primitive.
 - **Inventory and cleanup.** The two prefixes make "is this key E1 or non-E1 (`v1`)" a prefix test for scans, metrics and
   operational tooling.
-- **Single node.** The same Redis 7+, single-node scope as DEC-051 (superseding DEC-037)/DEC-042 applies; Redis Cluster is not studied.
+- **Single node.** The same Redis 7+, single-node scope as DEC-050 (superseding DEC-037)/DEC-041 applies; Redis Cluster is not studied.
 - **Custom stores.** A store or correlation store that is not E1-aware stores whatever string it receives under its own
   layout. Score runtime and operational reader composition therefore require an E1-capable store and fail early otherwise (§8).
 
@@ -372,7 +372,7 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
   an E1 key** and is never read.
 - **Expiry.** The **logical** deadline and the **physical** lifetime are different things and are evidenced separately
   (DEC-016: logical deadlines are the caller's time plus a TTL; physical key lifetimes stay relative on the Redis clock;
-  the request overlay and commit use Redis `TIME` for physical expiry bookkeeping, DEC-051, superseding DEC-037). E1 changes neither. Physical
+  the request overlay and commit use Redis `TIME` for physical expiry bookkeeping, DEC-050, superseding DEC-037). E1 changes neither. Physical
   evidence is taken from outside Lua with `PEXPIRETIME`; logical evidence is the stored deadline value read with `DUMP`
   or the family's own read. Three cases:
   1. **Logical deadline from caller-supplied time.** With the same injected time and TTL the stored `expiresAt` is
@@ -388,14 +388,14 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
      delta and on the recorded bracket width, never on absolute timestamps.
 
   **The request-path dependency [#287](https://github.com/Maatify/php-rate-limiter/issues/287) was resolved in `main@4c523096`.**
-  [DEC-045](decisions/DEC-045_REQUEST_SAVE_REFUSES_AN_EXPIRY_LUA_CANNOT_READ_EXACTLY.md) applies to both layouts.
+  [DEC-044](decisions/DEC-044_REQUEST_SAVE_REFUSES_AN_EXPIRY_LUA_CANNOT_READ_EXACTLY.md) applies to both layouts.
   A writing request is refused before its first write when a key it read has an expiry Lua cannot compare exactly.
   Below 2^53 ms, a path that preserves the physical expiry saves it literally.
 - **Atomicity.** Direct store operations execute one or more Lua scripts (for example read/plan/commit sequences such as
   bounded observation groups); when the rate-limit store implements `RequestAtomicStoreInterface` and is also the
   correlation store, overlaid writes of one evaluation go through one overlay commit over a complete trusted read set
-  (DEC-051, superseding DEC-037, with the ACL preflight of DEC-042, expiry guard of DEC-045, and exclusive ownership of
-  DEC-041). Independent admission outcome settlement stays separate, there is no cross-store atomicity across separately
+  (DEC-050, superseding DEC-037, with the ACL preflight of DEC-041, expiry guard of DEC-044, and exclusive ownership of
+  DEC-040). Independent admission outcome settlement stays separate, there is no cross-store atomicity across separately
   composed stores (each separate store uses its own write or save semantics), no rollback is promised if Redis errors
   mid-write, and a lost commit reply leaves an unknown outcome. The overlay requires every key in `KEYS`; E1 keys are
   declared like non-E1 keys. One request commit (a verified conflict leaves that attempt's held writes unsaved and retries
@@ -403,7 +403,7 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
   scripts treat physical keys as opaque.
 - **Time authority.** Unchanged: caller time for logical deadlines where the capability receives it (stores without
   caller-time capability keep their own backend clock); Redis `TIME` only for physical expiry bookkeeping where DEC-016 /
-  DEC-051 allow it (overlay/commit and the physical rotation-bridge fallback).
+  DEC-050 allow it (overlay/commit and the physical rotation-bridge fallback).
 
 ## 8. Compatibility boundaries
 
@@ -411,13 +411,13 @@ cycle rule, a lifecycle rule or a rotation rule. Therefore, for E1 runtimes:
 2. `build()` requires E1-capable rate-limit and correlation roots, with all capabilities actually used preserved on their views. A view passed as root, an unstable/non-idempotent pair or a missing required capability fails before package backend commands. `e1Keyspace()` itself must be pure; arbitrary adapter code is not sandboxed.
 3. `buildOperationalReader()` requires E1 and read-only rate-store/view capabilities, without correlation or mutation-only requirements. The advanced reader retains DEC-032's separately documented low-level fallback for an E1-capable store without read-only reads.
 4. Start new traffic in an isolated namespace/environment after capability/ACL setup. The package does not discover old workers or prove the namespace empty.
-5. Moving existing V2 traffic starts fresh Set A and derivative Set B identities (and moving pre-G2 traffic starts fresh affected non-account `f1` identities under [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)), losing visibility of prior blocks, scores, budgets, cooldowns and affected history. No live upgrade, dual-read, cross-encoding seed, mixed workers or rollback is supported. No Redis data is deleted. Preserved E1 bytes alone do not qualify a deployment update.
-6. Current/Previous always means secret/material generations **inside E1** (and inside `f1` for non-account keys under `DEC-047`). Their atomic budget seed and lifecycle continuity remain; it is not a migration between encodings.
-7. G1 (`DEC-046`) did not fix non-account or Admission framing defects; G2 ([DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)) resolved non-account multi-field framing (`A4` and recurrence across K1–K3, correlation, and adaptive IPv6); and G3 ([DEC-048](decisions/DEC-048_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-049](decisions/DEC-049_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-050](decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)) resolved Admission blockers `A1`–`A3`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement.
+5. Moving existing V2 traffic starts fresh Set A and derivative Set B identities (and moving pre-G2 traffic starts fresh affected non-account `f1` identities under [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)), losing visibility of prior blocks, scores, budgets, cooldowns and affected history. No live upgrade, dual-read, cross-encoding seed, mixed workers or rollback is supported. No Redis data is deleted. Preserved E1 bytes alone do not qualify a deployment update.
+6. Current/Previous always means secret/material generations **inside E1** (and inside `f1` for non-account keys under `DEC-046`). Their atomic budget seed and lifecycle continuity remain; it is not a migration between encodings.
+7. G1 (`DEC-045`) did not fix non-account or Admission framing defects; G2 ([DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md)) resolved non-account multi-field framing (`A4` and recurrence across K1–K3, correlation, and adaptive IPv6); and G3 ([DEC-047](decisions/DEC-047_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-048](decisions/DEC-048_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-049](decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)) resolved Admission blockers `A1`–`A3`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement.
 
 ## 9. Historical opt-in acceptance criteria
 
-The following criteria describe the accepted opt-in implementation of DEC-044, now superseded. G1 replaces selection/V2-default criteria with the closed-composition and E1-only gates in §13; the storage, expiry, rotation and atomicity regressions remain required. See §12 and [PR #295](https://github.com/Maatify/php-rate-limiter/pull/295) for the observed coverage and its
+The following criteria describe the accepted opt-in implementation of DEC-043, now superseded. G1 replaces selection/V2-default criteria with the closed-composition and E1-only gates in §13; the storage, expiry, rotation and atomicity regressions remain required. See §12 and [PR #295](https://github.com/Maatify/php-rate-limiter/pull/295) for the observed coverage and its
 limits. Redis evidence uses the repository's pinned Redis 7.0.15 service and is taken from outside Lua
 (`PEXPIRETIME`, `DUMP`, `SCAN`) for **PHP 32-bit and 64-bit**. The runs record `PHP_INT_SIZE` and use synthetic data.
 
@@ -428,10 +428,10 @@ limits. Redis evidence uses the repository's pinned Redis 7.0.15 service and is 
 | AC-3 | Writer and reader share one derivation source: a parity matrix (lane U/P, with and without an instance id, one secret and a rotation with Current and Previous) for every §3.4 purpose, plus a source guard that no `hash_hmac` of an account-bearing preimage remains outside the component. Generalises `FamilyReaderParityTest`. |
 | AC-4 | Rotation: Current-only, previous secret, previous material, both, equal-key de-duplication; writes only to Current; Previous never written; budget seeding atomic; no `max()`; **a V2 key for the same account is never read and no V2 key is written for a Set A identity by an E1 runtime**. |
 | AC-5 | Stability and separation: differential run of the same traffic on a V2 runtime and an E1 runtime in the same Redis; physical keys, values and expiries of §5.3 families and K1–K3 are identical; Set A keys exist only under `…:e1:…` and never under `…:v1:…`; Set B differences are exactly the documented set; an E1 carrier in a foreign family throws before any command; **direct-call differential**: plain strings, including `e1.`-prefixed, exact `e1.`+64-hex and malformed ones, passed to the existing store methods in each of the ten families, give the `main@35398c11` physical keys and are not refused, with E1 selected and unselected. |
-| AC-6 | Expiry, rotation and lifecycle on E1 keys: evidence in both encodings for DEC-003 cycle and pause, DEC-007 lifecycle and claim, budget rotation continuity and device-generation rotation, with expiry compared by `PEXPIRETIME` **per the three cases of §7** (logical deadline from caller time: stored `expiresAt` exact across layouts; preserved physical expiry: literal before/after in one run, only on a path that pins it; new Redis-clock TTL: bracketed by `TIME`, never absolute across runs); the request path as stated in §7 (DEC-045). |
-| AC-7 | Request atomic save on E1 (DEC-037/041/042/045): conflict recalculation and the physical-expiry guard in either layout; interruption has the two outcomes of AC-9 (iii)/(iv): nothing saved if the save never reached Redis, or the whole save with an unknown outcome to the caller if only the reply was lost. ACL, two scenarios: **(i)** an account with only the `v1` grant is refused at the read/`EVAL`/key-scope entry with an unchanged keyspace (the entry guard; no `commit` is reached); **(ii)** an account that **can read** the E1 keys and run the evaluation but lacks a write command of the plan receives the DEC-042 `NOPERM request commit` from `commit`, before the first write, with an unchanged keyspace, and the same request succeeds once the grant is complete. Direct scripts: limited to DEC-043 (a refused expiry command is `NOPERM`, with its cleanup bounds). |
+| AC-6 | Expiry, rotation and lifecycle on E1 keys: evidence in both encodings for DEC-003 cycle and pause, DEC-007 lifecycle and claim, budget rotation continuity and device-generation rotation, with expiry compared by `PEXPIRETIME` **per the three cases of §7** (logical deadline from caller time: stored `expiresAt` exact across layouts; preserved physical expiry: literal before/after in one run, only on a path that pins it; new Redis-clock TTL: bracketed by `TIME`, never absolute across runs); the request path as stated in §7 (DEC-044). |
+| AC-7 | Request atomic save on E1 (DEC-037/040/041/044): conflict recalculation and the physical-expiry guard in either layout; interruption has the two outcomes of AC-9 (iii)/(iv): nothing saved if the save never reached Redis, or the whole save with an unknown outcome to the caller if only the reply was lost. ACL, two scenarios: **(i)** an account with only the `v1` grant is refused at the read/`EVAL`/key-scope entry with an unchanged keyspace (the entry guard; no `commit` is reached); **(ii)** an account that **can read** the E1 keys and run the evaluation but lacks a write command of the plan receives the DEC-041 `NOPERM request commit` from `commit`, before the first write, with an unchanged keyspace, and the same request succeeds once the grant is complete. Direct scripts: limited to DEC-042 (a refused expiry command is `NOPERM`, with its cleanup bounds). |
 | AC-8 | Compatibility: with E1 unselected the full suite passes and the physical keys equal `main@35398c11`; E1 over a store without the capability fails at composition; a V2 reader cannot read E1 state and an E1 reader cannot read V2 state, each shown explicitly. |
-| AC-9 | One transaction **per attempt** for both layouts. A request that **writes a V2-layout key and an E1-layout key** (for example a K1 hard-block and a K4 score) is served by one store instance. Each **attempt** issues at most one `commit`. DEC-037 still allows a conflicting attempt to be evaluated again and saved by a new attempt, so the evidence has two parts: **(i) a conflicting attempt** (a key of either layout changed between read and commit) returns the conflict and saves **none** of the request's writes in **either** layout (keyspace, values and expiries unchanged, read from outside Lua), and the request is re-evaluated within the DEC-037 limits; **(ii) the successful attempt** saves **both** layouts together, in that one `commit`. A forced `NOPERM` in each layout leaves both layouts unchanged. **Interruption has two distinct outcomes, each read from outside Lua and never conflated (DEC-037, Consequences):** **(iii) interrupted before the save reached Redis** (no `commit` delivered) leaves **none** of the request's writes in **either** layout; **(iv) Redis applied the `commit` and the reply was lost** leaves the request's writes stored in **both** layouts together (the save applies in full or not at all) while the caller sees a `BackendFailureException` with an **unknown outcome**, never a partial one, and the lost-reply contract is preserved (no re-evaluation presumes the save failed). Neither case may leave one layout written and the other not. Evidence shows a single held `requestState`, a single ownership claim (DEC-041: an independent call during the request is refused on either view) and, per attempt, a single `commit` script call, on PHP32 and PHP64. A view or key that owns separate request state fails this item. |
+| AC-9 | One transaction **per attempt** for both layouts. A request that **writes a V2-layout key and an E1-layout key** (for example a K1 hard-block and a K4 score) is served by one store instance. Each **attempt** issues at most one `commit`. DEC-037 still allows a conflicting attempt to be evaluated again and saved by a new attempt, so the evidence has two parts: **(i) a conflicting attempt** (a key of either layout changed between read and commit) returns the conflict and saves **none** of the request's writes in **either** layout (keyspace, values and expiries unchanged, read from outside Lua), and the request is re-evaluated within the DEC-037 limits; **(ii) the successful attempt** saves **both** layouts together, in that one `commit`. A forced `NOPERM` in each layout leaves both layouts unchanged. **Interruption has two distinct outcomes, each read from outside Lua and never conflated (DEC-037, Consequences):** **(iii) interrupted before the save reached Redis** (no `commit` delivered) leaves **none** of the request's writes in **either** layout; **(iv) Redis applied the `commit` and the reply was lost** leaves the request's writes stored in **both** layouts together (the save applies in full or not at all) while the caller sees a `BackendFailureException` with an **unknown outcome**, never a partial one, and the lost-reply contract is preserved (no re-evaluation presumes the save failed). Neither case may leave one layout written and the other not. Evidence shows a single held `requestState`, a single ownership claim (DEC-040: an independent call during the request is refused on either view) and, per attempt, a single `commit` script call, on PHP32 and PHP64. A view or key that owns separate request state fails this item. |
 
 ## 10. Historical opt-in decision register
 
@@ -440,11 +440,11 @@ remains a separate migration decision.
 
 | ID | Disposition |
 |---|---|
-| D-1 | DEC-044 is active for the encoding, key domain and storage identity of §3 and §6. |
+| D-1 | DEC-043 is active for the encoding, key domain and storage identity of §3 and §6. |
 | D-2 | Set A is the E1 scope. Set B is derivative. The families and findings in §5.3 and §5.4 stay separate. |
 | D-3 | `RateLimiterBuilder::withKeyScopeEncoding()` selects the encoding explicitly once per builder. V2 is the default. |
 | D-4 | Option (a) is accepted. `E1KeyspaceStoreInterface::e1Keyspace()` is the view of the same store (§6.2), retaining the plain-string and single-transaction guarantees. |
-| D-5 | The Host grants read and write access to the `e1` key prefix before selecting E1 (historical opt-in disposition; the removed opt-in selector is no longer supported under DEC-046, and the updated reference below documents the current mandatory E1 boundary rather than continued selector support). See the [Usage Guide](guides/USAGE_GUIDE.md#account-scope-e1-and-the-breaking-pre-stable-boundary-dec-046). |
+| D-5 | The Host grants read and write access to the `e1` key prefix before selecting E1 (historical opt-in disposition; the removed opt-in selector is no longer supported under DEC-045, and the updated reference below documents the current mandatory E1 boundary rather than continued selector support). See the [Usage Guide](guides/USAGE_GUIDE.md#account-scope-e1-and-the-breaking-pre-stable-boundary-dec-046). |
 | D-6 | [KEY_STRATEGY](KEY_STRATEGY.md) and the [Package Reference](../RATE_LIMITER_PACKAGE_REFERENCE.md) incorporate the opt-in contract. The security review required by KEY_STRATEGY §10 is accepted in [PR #295](https://github.com/Maatify/php-rate-limiter/pull/295). |
 | D-7 | Existing-traffic migration, V2 block reads, seeding E1 from V2, window policy and retirement of V2 remain separate. Any migration must preserve active blocks (§8). |
 
@@ -465,7 +465,7 @@ at [`ccfb86964159d126d57ca34615ee28f81333ef70`](https://github.com/Maatify/php-r
 
 | Item | Choice |
 |---|---|
-| Selection (D-3) | `RateLimiterBuilder::withKeyScopeEncoding(KeyScopeEncodingEnum $encoding)`; `KeyScopeEncodingEnum::{V2, E1}`; default `V2`. The selection is fixed by the first successful build: once a runtime or a reader has been built from a builder, selecting a different encoding on that builder throws (F295-02), so the runtime and the reader it builds always receive the same derivation instance. Only a successful build fixes it: a build that fails at any point (for example a DEC-041 provider mismatch after the derivation was created) leaves the selection free, so the Host can correct the cause and still choose either encoding. The selection also cannot change while a build is running (a Host callback that tries to switch it from inside a build is refused); it is free again only when every attempt failed. A failure never undoes a selection that an earlier or nested successful build already fixed (a reader built inside a Host callback of a build that then fails keeps its selection). |
+| Selection (D-3) | `RateLimiterBuilder::withKeyScopeEncoding(KeyScopeEncodingEnum $encoding)`; `KeyScopeEncodingEnum::{V2, E1}`; default `V2`. The selection is fixed by the first successful build: once a runtime or a reader has been built from a builder, selecting a different encoding on that builder throws (F295-02), so the runtime and the reader it builds always receive the same derivation instance. Only a successful build fixes it: a build that fails at any point (for example a DEC-040 provider mismatch after the derivation was created) leaves the selection free, so the Host can correct the cause and still choose either encoding. The selection also cannot change while a build is running (a Host callback that tries to switch it from inside a build is refused); it is free again only when every attempt failed. A failure never undoes a selection that an earlier or nested successful build already fixed (a reader built inside a Host callback of a build that then fails keeps its selection). |
 | Capability (D-4 a) | `Repository\E1KeyspaceStoreInterface::e1Keyspace(): static`, implemented by `RedisFullCapabilityStore`. The view is a clone of the same store that points back at its root: one request state, one ownership claim, one `transactRequest()`; only `key()` differs. Idempotent. A copy of a store (`clone`) never inherits the view of the original: it creates its own, bound to the copy's own request state, so cancelling a request on a copy leaves no trace in either layout (F295-01). |
 | Plain strings | The store's own methods are unchanged: a string never selects a layout (invariant 1). The view accepts only the exact grammar `^e1\.[0-9a-f]{64}$` and only the families `score`, `block`, `budget`, `cycle`, `pause`, `reentry-claim`, `watch`, `watch-meta`; anything else throws `RateLimiterException` before any command (invariants 3 and 4). |
 | Derivation source | `Service\AccountScopeKeyDeriverInterface` with `V2AccountScopeKeyDeriver` (byte-identical to the shipped text and plain HMAC) and `E1AccountScopeKeyDeriver` (§3). The purpose registry is `Service\AccountScopePurpose`. Current and Previous are the same call with the previous secret and material. |
@@ -480,7 +480,7 @@ from V2 only because their K4/K5 input differs. The V2 account state that E1 rep
 
 - AC-1, AC-2, AC-3 source guard: `tests/Unit/Service/AccountScopeKeyDeriverTest.php`.
 - AC-3 parity and AC-4 rotation: the lane, lifecycle, cycle and reader-parity suites (`FamilyGuardsTest`, `FamilyLifecycleTest`, `FamilyCyclesTest`, `FamilyReaderParityTest`: lane U and P, with and without an instance id, one secret and a rotation, K4/K5/micro-cap/cooldown/allowance/flood/last-missing-fingerprint/anti-equilibrium) run unchanged under both encodings; `KEY_SCOPE_ENCODING=e1` selects E1 for the test laboratory and CI runs them both ways. Their expected keys come from the same single derivation component through the laboratory's oracle helpers, so a drift between writer and reader fails them under either encoding.
-- AC-4 to AC-9 on Redis: `tests/Integration/Redis/KeyScopeE1RedisTest.php` (separation and Set B families, reader parity and no cross-reads, Current/Previous rotation, plain strings and the view, capability failure, one commit per attempt, conflict in either layout, interruption before the save and after an applied save, shared request state and ownership, DEC-045, ACL entry and save guards, the three expiry cases of §7).
+- AC-4 to AC-9 on Redis: `tests/Integration/Redis/KeyScopeE1RedisTest.php` (separation and Set B families, reader parity and no cross-reads, Current/Previous rotation, plain strings and the view, capability failure, one commit per attempt, conflict in either layout, interruption before the save and after an applied save, shared request state and ownership, DEC-044, ACL entry and save guards, the three expiry cases of §7).
 - AC-5 direct-call differential on the real store: plain strings, including `e1.`-shaped, exact `e1.`+64 hex, `e1.`+uppercase hex and malformed ones, through every method that writes each of the **ten** families (`score`, `block`, `budget`, `cycle`, `pause`, `reentry-claim`, `watch`, `watch-meta`, `distinct`, `distinct-meta`) give the same physical keys, values and results with E1 selected as with it unselected, and never reach the E1 prefix.
 - AC-6 per-family differential on the real store: the same call sequence (score, block, budget, watch, cycle and pause with a previous key, lifecycle mutation, punishment lifecycle block, post-punishment claim, watch rotation) runs once on the store with v1 keys and once on its E1 view with E1 keys; all eight E1 families are written, every result is identical, and the stored values and minute-rounded expiries are identical per family. This is the routing evidence the in-memory laboratory cannot give (its stores return themselves as the E1 view).
 - AC-7 ACL (ii) per layout: with `hset` granted by a Redis selector on one layout only, the request reaches the commit and receives `NOPERM`, and both layouts are unchanged, once with writes refused in E1 only and once in v1 only.
@@ -488,7 +488,7 @@ from V2 only because their K4/K5 input differs. The V2 account state that E1 rep
 - AC-6 budget rotation through the real composition (runtime over `RedisFullCapabilityStore`, known-device failures so both the K4 and the micro-cap budgets are in play): after a secret rotation and after a device-generation (fingerprint) rotation the rotated runtime seeds a Current budget key from the Previous one (count plus the request's one, the Previous epoch start kept), the Previous budget key is read and never written after a secret rotation, every account-scope budget key is under the selected prefix and none in the other layout, and the saved budget state is identical in both encodings. Routing the seed to the V2 store fails this test.
 - F295-02 (cancelled build): a build suspended inside a Host getter in a Fiber that is then destroyed releases the selection like a failed build (the cleanup is in `finally`, which a Fiber unwind runs and `catch (\Throwable)` does not); the encoding can be changed and the build then succeeds, for `build()` and for `buildOperationalReader()`.
 - F295-02 (switch during a build): a Host callback that selects the other encoding from inside a running `build()` is refused; the runtime keeps its encoding (K4 only under v1 for V2) and its reader agrees; if the only attempt fails, the selection is free again.
-- F295-02 (failed build): after a DEC-041 provider mismatch fails `build()` or `buildOperationalReader()`, either encoding can still be selected; the first successful build fixes it, and a failing outer build does not undo what a nested successful build fixed.
+- F295-02 (failed build): after a DEC-040 provider mismatch fails `build()` or `buildOperationalReader()`, either encoding can still be selected; the first successful build fixes it, and a failing outer build does not undo what a nested successful build fixed.
 - F295-01/F295-02: a copy of a store with an existing view gets its own view and a cancelled request leaves neither layout written, on the original and on the copy; the encoding cannot change after the first build, from either order of runtime and reader, and the reader sees what the runtime wrote.
 - AC-8: the existing suites for V2 unchanged.
 
@@ -496,4 +496,4 @@ from V2 only because their K4/K5 input differs. The V2 account state that E1 rep
 
 ## 13. G1 acceptance boundary
 
-The accepted G1 design and correction are on #284 comments 7156192985, 7156743430 and 7156769415. Required G1 evidence included: sole-E1 public writer/direct construction/reader, unchanged E1 vectors and G1 Set B/C boundaries, closed helper injection and explicit clock roles, actual-view capability and ownership checks, stable handle handoff, failed/nested/cancelled builds, snapshot adoption, Current/Previous budget/lifecycle rotation, plain-string root compatibility in all ten families, both-layout atomicity/ACL/expiry/lost replies on PHP32/64, unsupported V2 transition, and comparative performance. Existing applicable suites, archive detectors and external Composer consumer verification remain required. Current results belong to the implementation PR's exact HEAD; historical #295 PASS is not G1 PASS. Subsequent G2 non-account canonical framing amendments to Set B outer preimages and Set C K1–K3/IPv6/simple keys are governed by [DEC-047](decisions/DEC-047_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md).
+The accepted G1 design and correction are on #284 comments 7156192985, 7156743430 and 7156769415. Required G1 evidence included: sole-E1 public writer/direct construction/reader, unchanged E1 vectors and G1 Set B/C boundaries, closed helper injection and explicit clock roles, actual-view capability and ownership checks, stable handle handoff, failed/nested/cancelled builds, snapshot adoption, Current/Previous budget/lifecycle rotation, plain-string root compatibility in all ten families, both-layout atomicity/ACL/expiry/lost replies on PHP32/64, unsupported V2 transition, and comparative performance. Existing applicable suites, archive detectors and external Composer consumer verification remain required. Current results belong to the implementation PR's exact HEAD; historical #295 PASS is not G1 PASS. Subsequent G2 non-account canonical framing amendments to Set B outer preimages and Set C K1–K3/IPv6/simple keys are governed by [DEC-046](decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md).

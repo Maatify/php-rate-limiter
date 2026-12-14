@@ -342,7 +342,7 @@ class StatefulInMemoryCorrelationStore implements \Maatify\RateLimiter\Repositor
         );
     }
 
-    /** Equal logical keys are one ordinary WATCH mutation; distinct Previous stays read-only (DEC-052). */
+    /** Equal logical keys are one ordinary WATCH mutation; distinct Previous stays read-only (DEC-051). */
     public function incrementWatchFlagAcrossRotation(
         string $currentKey,
         string $previousKey,

@@ -3,7 +3,7 @@
 ## بيانات المعيار
 
 - **Standard ID:** `std-ai-collaboration-workflow`
-- **Standard Version:** `13.0.0`
+- **Standard Version:** `14.0.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 - **اللغة المعتمدة:** العربية.
 - **مالك المعيار:** مالك المشروع.
@@ -39,7 +39,7 @@
 
 يجب أن يحقق `AGENTS.md` الجذري ثلاثة أمور فقط فيما يخص هذا المعيار:
 
-1. إلزام الوكيل بقراءة هذا الملف كاملًا قبل التخطيط أو التنفيذ أو المراجعة.
+1. إلزام الوكيل بحل المصدر الحاكم من AGENTS/manifest/pin والقرارات ACTIVE المنطبقة، وقراءة core role/authority وعقود الانطباق والمقاطع اللازمة بمعناها الكامل، وحفظ applicable set المتراكم؛ لا يُسقط شرط انطباق بسبب جهل الوكيل به، ولا يُستبدل الأصل بـsummary، ولا يُخفف coverage الإصدار الصارم.
 2. تحديد قواعد أو استثناءات خاصة بالمشروع.
 3. تحديد أي `AGENTS.md` إضافية تنطبق على مسارات بعينها.
 
@@ -153,7 +153,7 @@
 - كشف التعارضات والملفات المشتركة قبل بدء التنفيذ.
 - اختيار المنفذ المناسب.
 - كتابة توجيه تنفيذي مغلق الحدود وبالحد الأدنى الكافي من المعلومات، مع اختبار ضرورة كل سطر وسلامة تسليم artifact المفوضة وفق §8.6 قبل إرسالها.
-- مراجعة الكود أو التوثيق، والـ diff أو الـ staged patch، والـ checks، والـ PR بنفسه قبل قبول أي ناتج عندما تكون هذه العناصر متاحة.
+- مراجعة الكود أو التوثيق، والـ diff من PR الفعلية على GitHub، والـ checks، والـ PR بنفسه قبل قبول أي ناتج؛ تحقق المنفذ المحلي إلزامي قبل Commit، ولا يُعرض Staged patch على Lead بوصفه مرجع مراجعة قبل Commit.
 - رفض الناتج أو طلب تعديله إذا خالف الواقع أو العقود أو النطاق، حتى لو ادعى تقرير المنفذ نجاحه.
 - الحفاظ على عنوان ووصف الـ PR كـcurrent-state resume surface دقيقة وفق §3.2.5 عند توفر الصلاحية، وتصحيحها كلما تغيّرت الحالة المادية للـPR.
 - ضمان أن أي governed work branch غير افتراضية تُنشر على GitHub تحصل على PR صحيحة كجزء من publication handoff وفق §6.3 وPhase Stack، وألا يستمر العمل على remote branch بلا PR.
@@ -233,6 +233,8 @@ Lead personal repository implementation
 
 كل PR نشطة تستخدم كـexecution أو review أو integration boundary يجب أن تبقى **current-state resume surface** دقيقة وقابلة للاستئناف. المساعد القائد مسؤول عن أن يستطيع Lead جديد فهم الحالة الحالية من GitHub والمستودع والمراجع authoritative دون مطالبة مالك المشروع بإعادة سرد سياق المحادثة السابقة.
 
+لكل معلومة مادية موقع canonical واحد: Issue owner يحمل الهدف والقرارات والتعيين والحالة المهمة الحالية (ما لم تُفتح PR)؛ بعد فتح PR تحتفظ Issue بالهدف والقرارات المقفلة وإحالة للعمل/الحالة، ولا تُكرَّر فيها تقارير التنفيذ أو snapshots التنفيذية؛ PR owner يحمل التنفيذ والمراجعة والحالة الحالية والتكامل؛ Epic عند الحاجة فهرس أعمال ومرجع استئناف مجمع، لا نسخ لمحتوى الفروع. لا تُكرَّر معلومة في موقعين قد يتعارضان.
+
 يكون حجم الوصف متناسبًا مع المهمة، لكنه يحتفظ بما ينطبق ماديًا من:
 
 - الهدف والـScope المغلق.
@@ -241,13 +243,15 @@ Lead personal repository implementation
 - حالة التنفيذ/المراجعة/التكامل الحالية.
 - exact reviewed أو accepted HEAD عندما توجد.
 - blockers أو Owner Decisions غير المحسومة عندما توجد.
-- الخطوة الصحيحة التالية والسلطة التي تملكها.
+- الخطوة الصحيحة التالية والسلطة التي تملكها وأي actor ستتحرك بعدها.
 
-وصف الـPR هو **mutable current-state snapshot** وليس historical diary. تُحدّث الحالة فيه in-place كلما تغيّر الواقع، ولا تُنسخ داخله قواعد هذا المعيار أو Phase Stack العامة؛ يكفي reference إلى المصدر canonical مع إبقاء task-specific state والحدود فقط.
+يجب أن تكون هذه المعلومات كافية لاستئناف العمل من GitHub في أي مرحلة دون مطالعة Chat.
+
+وصف الـPR وسجل Issue (قبل PR أو بعدها) كلاهما **mutable current-state snapshot** وليس historical diary. تُحدَّث الحالة in-place كلما تغيّر الواقع؛ لا تُنسخ داخله قواعد هذا المعيار أو Phase Stack العامة؛ يكفي reference إلى المصدر canonical مع إبقاء task-specific state والحدود فقط. لا تُكرَّر snapshots السابقة بين السجلات.
 
 أما التاريخ التنفيذي فيبقى داخل GitHub timeline: commits وdiffs وreview threads وmaterial PR comments وchecks وmerge events. قبل تصنيف PR بأنها جاهزة لـOwner-authorized Merge يجب أن تكون نتيجة Direct Lead Acceptance على exact accepted HEAD قابلة للاسترجاع تاريخيًا من الـPR. وإذا غيّرت remediation حالة سبق قبولها أو رفضها، تسجل نتيجة الـFresh Review الجديدة للحالة المتراكمة بدل إعادة كتابة milestone التاريخية السابقة.
 
-إذا احتوت نفس Work Branch/PR على عدة Work Units أو logical milestones متتابعة، فلا ينتظر المساعد القائد نهاية الـPR لتوثيقها جميعًا دفعة واحدة. قبل بدء Work Unit التالية، يجب أن تكون Acceptance/Lead Review للوحدة المكتملة قابلة للاسترجاع تاريخيًا على exact HEAD الخاصة بها، وأن يُحدّث وصف الـPR من حالة الوحدة المكتملة إلى current state والخطوة التالية وفق transition gate المملوك لـPhase Stack. لا تجعل هذه القاعدة كل micro-step Work Unit مستقلة ولا تفرض PR جديدة.
+إذا احتوت نفس Work Branch/PR على عدة Work Units أو logical milestones متتابعة، فلا ينتظر المساعد القائد نهاية الـPR لتوثيقها جميعًا دفعة واحدة. عند حد هندسي حقيقي وفق Phase Stack (وليس بعد كل رقم Work Unit)، تكون Acceptance/Lead Review للمجموعة المكتملة قابلة للاسترجاع تاريخيًا على exact HEAD الخاص بها، ويُحدَّث وصف الـPR إلى current state والخطوة التالية. تُصرَّح حدود الـBatch الداخلية المترابطة ضمن نطاق مصرح موحد في توجيه التفويض ولا تُعامَل كـWork Units مستقلة؛ يحدد Phase Stack §2.4 متى تكون Acceptance مطلوبة. لا تفرض هذه القاعدة PR جديدة ولا تجعل كل micro-step مستقلة.
 
 يحافظ السجل على high signal: لا يلزم comment لكل command أو progress update أو micro-fix أو إعادة نسخ تقرير Executor لا يغير scope أو decision أو review/integration state. وإذا احتاج claim تاريخي مادي إلى تصحيح لاحق، يضاف تصحيح جديد يحدد الحقيقة المصححة بدل تعديل التاريخ ليبدو كأن الخطأ لم يقع.
 
@@ -255,11 +259,15 @@ Lead personal repository implementation
 
 إذا لم تتوفر للمساعد القائد صلاحية فعلية لتحديث PR metadata المطلوبة، يعرض discrepancy صراحة ولا يدعي اكتمال resume-state reconciliation حتى يصححها actor مخول.
 
-عند تغير chat أو session أو executor، يبدأ الاستئناف من PR الحالية وGitHub timeline والـremote refs والكود/التوثيق والمراجع authoritative. Chat أو Memory أو تقرير Executor أدوات discovery فقط وليست بديلًا عن هذا السجل.
+**تسجيل القرارات والتكليفات قبل الاعتماد عليها:** يُسجَّل المساعد القائد القرارات المادية الصادرة عن مالك المشروع وتكليفات Lead الملزمة السارية (سواء صدرت قبل PR أو أثناءها) **قبل بدء العمل المعتمد عليه** في Issue المالكة أو PR القائمة، بصورة قابلة للاسترجاع مع تمييز actor والسلطة (مالك/Lead/Executor) وإحالة دقيقة. في حالة pre-PR يُسجَّل في Issue المرتبطة بالعمل. لا تُكرَّر مكالمات Chat العادية أو progress updates؛ فقط القرارات المادية والتكليفات الملزمة ذات الأثر على تنفيذ أو قبول العمل. لا يغني هذا التسجيل عن Durable Decision Record المطلوب عند انطباقه وفق Decision Governance.
+
+عند تغير chat أو session أو executor، يبدأ الاستئناف من السجل الساري (Issue قبل PR، PR عند وجودها) والـGitHub timeline والـremote refs والكود/التوثيق والمراجع authoritative؛ يُصالَح أي اختلاف في الحالة قبل الاستمرار ولا يُدَّعى تسليم أو قبول غير منشور. Chat أو Memory أو تقرير Executor أدوات discovery فقط وليست بديلًا عن هذا السجل. المرجع canonical لمراجعة المساعد القائد المباشرة هو PR الفعلية على GitHub؛ لا يُقبل Lead Acceptance من staged patch محلية قبل Commit.
 
 لكي يكون هذا العقد متاحًا لكل published governed work branch، تطبق قاعدة `DEC-017` المركزي لمستودع `Maatify/php-engineering-standards` (سجل `PUBLISHED_GOVERNED_WORK_BRANCH_REQUIRES_PR_DECISION.md`، وليس قرارًا محليًا للمستهلك): branch محلية غير منشورة قد توجد أثناء الإعداد والتنفيذ المحلي، لكن أي non-default work branch تُنشر إلى GitHub يجب أن ترتبط بالـPR الصحيحة ضمن نفس publication handoff قبل استمرار governed execution. لا تفرض هذه القاعدة PR جديدة إذا كانت branch مرتبطة بالفعل بـPR صحيحة قائمة.
 
-### 3.2.6 Lead-owned Merge-Ready PR Flowchart
+### 3.2.6 Lead-owned PR Metadata وMerge-Ready Flowchart
+
+المساعد القائد يملك عنوان الـPR ووصفها ويحدّثهما مباشرة بوصفه Lead، وليس هذا حكرًا على Jules أو أي executor. إذا لم تكن له صلاحية التعديل المباشر يُكشف ذلك صراحة ويُنسَّق مع actor مخول (Lead أو Owner) دون إرجاع الـExecutor إلى دورة Commit/CI لمجرد metadata؛ تصحيح metadata وحدها لا يستوجب Commit جديدًا.
 
 عندما يكتمل النطاق الفعلي للـPR، وتنجح Direct Lead Acceptance على exact accepted remote HEAD، وتصبح الـPR صالحة للعرض على المالك بوصفها `READY FOR MERGE`، يكون المساعد القائد مسؤولًا عن تقييم الحاجة إلى Flowchart داخل وصف الـPR وإعداده وتحديثه، إذا كان التغيير المنفذ يتضمن Workflow أو Behavior أو Integration Flow يستفيد فعليًا من الرسم.
 
@@ -288,6 +296,8 @@ Lead personal repository implementation
 7. **خطة الدليل:** كيف سيثبت التنفيذ تحقق النتيجة وعدم الإضرار بالقائم، بما يناسب نوع العمل. يملك `TESTING_STANDARD.md` انطباق الاختبارات ونوعها؛ ولا يُشترط هنا reproduction سابق أو اختبار فاشل مسبق (RED) لعمل لا يصلح عيبًا مرصودًا.
 8. **قرار المالك:** أي Material Decision وفق §3.2.1 تُعرض على المالك بأدلتها وبدائلها، ولا تُنقل إلى المنفذ.
 
+**ما يُنقل إلى تعليمات التفويض:** يُحقق المساعد القائد المحاور المنطبقة بنفسه من المصادر، وينقل إلى الـPrompt المفوضة وفق §8.1/§8.4 (minimum-sufficient) ما يغيّر التنفيذ أو النطاق أو التحقق فعلًا: القرارات ACTIVE الحاكمة المنطبقة، والـinvariants الضرورية، والإحالات authoritative المطلوبة. لا تُضمَّن أدلة المحاور كاملة؛ يُكمل التحقق عند كل تغيير مادي في الاهتمام لا مع كل وحدة.
+
 **تفعيل مسار كان مرفوضًا أو غير قابل للوصول (مشروط بالمخاطر):** عندما يجعل التغيير المقترح، مثل تعديل validation أو acceptance أو routing أو scheduling، حدثًا أو عملية كانت مرفوضة أو مكبوتة أو غير قابلة للوصول قابلةً للوصول، وكان لذلك المسار آثار لاحقة مادية تغيّر الحالة أو تُحدث أثرًا تجاريًا، يشمل المحوران 4 و7 قبل إعلان جاهزية التغيير المفعِّل:
 
 - الآثار اللاحقة المادية التي يصبح المسار قادرًا على إحداثها؛
@@ -296,7 +306,7 @@ Lead personal repository implementation
 
 نجاح نقطة دخول بديلة لا يثبت تكافؤ كل الآثار. ما لا يثبت بالدليل يبقى `UNRESOLVED` وفق §5.2.1، ويشترط الـLead قبل التفعيل دليلًا مناسبًا وفق `TESTING_STANDARD.md` أو تحقيقًا تشخيصيًا محدود النطاق والصلاحية. لا تنطبق هذه الفقرة على تغيير لا يفتح مسارًا كهذا، ولا تفرض call graph أو matrix أو artifact لكل PR، ولا تحدد تقنية أو مجالًا بعينه.
 
-يُنقل إلى الـPrompt المفوضة ما يغيّر التنفيذ أو النطاق أو التحقق أو القرارات المقفلة فقط وفق §8، ويظل هذا التحقق مسؤولية الـLead وليس تسليمًا للمنفذ.
+يُفوَّض Batch من Work Units مترابطة ضمن نطاق مصرح به موحد دون تكرار هذا التحقق الثماني لكل Unit ضمن الـBatch؛ يثبت المساعد القائد المحاور المنطبقة على الـBatch ككل. التحقق outcome-based لا unit-count based.
 
 لا ينشئ هذا القسم ملكية بديلة: توقيت Branch وPR والتكامل مملوك لـPhase Stack، وانطباق الاختبارات والأدلة لـTesting Standard، وسجلات القرارات لـDecision Governance، وPR Flowchart عند الجاهزية لـ§3.2.6 و`DEC-034` المركزي لمستودع `Maatify/php-engineering-standards` (سجل `LEAD_OWNED_MERGE_READY_PR_FLOWCHART_DECISION.md`، وليس قرارًا محليًا للمستهلك). ولا يمنع هذا القسم تحقيقًا تشخيصيًا محدودًا ولا يقيّد استخدام الرسوم التوضيحية ولا نوعها.
 
@@ -429,6 +439,8 @@ Jules لا يقرر سياسة أو معمارية من نفسه، ولا يحو
 - gaps أو phases غير المشمولة.
 
 رؤية مشكلة جانبية لا تمنح صلاحية إصلاحها.
+
+التفويض outcome-based لا قائمة ملفات: يجوز تعديل التوابع اللازمة المملوكة ضمن نفس النتيجة المصرح بها دون توسيع مادي للنطاق أو تجاوز منع صريح أو قرار Owner. التابع المكتشف أثناء التنفيذ يُدرج ضمن النطاق المُبلَّغ ولا يُعامَل كـ unexpected path يستوجب إيقاف العمل.
 
 ## 5.6 لا توسع دون قرار
 
@@ -611,12 +623,11 @@ git push --force-with-lease
 
 ## 6.6 بوابة Review Staging
 
-قبل Review Staging يجب عرض:
+قبل Review Staging يُشغّل المنفذ أوامر التحقق التالية ويتحقق من نتائجها:
 
 ```bash
 git status --short
 git diff --name-status
-git diff --stat
 git diff --check
 git diff --cached --name-status
 ```
@@ -629,7 +640,7 @@ git diff --cached --name-status
 git add -- path/to/file-one path/to/file-two
 ```
 
-بعد Review Staging يجب عرض:
+بعد Review Staging يُشغّل المنفذ أوامر التحقق الذاتي التالية ويتحقق من نتائجها:
 
 ```bash
 git status --short
@@ -637,13 +648,13 @@ git diff --cached --name-status
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-git diff --name-status
-git diff --stat
 ```
 
-الـ `git diff --cached` هو مرجع الـ patch الكاملة للمراجعة بعد staging. وجود unstaged changes بعده يجب تفسيره، ولا يجوز إخفاؤه.
+`git diff --cached` إلزامي للتحقق الذاتي للمنفذ من اكتمال الـpatch المُضافة (بما يشمل الملفات الجديدة والمحذوفة والمعدلة) قبل Commit؛ لا يُرسَل إلى Lead بوصفه مرجع مراجعة كاملة. وجود unstaged changes بعد الـ staging يجب تفسيره، ولا يجوز إخفاؤه. لا يُتطلب نسخ المخرجات الكاملة؛ يكفي إثبات موجز بالنتيجة ومرجع بالـchecks التي نُفّذت فعليًا.
 
-إذا كان Commit مسموحًا، تُراجع نفس بوابة الـ staged scope مباشرة قبل تنفيذه. إذا لم يكن Commit مسموحًا، تظل الملفات local وstaged وuncommitted للمراجعة.
+وصول الـ Lead إلى diff التفصيلي الكامل هو عبر GitHub PR بعد Commit وPush وفق §13.1.3.
+
+إذا كان Commit مسموحًا، تُراجع نفس بوابة الـ staged scope مباشرة قبل تنفيذه. إذا لم يكن Commit مسموحًا، تظل الملفات local وstaged وuncommitted.
 
 ## 6.7 منع التكدس وإدارة جولات التصحيح
 
@@ -798,6 +809,8 @@ detect conflicts / unresolved governance
 continue only when authoritative context is coherent
 ```
 
+عند استخدام Operational Skills، تُختار الإجراءات وفق دور الوكيل والـConcern والحد الحالي. تُقرأ مراجعها canonical المنطبقة قبل الخطوة التي تحكمها، ويُحمل applicable set المتراكم عند الاستئناف والـremediation. إذا تعذر إتاحة مرجع أو قدرة لازمة لتقييم خطوة مادية، تُعالج الخطوة وفق §5.8 و§5.8.1.
+
 يظل تحديد semantic applicability للقرارات والمعايير، والحكم على compliance أو architecture quality أو finding materiality، مسؤولية الـAgent/Lead وفق العقود canonical؛ لا تستبدله أداة ميكانيكية أو ذاكرة أو Chat history.
 
 ### حد Adoption في المهمة الهندسية العادية
@@ -833,73 +846,21 @@ Manifest Validation
 
 استبدال Session/Agent أو الاستئناف بعد فقدان السياق يعيد بناء الحالة من repository/GitHub والمصادر authoritative ثم ينفذ المصالحة قبل الاستمرار، ولا يعتمد على model memory أو ملخص سابق وحده. وبعد remediation مادية، تعاد المصالحة على الحالة المتراكمة قبل قبولها. ولا تستبدل هذه المصالحة عقد `Mandatory Pre-Release Strict Lead Acceptance` في §13.1.2 عندما يكون حد RC/Stable منطبقًا.
 
-## المرحلة 1 — إعادة بناء الحالة الحالية
+### استعادة الحالة والتكليف
 
-يجمع المساعد القائد:
+يجمع المساعد القائد: latest base SHA، حالة PRs ذات الصلة، المصادر authoritative الحالية، gaps المفتوحة والمغلقة، الملفات المتوقع تداخلها. يختار المهمة وفق الأولوية والتبعيات والمخاطر وعدم التداخل وقابلية المراجعة (§§3، 5). يتحقق من ملاءمة المنفذ وحدود التكليف قبل إرساله. المساعد القائد لا ينفذ إلا بتكليف صريح. يُكتب Prompt بالحد الأدنى الكافي وتُسلّم كـartifact واحدة وفق §8.6؛ وفي مهام Jules يُطبق إعداد الـSession خارج الـPrompt وفق §6.7.
 
-- latest base SHA.
-- حالة PRs ذات الصلة.
-- المصادر authoritative الحالية.
-- gaps المفتوحة والمغلقة.
-- الملفات المتوقع تداخلها.
+### التنفيذ والتحقق الذاتي والنشر
 
-## المرحلة 2 — اختيار المهمة التالية
+المنفذ يعمل داخل الحدود فقط (§6). تُشغّل الأوامر المطلوبة فعليًا ويتحقق من صحة التنفيذ مقابل acceptance criteria: السلوك المطلوب، git diff --check نظيف، checks المنطبقة ناجحة، والتغييرات محصورة في نطاق النتيجة المصرح بها بما يشمل التوابع اللازمة المملوكة. تقرير المنفذ دليل يُراجع وليس قرار قبول. لا Lead Review قبل Executor Commit؛ المرجع canonical للمراجعة هو PR الفعلية على GitHub وفق §13.1.3. يطبق المنفذ §13.1.4 على أي finding مؤكدة خارج النطاق يكتشفها أثناء التنفيذ. بعد التحقق تُضاف ملفات المهمة الصريحة فقط إلى staging وفق Review Staging. Commit/Push/PR تحدث وفق صلاحيات التوجيه؛ نشر governed work branch جديدة لا يكتمل قبل وجود PR صحيحة لها وفق `DEC-017`. كل GitHub Merge يحتاج Owner authorization منفصلة. نشر Jules وPublish Branch/PR يخضعان لـ§6.7.
 
-يتم الاختيار وفق:
+### مراجعة PR المباشرة وتصحيح مانع للقبول
 
-1. الأولوية.
-2. التبعيات.
-3. المخاطر.
-4. عدم التداخل.
-5. قابلية المراجعة والـ rollback.
+المرجع canonical للمراجعة هو PR الفعلية على GitHub؛ يراجع المساعد القائد accumulated diff من GitHub PR (§13). لا يُعتمد تقرير المنفذ أو ادعاء نجاحه وحده. تشمل المراجعة scope وdiff وbase freshness والchecks والthreads وفق §3.2.5. التصحيحات الضرورية لقبول هذا العمل تُعالج على نفس PR وتستوجب Fresh Full Review وفق §13 وPhase Stack. الملاحظات المستقلة عن هذا القبول تُعالج كـfollow-up منفصل (§7 — قرار القبول والمصالحة) ولا تُخلط بتصحيحات الـblocking. قبل إعلان الجاهزية: تثبيت exact remote HEAD، تحديث الوصف بالحالة الفعلية، تسجيل قبول الـLead في GitHub timeline بصورة قابلة للاسترجاع. بعد مهمة Jules الناجحة يثبّت المساعد القائد عنوان ووصف PR من الحالة الفعلية؛ ملاحظات Lead/PR على نفس المهمة عبر `@jules` وفق §11.1؛ CI remediation التابعة للمهمة وفق §11.4. عند التكدس أو فقدان الاستيعاب يُطبق مسار الاستعادة في §6.7. بعد إنشاء أي PR تُراجع base وhead وmerge-base وchanged files؛ يُصلح خطأ الbase من نفس head branch عند صحة ancestry.
 
-## المرحلة 3 — تحديد المنفذ
+### قرار القبول والدمج والمصالحة
 
-- يحدد التوجيه الفعلي للمشروع أو المرحلة أو المهمة أو قرار مالك المشروع المنفذ لكل مكوّن، ولا يفترض نوع المنفذ من نوع العمل وحده.
-- يتحقق المساعد القائد من ملاءمة المنفذ وحدود التكليف قبل إرساله، ولا يمنحه ذلك صلاحية تقرير السياسة أو المعمارية.
-- المساعد القائد لا ينفذ داخل المستودع إلا بتكليف صريح، وتبقى مسؤوليته الهندسية والمراجعة المباشرة قائمة سواء نفذ غيره أو نفذ هو بتكليف.
-
-## المرحلة 4 — بناء التوجيه وتجهيز مسار التنفيذ
-
-يُكتب Prompt بالحد الأدنى الكافي، وتُسلّم الـPrompt المفوضة المكتملة كـartifact واحدة وفق §8.6. وفي مهام Jules يُطبق إعداد الـ Session خارج الـ Prompt وفق القسم `6.7` مع إبقاء expected state والتحقق منها داخل artifact نفسها.
-
-## المرحلة 5 — التنفيذ
-
-المنفذ يعمل داخل الحدود فقط.
-
-## المرحلة 6 — التحقق وReview Staging
-
-تُشغّل الأوامر المطلوبة فعليًا. بعد نجاح التحقق، تُضاف ملفات المهمة الصريحة فقط إلى الـ staging وفق بوابة Review Staging، ما لم يمنع التوجيه ذلك صراحة.
-
-## المرحلة 7 — مراجعة المساعد القائد
-
-لا يُعتمد تقرير المنفذ أو ادعاء نجاحه وحده. يراجع المساعد القائد بنفسه الكود أو التوثيق، والـ diff أو الـ staged patch، والـ checks، والـ PR والمراجع المعتمدة ذات الصلة قبل قبول الناتج، ويرفضه أو يطلب تعديله عند وجود مخالفة.
-
-أي Independent أو Separate Final Review مختارة وفق الـrisk تضيف طبقة تحقق مستقلة ولا تحل محل هذه المراجعة المباشرة.
-
-يطبق المساعد القائد في هذه المراجعة §13.1.3 على صلاحية Verification Evidence للمحتوى النهائي، و§13.1.4 على أي finding مؤكدة خارج النطاق.
-
-## المرحلة 8 — Commit وPush وPR
-
-تحدث وفق صلاحيات Git المحددة في التوجيه. Commit وPush وفتح PR صلاحيات مستقلة على مستوى actor authority، لكن نشر governed work branch جديدة إلى GitHub لا يكتمل كـworkflow state قبل وجود PR صحيحة لها وفق `DEC-017` المركزي لمستودع `Maatify/php-engineering-standards` (سجل `PUBLISHED_GOVERNED_WORK_BRANCH_REQUIRES_PR_DECISION.md`، وليس قرارًا محليًا للمستهلك) وPhase Stack. إذا لم يملك المنفذ صلاحية فتحها، ينهي الناشر الـPush ويحوّل handoff فورًا إلى المساعد القائد لفتح PR قبل استمرار التنفيذ. أما كل GitHub Merge فيحتاج Owner authorization صريحة منفصلة. كل تصحيح بعد Commit يُضاف في Commit جديد. نشر Jules واختيار Publish Branch أو Publish PR يخضعان للقسم `6.7`.
-
-## المرحلة 9 — مراجعة PR وmetadata handoff
-
-تشمل scope وdiff وbase freshness والـchecks والـthreads، ويطبق المساعد القائد عقد current-state/resume في §3.2.5. قبل عرض PR بوصفها جاهزة للدمج، يثبت exact remote HEAD التي راجعها، ويجعل الوصف يعكس الحالة الحالية الفعلية، ويسجل نتيجة القبول على تلك الـHEAD في GitHub timeline بصورة قابلة للاسترجاع تاريخيًا. وإذا انطبق §3.2.6 يعد الـFlowchart أو يحدّثه في الوصف بعد ثبوت القبول وقبل إعلان الجاهزية.
-
-بعد مهمة Jules الناجحة، يتولى المساعد القائد تثبيت العنوان والوصف النهائيين للـPR من الحالة الفعلية. تستمر التصحيحات اليدوية الطبيعية داخل نفس PR. في مهام Jules تُرسل ملاحظات Lead أو PR على نفس المهمة عبر top-level PR conversation comment أو Reply عادي داخل نفس PR بمنشن صريح `@jules` وفق القسم `11.1`. أما task-scoped automatic CI remediation التابعة للمهمة نفسها فتتبع lifecycle §11.4 ولا تحتاج comment يدويًا منفصلًا لكل دورة. عند التكدس أو فقدان الاستيعاب يُطبق مسار الاستعادة في القسم `6.7`.
-
-بعد إنشاء أي PR تُراجع `base` و`head` و`merge-base` و`changed files`. يُصلح خطأ الـbase من نفس head branch فقط عندما تكون ancestry صحيحة؛ أما branch المبنية من مصدر خاطئ فتُستبدل بbranch جديدة من المصدر الصحيح.
-
-بعد أي Owner-authorized Merge، تنفذ metadata/state reconciliation المنطبقة وفق §3.2.5 وPhase Stack قبل اعتبار الـexecution chain جاهزة للانتقال إلى عمل متتابع أو معتمد تالٍ.
-
-## المرحلة 10 — قرار الدمج
-
-مالك المشروع هو صاحب القرار النهائي.
-
-## المرحلة 11 — follow-up
-
-تُعالج الملاحظات داخل Work Unit أو Work Branch المفتوحة إن كانت تخص Acceptance الخاصة بها، أو تُجمع في Consolidated Required-Fix Component/Batch عند الحاجة إلى تغيير مستقل. يحدد Phase Stack طريقة إدخالها إلى حدود التكامل والـGates المنطبقة؛ ولا تستخدم Follow-up لتجاوز Acceptance أو إخفاء فشل أو تعارض مثبت.
+مالك المشروع هو صاحب القرار النهائي. بعد Owner-authorized Merge، تنفذ metadata/state reconciliation المنطبقة وفق §3.2.5 وPhase Stack قبل اعتبار execution chain جاهزة للانتقال إلى عمل متتابع أو معتمد تالٍ. الملاحظات المستقلة تُعالج داخل Work Unit/Branch المفتوحة إن كانت تخص Acceptance الخاصة بها، أو تُجمع في Consolidated Required-Fix Component/Batch. يحدد Phase Stack طريقة إدخالها إلى حدود التكامل والGates؛ لا تُستخدم Follow-up لتجاوز Acceptance أو إخفاء فشل أو تعارض مثبت.
 
 ---
 
@@ -919,6 +880,8 @@ Manifest Validation
 8. **Permissions:** صلاحيات Branch وCommit وPush وPR وlocal Git وGitHub Merge كل منها على حدة.
 9. **Stop conditions:** الحالات التي توقف التنفيذ دون تخمين أو fallback.
 10. **Delivery shape:** شكل التسليم أو التقرير أو staged state المطلوبة.
+
+عند استخدام Operational Skills، يحدد الـLead صراحةً داخل التكليف نفسه أسماء الـSkills اللازمة، والمراجع المحلية الموثوقة بأقسامها عند الحاجة، والمرحلة التي تُستخدم فيها. يظل هذا التوجيه متناسبًا مع §8.4، ويعمل بالقراءة الصريحة لمسار الـSkill عند غياب الاكتشاف الأصلي. تطبيق العقود المنطبقة واجب سواء توفرت Skills أم لا.
 
 توجد النواة والتعليمات التشغيلية المادية الخاصة بالمهمة داخل artifact المفوضة الواحدة وفق §8.6، بما فيها required sequencing constraints عند الانطباق.
 
@@ -1059,18 +1022,9 @@ Authorized remote/source identified
 
 هذا العقد role/environment aware: Jules source-context preparation ليست Local Executor baseline refresh. يثبت الـLead latest authorized remote source، ثم يختار Repository/Starting branch خارج الـPrompt وفق §6.7؛ تحتوي artifact expected repository/branch/SHA والتحقق والتوقف. لا يطبق local switch refresh model لتغيير Jules Source Context داخل الجلسة.
 
-### اختبار النسخ إلى جلسة جديدة
+### اختبار Self-Containment
 
-قبل التسليم يطبّق الـLead الاختبار التالي:
-
-```text
-Copy only the delivered prompt artifact
-→ place it in a fresh delegated session
-→ every material operational instruction required for the task remains available
-→ authorized baseline-acquisition path remains available when executor-owned
-```
-
-إذا احتاج التنفيذ الصحيح إلى استرجاع instruction مادية من كلام خارج artifact، فالتسليم **NON-COMPLIANT**. تبقى قراءة authoritative references المحددة داخلها مسموحة وفق هذا القسم، ولا يعفي نجاح اختبار النسخ من §8.3 و§8.4.
+قبل التسليم يثبت الـLead أن artifact المكتملة self-contained بالتحقق المفاهيمي: كل instruction مادية لازمة للتنفيذ الصحيح موجودة داخلها، ومسار baseline-acquisition المصرح به متضمن عند ملكية المنفذ له. إذا احتاج التنفيذ الصحيح إلى استرجاع instruction مادية من كلام خارج artifact، فالتسليم **NON-COMPLIANT**. لا يتطلب هذا الاختبار تنفيذًا فعليًا في جلسة جديدة وفق `DEC-072` (يُحلّ محل `DEC-026` كليًا؛ التغيير الموضوعي الوحيد هو إزالة خطوة التنفيذ). تبقى قراءة authoritative references المحددة داخلها مسموحة وفق هذا القسم، ولا يعفي اجتياز هذا الاختبار من §8.3 و§8.4.
 
 ---
 
@@ -1118,7 +1072,7 @@ git diff --cached --name-status
 
 `{{EXACT_GOAL}}`
 
-النطاق:
+النطاق (القائمة المتوقعة للتعديل، لا حظر صريح على التوابع المملوكة اللازمة وفق §5.5؛ تُحدد actual paths عند staging وفق §6.6):
 - `{{OWNED_PATHS}}`
 
 خارج النطاق:
@@ -1153,7 +1107,7 @@ Acceptance:
 بعد التحقق:
 
 ```bash
-git add -- {{EXPLICIT_TASK_FILES}}
+git add -- {{EXPLICIT_TASK_FILES}}  # actual modified paths per §6.6; owned required dependencies included per §5.5
 git diff --cached --name-status
 git diff --cached --stat
 git diff --cached --check
@@ -1200,10 +1154,10 @@ git diff --cached --check
 
 `{{EXACT_GOAL}}`
 
-المسموح تعديله:
+النطاق المتوقع للتعديل (inventory مرجعية — لا يمنع توابع النتيجة المملوكة اللازمة وفق §5.5):
 - `{{ALLOWED_FILES}}`
 
-ممنوع:
+ممنوع صراحة:
 - `{{ONLY_RELEVANT_FORBIDDEN_SCOPE}}`
 
 الدقة المطلوبة:
@@ -1396,7 +1350,7 @@ CI green ≠ Lead Acceptance
 
 - تقرير المنفذ دليل يُراجع، وليس قرار قبول.
 - لا يصبح أي ناتج مقبولًا لمجرد وجود تقرير نجاح أو اجتياز بعض الـ checks.
-- Direct Lead Review هي canonical acceptance responsibility: يجب على المساعد القائد مراجعة الكود أو التوثيق، والـ diff أو الـ staged patch، والـ checks، والـ PR والمراجع authoritative ذات الصلة بنفسه قبل إعلان الجاهزية أو التوصية بالقبول.
+- Direct Lead Review هي canonical acceptance responsibility: يجب على المساعد القائد مراجعة الكود أو التوثيق، والـ diff من PR الفعلية على GitHub، والـ checks، والـ PR والمراجع authoritative ذات الصلة بنفسه قبل إعلان الجاهزية أو التوصية بالقبول. المرجع canonical للمراجعة الكاملة هو PR الفعلية على GitHub ( §7 — مراجعة PR المباشرة)؛ لا تُنشأ بوابة Lead review أو approval قبل Executor Commit (§13.1.3).
 - إذا خالف الناتج الواقع أو العقود أو النطاق أو الأدلة، يرفضه المساعد القائد أو يطلب تعديله، ولو كانت نتيجة المنفذ أو تقريره تدعي النجاح.
 - تقرير Executor ليس acceptance. تكون Independent أو Separate Final Review إضافية مشروطة بالـrisk أو حساسية التكامل، ولا تلغي مسؤولية المساعد القائد عن المراجعة المباشرة والقبول المشروط بالأدلة.
 - أي delegated reviewer يستلم Review Prompt وفق §8.5 و§8.6، ولا يحسم Owner-level Architecture أو Policy أو Ownership أو Applicability أو Versioning أو Merge decisions.
@@ -1411,7 +1365,9 @@ Fix verification != final acceptance review
 
 تراجع المراجعة مقابل أحدث base وHEAD، وتشمل accumulated diff كاملًا، والـarchitecture والـcontracts والـscope، وclaims التوثيق، والاختبارات والأدلة، والـCI/checks، وحالة release عند انطباقها، وكل remediation سابقة وأي تعارضات جديدة. لا تقتصر على آخر Commit أو patch أو ملف أو finding. تُراجع آثار تحرك base أو Integration Draft وفق topology وreconciliation rules في Phase Stack؛ ولا تنشئ هذه الفقرة مسارًا بديلًا لها.
 
-يجب أن يوضح evidence الحكم النهائي على الأقل: base ref وSHA، وHEAD ref وSHA، وأن الحالة المتراكمة كاملة روجعت، والـremediations التي أُخذت في الحسبان، والـchecks المتأثرة التي أُعيد تشغيلها، وحالة Full Applicable Integration Gate عند boundary المناسبة، والحكم النهائي. لا يفرض ذلك نموذج تقرير واحدًا أو ملفًا دائمًا جديدًا. بعد micro-fix يعاد تشغيل الـchecks المتأثرة حسب المخاطر؛ أما Full Applicable Integration Gate فتكون عند boundary ذات معنى وفق `GITHUB_PHASE_STACK_WORKFLOW_AR.md` و`CI_WORKFLOW_STANDARD.md`، ولا تعني المراجعة الكاملة إعادة مصفوفة CI المكلفة بعد كل تعديل صغير.
+يجب أن يوضح evidence الحكم النهائي على الأقل: base ref وSHA، وHEAD ref وSHA، وأن الحالة المتراكمة كاملة روجعت (بما يشمل الملفات الجديدة والمحذوفة والمعدلة كلها؛ ويتحقق المساعد القائد من عدم اقتطاع الـdiff/patches الواصلة من GitHub، ويستكمل من المصدر عند وجود truncation)، والـremediations التي أُخذت في الحسبان، واستقرار الـinputs ذات الصلة بمتطلبات continuation في §13.1.3/DEC-033 (لا تكفي مطابقة الـHEAD وحدها إذا تحرك الـbase أو تغيرت relevant inputs/contracts مادية)، والـchecks المتأثرة التي أُعيد تشغيلها، وحالة Full Applicable Integration Gate عند boundary المناسبة، والحكم النهائي. لا يفرض ذلك نموذج تقرير واحدًا أو ملفًا دائمًا جديدًا. بعد micro-fix يعاد تشغيل الـchecks المتأثرة حسب المخاطر؛ أما Full Applicable Integration Gate فتكون عند boundary ذات معنى وفق `GITHUB_PHASE_STACK_WORKFLOW_AR.md` و`CI_WORKFLOW_STANDARD.md`، ولا تعني المراجعة الكاملة إعادة مصفوفة CI المكلفة بعد كل تعديل صغير.
+
+انتهاك التزام ملزم (binding commitment) وفق `DEC-039` المنطبق المؤثر على قبول هذا الناتج يمنع Acceptance حتى لو كان الانتهاك محدودًا ظاهريًا؛ يُقيَّم وفق عقد DEC-039 ذاته لا بحجمه. لا يُخترع مانع لتفضيل أو عيب مستقل لا تأثير له على القبول.
 
 ### 13.1.2 Mandatory Pre-Release Strict Lead Acceptance
 
@@ -1434,7 +1390,7 @@ Resolve DECISIONS_INDEX / Applicable ACTIVE Decisions
 ↓
 Build Standards + Decisions → Review-Gate Coverage Matrix
 ↓
-Strict Gate-by-Gate Direct Lead Review
+Dependency-Aware Gate-by-Gate Direct Lead Review (DEC-071)
 ↓
 Final Standards / Decisions Reconciliation
 ↓
@@ -1502,7 +1458,7 @@ Material applicable instruction without review coverage
 - `UNRESOLVED` يعني evidence غير كافية أو contradiction غير محسومة، وهو blocking.
 - `N/A` لا يستخدم إلا عندما يثبت canonical applicability أو authoritative contract عدم الانطباق.
 
-أي `Material FAIL` أو `UNRESOLVED` يمنع استمرار Release Acceptance حتى الإغلاق والمراجعة اللازمة.
+أي `Material FAIL` أو `UNRESOLVED` يمنع إصدار Release Acceptance الكلية حتى الإغلاق والمراجعة اللازمة. وفق DEC-071، يجوز فحص البوابات المستقلة فعلًا عن concern الـFAIL أو UNRESOLVED بينما يُعالج؛ وبوابة ذات دليل authoritative كامل لعقدها الخاص وغير معتمدة على concern الـFAIL أو UNRESOLVED تستطيع الحصول على verdict فعلية (PASS/FAIL/N/A) دون انتظار concern غير ذات صلة، لكن هذا verdict ليس Release Acceptance كلية ولا يرفع الموانع القائمة. الفحص وحده بلا دليل authoritative كامل لا يمنح PASS.
 
 لا تكون المراجعة مجرد literal Standards compliance checklist؛ يجب أن يثبت الـLead معًا `Standards / Decision Compliance` و`Engineering / Contract Quality`. وبحسب applicability والـartifact الفعلية، تشمل المراجعة concerns المادية مثل architecture وscope وtopology، public contracts، runtime/domain semantics، persistence/concurrency/atomicity، failure boundaries، dependencies، source quality/static analysis/style، tests/integration/system evidence، consumer verification/examples، CI، documentation freshness، presentation/release-state truth، security/release artifacts، وhost validation عندما يطلبها الـcanonical owner. يمنع أي `Material Engineering Quality Defect` نتيجة `PASS` حتى لو لم يكن اقتباسًا حرفيًا من Standard.
 
@@ -1530,69 +1486,33 @@ CI green != Release Acceptance
 
 نجاح CI أو Gate منفردة أو تقرير Executor لا يكفي لإصدار Release Acceptance.
 
-#### Immediate Finding Triage and Early Corrective Remediation
+#### Immediate Finding Triage
 
 ```text
 Review Order != Remediation Execution Order
 ```
 
-يبقى ترتيب مراجعة الـGates صارمًا، لكن يجوز أن يكون ترتيب معالجة Findings `dependency-aware`. كل `material finding` تظهر أثناء أي Gate تخضع لـ`Immediate Finding Triage` فور اكتشافها. لا يجوز تأجيل تسجيلها إلى أن يأتي دور الـGate المالكة، ولا يجوز تحويل كل observation صغيرة إلى finding رسمية.
+ترتيب مراجعة الـGates dependency-aware وفق `DEC-071`: FAIL أو UNRESOLVED في Gate واحدة لا يمنع فحص بوابة مستقلة فعلًا لا تعتمد على نتيجتها. كل `material finding` تظهر أثناء أي Gate تُسجَّل فور اكتشافها. لا يجوز تأجيل تسجيلها، ولا تحويل كل observation صغيرة إلى finding رسمية.
 
-يجب أن تكون كل material finding معروفة وقابلة للاسترجاع داخل review state الحالية، بالقدر المنطبق، مع:
-
-```text
-Finding ID
-Discovery Gate / context
-Canonical Owning Gate / Concern
-Authoritative Evidence
-Materiality
-Affected current / previously accepted coverage
-Remediation Timing
-Reason for Timing
-Required Reconciliation
-```
-
-يكون `Finding ID` هوية تشغيلية داخل review train، مثل `G9-F01`، ولا يعني Decision ID أو Durable Repository Decision جديدة. لا يفرض هذا العقد إنشاء Markdown report أو repository artifact جديد لمجرد تسجيل finding.
-
-يبقى:
+يجب أن تكون كل material finding معروفة وقابلة للاسترجاع داخل review state الحالية، بالقدر المنطبق، مع: Finding ID تشغيلية (مثل `G8-F01`)، وDiscovery Gate/context، وCanonical Owning Gate/Concern، وAuthoritative Evidence، وMateriality، وأثرها على coverage سابقة أو حالية، والـreconciliation المطلوبة.
 
 ```text
 Finding discovery location != Finding canonical ownership
 ```
 
-قد تُكتشف finding أثناء Gate مبكرة بينما تقع ملكية concern الخاصة بها في Gate لاحقة. لا ينقل الاكتشاف ownership إلى Gate الاكتشاف، ولا يشوه verdict الخاصة بها إلا إذا كانت finding تكسر عقدها فعلًا، ولا يسمح بترك finding للذاكرة أو فقدها.
+قد تُكتشف finding أثناء Gate مبكرة بينما تقع ملكية concern الخاصة بها في Gate لاحقة. لا ينقل الاكتشاف ownership، ولا يشوه verdict الـGate المكتشِفة إلا إذا كانت finding تكسر عقدها فعلًا، ولا يسمح بترك finding للذاكرة أو فقدها.
 
-بعد إثبات finding وتحديد ownership يجب تصنيف `Remediation Timing` إلى قيمة واحدة فقط:
-
-```text
-EARLY
-DEFERRED
-```
-
-إذا تحققت معايير التصحيح المبكر الآمن، فالأصل تفضيل `EARLY`، ولا يجوز استخدام كون الـowning Gate لاحقة سببًا وحيدًا لـ`DEFERRED`.
-
-لا تصنف finding كـ`EARLY` إلا إذا ثبت جميع ما يلي:
-
-1. finding مثبتة من current authoritative evidence.
-2. canonical owning Gate / concern محددة.
-3. remediation bounded ومفهومة وقابلة للمراجعة.
-4. الحل لا يعتمد على تخمين متعلق بـGate لاحقة لم تُراجع.
-5. لا يتطلب اختيارًا جديدًا غير محسوم في Architecture أو Policy أو Ownership أو Public Contract أو Versioning أو Owner-level decision.
-6. الإصلاح المبكر يمنع known-bad-state propagation أو drift أو future conflict أو rework أو البناء فوق حالة معروفة بأنها خاطئة.
-7. يمكن إدخال التغيير وفق topology الحالية دون scope expansion غير مصرح به.
-8. يمكن تحديد أثره على current/previously accepted Gates بصورة authoritative.
-
-إذا لم يتحقق أي شرط مادي، لا يجوز التخمين ويجب استخدام `DEFERRED`. وتظل `DEFERRED` مسجلة وذات ownership ومرئية في current review state وblocking حيث ينطبق، مع بيان سبب التأجيل والـowning Gate والدليل أو القرار المنتظر وما الذي سيطلق remediation. لا تعني `DEFERRED` ignored، ولا يجوز استخدامها لمجرد أن الـowning Gate لم تصل بعد إذا كانت شروط `EARLY` متحققة.
-
-يجوز معالجة finding مملوكة لـGate لاحقة قبل الوصول الرسمي إليها عند تحقق شروط `EARLY`، لكن:
+يجوز معالجة finding مملوكة لـGate لاحقة قبل الوصول الرسمي إليها عندما تكون remediation bounded ومفهومة وقابلة للمراجعة وغير معتمدة على تخمين Gate لاحقة لم تُراجع، لكن:
 
 ```text
-Early remediation of a later-owned finding
-!=
-progression to the later Gate
+Remediation of a later-owned finding != progression to the later Gate
 ```
 
-ولا تبدأ early correction الـlater Gate، ولا تغلقها، ولا تنتج لها `PASS` أو `partial PASS` أو `pre-approval`، ولا تستبدل evidence المستقبلية لها، ولا تتجاوز الـcurrent Gate. إذا كانت الـcurrent Gate `FAIL` أو `UNRESOLVED` يظل منع progression قائمًا؛ وتنفيذ remediation تخص Gate لاحقة ليس progression إليها.
+ولا تبدأ هذه المعالجة الـlater Gate، ولا تنتج لها `PASS` أو `pre-approval`، ولا تستبدل evidence المستقبلية لها. FAIL أو UNRESOLVED في أي Gate يظل مانعًا لـRelease Acceptance الكلية حتى يُغلق.
+
+ما لم يتحقق bounded/reviewable remediation يظل الـfinding مسجلًا وذا ownership ومرئيًا وblocking، مع بيان الـowning Gate والدليل أو القرار المنتظر. يجوز تجميع الـfindings ذات الصلة من نفس جولة المراجعة في remediation assignment واحدة وفق §13.1.5 دون إنشاء Markdown report مستقل لكل finding.
+
+لا يجوز أن تبقى في Final Reconciliation أي material finding غير مغلقة أو ثابتة بشكل authoritative بوصفها `N/A` (أي غير منطبقة على هذا الـartifact أو الـrelease state تحديدًا بالدليل canonical) قبل `Release Acceptance = PASS`.
 
 تتبع طريقة Git وtopology العقود الحالية في `GITHUB_PHASE_STACK_WORKFLOW_AR.md` ولا ينسخ هذا القسم قواعدها ولا يفرض Child PR لكل finding. عند وجود Integration/Merge boundary منطبق، تبقى السلسلة:
 
@@ -1608,15 +1528,9 @@ Post-Merge Reconciliation
 
 ولا تمنح هذه القاعدة Standing Merge Authority لأي actor.
 
-قبل دمج `EARLY` correction يجب تحديد أي Gate أو Acceptance سابقة يمكن أن تتأثر ماديًا. بعد integration تخضع كل affected prior acceptance إلى bounded reconciliation، ولا يفترض أن historical `PASS` ما زالت صالحة. إذا كان الأثر material أو non-local أو غيّر accumulated state بما يفعّل العقد القائم، تطبق `Fresh Full Acceptance Review`. أما Gate غير المتأثرة فلا تعاد شكليًا دون evidence للحاجة.
+قبل دمج أي remediation يجب تحديد أي Gate أو Acceptance سابقة يمكن أن تتأثر ماديًا. بعد integration تخضع كل affected prior acceptance إلى bounded reconciliation، ولا يفترض أن historical `PASS` ما زالت صالحة. إذا كان الأثر material أو non-local أو غيّر accumulated state بما يفعّل العقد القائم، تطبق `Fresh Full Acceptance Review`. أما Gate غير المتأثرة فلا تعاد شكليًا دون evidence للحاجة.
 
-حتى بعد نجاح early remediation ودمجها:
-
-```text
-Owning Later Gate = PENDING
-```
-
-وعند وصول دورها تنفذ `Fresh Standards-First Review` على then-current accumulated HEAD. لا تعتبر المعالجة المبكرة `PASS` أو `partial PASS` أو `pre-approval` لها، ويجوز إعادة استخدام evidence سابقة فقط بعد إثبات freshness وانطباقها على exact current state. لا يجوز أن تبقى في Final Reconciliation أي material finding في حالة `EARLY remediation incomplete` أو `DEFERRED unresolved` عندما تنطبق على release state؛ يجب أن تكون مغلقة أو مثبتة authoritative بوصفها `N/A` أو غير منطبقة قبل `Release Acceptance = PASS`.
+عندما تستلزم prerequisites مفتوحة لبوابة لاحقة (مدخلات حقيقية، لا توقيت تسلسلي فحسب) أو تغيّر ما يؤثر على freshness الدليل المرتبط بها، يُعاد تقييم verdict تلك البوابة على then-current accumulated HEAD وفق `Fresh Standards-First Review`. لا تعتبر المعالجة السابقة وحدها `PASS` أو `pre-approval`؛ ويجوز إعادة استخدام evidence سابقة فقط بعد إثبات freshness وانطباقها على exact current state وعدم تأثر relevant inputs بتغيير لاحق.
 
 #### RC وStable كمعاملات قبول مستقلة
 
@@ -1665,7 +1579,7 @@ Owner Release Authorization = explicit
 - **Executor** عند قرار Commit ضمن صلاحياته المفوضة.
 - **المساعد القائد** مستقلًا عند Direct Lead Acceptance أو Integration، وتبقى مسؤوليته النهائية عن القبول.
 
-لا ينشئ هذا القسم بوابة Lead review أو approval قبل كل Executor Commit، ولا يغير تفويض التنفيذ في §3.2.2–§3.2.3.
+لا ينشئ هذا القسم بوابة Lead review أو approval قبل كل Executor Commit، ولا يغير تفويض التنفيذ في §3.2.2–§3.2.3. المرجع canonical للمراجعة الكاملة هو PR الفعلية على GitHub ( §7 — مراجعة PR المباشرة).
 
 ```text
 Verification PASS on content A
@@ -1714,7 +1628,9 @@ Verification PASS on content A
 
 يحكم هذا القسم Direct Lead Review لأي PR عادية، ويكمل finding threshold في §8.5 وFresh Full Acceptance Review في §13.1.1؛ ولا ينشئ تصنيف findings أو حالات حكم جديدة أو artifact شكلية.
 
-**المراجعة الأولية التراكمية.** في أول مراجعة للـPR، يفحص المساعد القائد accumulated diff كاملًا مقابل base الحالية والعقود والقرارات `ACTIVE` المنطبقة، ويجمع كل الملاحظات المادية التي يمكن اكتشافها بالفحص المباشر المتناسب في **دفعة واحدة** قبل تكليف التصحيح. لا يجوز تجزئة ملاحظات اكتُشفت فعلًا على جولات متتابعة عمدًا (blocker-by-blocker). لا تضمن هذه القاعدة اكتشاف كل خطأ؛ وما يظهر لاحقًا بسبب remediation أو دليل جديد يعالج كاكتشاف جديد. بعد التصحيحات تُنفَّذ Fresh Full Acceptance Review وفق §13.1.1 دون تغيير.
+**اكتمال inventory المراجعة.** تشمل المراجعة الأولية كاملة inventory الـPR الفعلية: الملفات الجديدة والمحذوفة والمعدلة كلها، exact base ref وSHA، exact HEAD ref وSHA، والتوابع غير المعدلة ذات الصلة وادعاءات التوثيق والـassertions ومسارات الفشل؛ ويتحقق المساعد القائد من عدم اقتطاع الـdiff/patches الواصلة من GitHub ويستكمل من المصدر عند وجود truncation. انتهاك التزام ملزم وفق `DEC-039` المنطبق المؤثر على قبول هذا الناتج مانع للقبول حتى لو كان محدودًا ظاهريًا؛ لا يُخترع مانع لتفضيل أو عيب مستقل لا تأثير له على القبول.
+
+**المراجعة الأولية التراكمية.** في أول مراجعة للـPR، يفحص المساعد القائد accumulated diff كاملًا من PR الفعلية على GitHub مقابل exact base وHEAD الحاليين، بما يشمل الملفات المضافة والمحذوفة والتوابع غير المعدلة ذات الصلة والـassertions وادعاءات التوثيق ومسارات الفشل، مقابل العقود والقرارات `ACTIVE` المنطبقة. لا ينتظر Lead انتهاء CI لبدء content review: تُبدأ المراجعة على المحتوى فور توفر الـdiff، ويُلاحَظ حال CI بصورة منفصلة. يُجمَّع كل الملاحظات المادية التي يمكن اكتشافها بالفحص المباشر المتناسب في **دفعة واحدة** قبل تكليف التصحيح. لا يجوز تجزئة ملاحظات اكتُشفت فعلًا على جولات متتابعة عمدًا (blocker-by-blocker). يفصل Lead بين content review (قابلة للبدء فورًا) وFinal Acceptance (تستلزم تكامل الأدلة واستيفاء gates): إذا كان الدليل ناقصًا أو حالة CI غير مكتملة، يُكمَّل الدليل الناقص على نفس الـHEAD دون اشتراط Fresh Review ceremony ما لم ينتج عن remediation تغيير material — مع الالتزام بشروط صلاحية الأدلة في §13.1.3/DEC-033: لا تكفي مطابقة الـHEAD وحدها إذا تحرك الـbase أو تغيرت relevant inputs/contracts مادية. إذا اكتُشف material change أو gap بعد الجولة الأولى، يُصحَّح الحكم ويُعامَل اكتشافًا جديدًا. لا تضمن هذه القاعدة اكتشاف كل خطأ؛ وما يظهر لاحقًا بسبب remediation أو دليل جديد يعالج كاكتشاف جديد. بعد التصحيحات تُنفَّذ Fresh Full Acceptance Review وفق §13.1.1 دون تغيير.
 
 **شروط تأهيل الملاحظة المؤكدة كـBlocker.** تحدد الشروط التالية متى تكون ملاحظة عيب أو مخالفة **مؤكدة** `Blocker` على الـPR، وتتحقق معًا:
 
@@ -1850,6 +1766,24 @@ Verification PASS on content A
 # 17. سجل تغييرات المعيار
 
 > **توضيح مرجعي (Issue #149):** كل معرف `DEC-###` في هذا السجل التاريخي يشير إلى قرار مركزي في `Maatify/php-engineering-standards` وليس إلى قرار محلي للمستهلك. هذا التوضيح لا يعيد كتابة التاريخ ولا يغير نطاق أي إصدار مذكور.
+
+## `14.0.0`
+
+- Issue #233 (`DEC-066`): إضافة الاستدعاء الصريح للـOperational Skills عند استخدامها في §8.1 وربط تحميل الأقسام المنطبقة والـapplicable set المتراكم بحدود §7.1. تبقى ملكية Direct Lead Review وStrict Release Acceptance وAdoption في عقودها القائمة.
+- Issue #243 (توجيه المالك 2026-12-12، `DEC-071`, `DEC-072`): تبسيط دورة العمل وإحكام عقود القبول والتفويض:
+  - **§7 (دورة العمل):** إعادة هيكلة §7 من مراحل مرقمة إلى أعمال مفاهيمية: «استعادة الحالة والتكليف»، «التنفيذ والتحقق الذاتي والنشر»، «مراجعة PR المباشرة وتصحيح مانع للقبول»، «قرار القبول والدمج والمصالحة». ضمانات الدورة والتبعيات الحقيقية محفوظة؛ الفصل الصريح بين تصحيح مانع للقبول وfollow-up مستقل. المصالحة بعد الدمج في عمل «قرار القبول والدمج والمصالحة».
+  - **المرجع canonical للمراجعة:** PR الفعلية على GitHub ( §7 — مراجعة PR المباشرة). لا تُنشأ بوابة Lead review أو approval قبل Executor Commit؛ تثبت ذلك §13.1.3. إزالة «staged patch» من §3.2 بوصفه مرجع مراجعة Lead.
+  - **`DEC-071`:** استبدال «Strict Gate-by-Gate» بـ«Dependency-Aware Gate-by-Gate Direct Lead Review» في §13.1.2. بوابة ذات دليل authoritative كامل لعقدها وغير معتمدة على FAIL/UNRESOLVED في بوابة أخرى تستطيع الحصول على verdict فعلية (PASS/FAIL/N/A) دون انتظار concern غير ذات صلة؛ FAIL أو UNRESOLVED يظل مانعًا لـRelease Acceptance الكلية. إزالة EARLY/DEFERRED taxonomy الرسمية مع الحفاظ على التسجيل الفوري للـfindings. إزالة صياغة "عند وصول دور Gate لاحقة" واستبدالها بـ"prerequisites مفتوحة وتأثير على freshness الدليل". توضيح N/A بأنها تستلزم دليلًا authoritative على عدم الانطباق.
+  - **`DEC-072` (يُحلّ محل `DEC-026` كليًا):** تحقق self-containment مفاهيمي في §8.6 دون تنفيذ فعلي في جلسة جديدة. التغيير الموضوعي الوحيد هو إزالة خطوة التنفيذ؛ جميع التزامات DEC-026 (copy-ready، self-containment، proportionality، baseline readiness) محفوظة وسارية عبر §§8.1–8.6.
+  - **§6.6:** استعادة `git diff --cached` بوصفه فحصًا ذاتيًا إلزاميًا للمنفذ (ملفات جديدة/محذوفة/معدلة كلها)؛ لا يُرسل إلى Lead بوصفه مرجع مراجعة. إزالة نسخ المخرجات مع الإبقاء على تشغيل الفحوص فعليًا.
+  - **§10 Jules:** توضيح ALLOWED_FILES بأنها inventory مرجعية لا حظر صريح على التوابع المملوكة اللازمة وفق §5.5.
+  - **§5.5:** إضافة استثناء التوابع اللازمة outcome-based.
+  - **§3.2.5:** تسجيل القرارات المادية والتكليفات الملزمة قبل الاعتماد عليها (لا قبل فتح PR فقط) في Issue المالكة أو PR القائمة بصورة قابلة للاسترجاع مع تمييز actor والسلطة. تعميم عقد mutable current-state snapshot على Issue أيضاً: Issue تحمل current task-specific state قبل PR وتُحدَّث in-place؛ بعد PR تحتفظ بالهدف والقرارات والإحالة لا تقرير التنفيذ؛ Epic فهرس استئناف لا نسخ لمحتوى الفروع. Phase Stack §3.1 يُحيل إلى هذا العقد. لا تكرار snapshots بين السجلات.
+  - **§3.2.7 (تعليمات التفويض):** يُحقق Lead المحاور المنطبقة بنفسه من المصادر وينقل إلى الـPrompt المفوضة وفق §8.1/§8.4 (minimum-sufficient) ما يغيّر التنفيذ أو النطاق أو التحقق فعلًا فقط. إضافة قاعدة outcome-based لتفويض Batch من Work Units مترابطة ضمن نطاق مصرح به موحد دون تكرار التحقق الثماني لكل Unit.
+  - **§13.1.1:** إضافة inventory completeness (ملفات جديدة/محذوفة/معدلة كلها؛ عدم اقتطاع diff/patches؛ استكمال من المصدر عند truncation؛ inputs stability وفق §13.1.3/DEC-033). انتهاك DEC-039 المنطبق المؤثر على قبول هذا الناتج يمنع Acceptance.
+  - **§13.1.5:** إضافة اكتمال inventory (non-truncation contract؛ DEC-039 المنطبق المؤثر على قبول الناتج). ربط continuation بشروط §13.1.3/DEC-033 الصلاحية (لا تكفي مطابقة HEAD وحدها إذا تحرك base أو تغيرت relevant inputs مادية).
+  - **§1.2:** إزالة تبعية قراءة الملف كاملًا وتعويضها بحل المصدر الحاكم.
+- التصنيف `NORMATIVE / BREAKING_CONTRACT_CHANGE / Major` من Frozen Version Baseline `13.0.0` (blob `18ead6a9b173133eb9c3aee6d11b1e6b117180ca` عند Adoption Commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70`، ترقية مكتملة `VALID`) إلى Mutable Candidate `14.0.0`؛ تبقى Mutable Candidate `14.0.0` المحسوبة مرة واحدة دون Bump إضافي. الاعتماد النهائي للمرشح خارج هذه المسودة.
 
 ## `13.0.0`
 

@@ -30,7 +30,6 @@ use ReflectionClass;
  */
 #[Group('f-185-24')]
 #[Group('f-185-25')]
-#[Group('php32')]
 final class NumericBoundsRedisTest extends TestCase
 {
     private const NOW = 1_800_000_000;

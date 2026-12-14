@@ -33,7 +33,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('integration')]
 #[Group('evalsha-study')]
-#[Group('php32')]
 final class EvalshaStudyRedisTest extends TestCase
 {
     private const NOW = 1_793_793_600;

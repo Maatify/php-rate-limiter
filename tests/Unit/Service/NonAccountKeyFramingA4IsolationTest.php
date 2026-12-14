@@ -28,7 +28,6 @@ use PHPUnit\Framework\TestCase;
  * `(policy, environment)` pairs sharing one store and secret to collide on K1, K2, K3, correlation and
  * IPv6 adaptive state (RED before G2; GREEN after G2).
  */
-#[Group('php32')]
 #[Group('g2-non-account-framing')]
 final class NonAccountKeyFramingA4IsolationTest extends TestCase
 {

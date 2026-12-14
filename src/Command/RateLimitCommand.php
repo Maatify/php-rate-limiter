@@ -62,7 +62,7 @@ final readonly class RateLimitCommand
      * `ADMISSION_RESERVATION` policy that is healthy with its fleet fence open,
      * an allowed pre-check also takes an all-or-nothing admission reservation
      * and returns an opaque v2 permit on `RateLimitMetadataDTO::$permit`
-     * (DEC-024, DEC-048, DEC-050). For non-enforcing inspection without
+     * (DEC-024, DEC-047, DEC-049). For non-enforcing inspection without
      * admission or correlation writes, use Operational Read
      * (`RateLimiterBuilder::buildOperationalReader()`, DEC-012 / DEC-032).
      *
@@ -79,7 +79,7 @@ final readonly class RateLimitCommand
      *
      * For an opted `ADMISSION_RESERVATION` policy's permit-bearing outcome
      * (required while the fleet fence is open, and routed directly to permit
-     * settlement even after the fence closes per DEC-050), construct
+     * settlement even after the fence closes per DEC-049), construct
      * `new RateLimitCommand(policyName: ..., isFailure: true, permit: $permit)`
      * directly.
      *
@@ -96,7 +96,7 @@ final readonly class RateLimitCommand
      *
      * For an opted `ADMISSION_RESERVATION` policy's permit-bearing outcome
      * (required while the fleet fence is open, and routed directly to permit
-     * settlement even after the fence closes per DEC-050), construct
+     * settlement even after the fence closes per DEC-049), construct
      * `new RateLimitCommand(policyName: ..., isSuccess: true, permit: $permit)`
      * directly.
      *

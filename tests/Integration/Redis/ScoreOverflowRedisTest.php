@@ -34,7 +34,6 @@ use PHPUnit\Framework\TestCase;
  * - D (control): access 1 and cost 2^31 - 1 twice gives 4294967294 on K1, K2 and K3.
  */
 #[Group('f-185-11')]
-#[Group('php32')]
 final class ScoreOverflowRedisTest extends TestCase
 {
     private RespRedisCommandExecutor $executor;

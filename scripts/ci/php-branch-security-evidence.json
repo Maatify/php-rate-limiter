@@ -1,7 +1,7 @@
 {
     "standard_id": "std-php-runtime-security",
     "standard_version": "1.0.0",
-    "adoption_commit": "14505abd4e3790a02c0e0830aa3bd273ebbc0e70",
+    "adoption_commit": "9dcad5d50792a52ae3855c3c015efd92e7ecc81c",
     "captured_at": "2026-12-01T21:45:00Z",
     "branches": {
         "8.4": {

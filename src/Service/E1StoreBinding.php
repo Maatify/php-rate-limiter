@@ -9,7 +9,7 @@ use Maatify\RateLimiter\Repository\E1KeyspaceStoreInterface;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 
 /**
- * Captures the exact root/account-view pair before a graph is bound (DEC-046).
+ * Captures the exact root/account-view pair before a graph is bound (DEC-045).
  *
  * Construction is closed: callers cannot supply a view independently. Checks issue no backend command; the adapter's view method must
  * itself be pure. Structural identity and interface preservation cannot prove an arbitrary adapter's transaction or storage semantics.
@@ -23,7 +23,7 @@ final readonly class E1StoreBinding
     public static function capture(object $root): self
     {
         if (! $root instanceof E1KeyspaceStoreInterface) {
-            throw new RateLimiterException('Account-scope composition requires E1KeyspaceStoreInterface (DEC-046).');
+            throw new RateLimiterException('Account-scope composition requires E1KeyspaceStoreInterface (DEC-045).');
         }
         $view = $root->e1Keyspace();
         if ($view === $root || $root->e1Keyspace() !== $view || $view->e1Keyspace() !== $view) {

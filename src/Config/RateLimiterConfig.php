@@ -15,7 +15,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  */
 final readonly class RateLimiterConfig
 {
-    /** Minimum required byte length of the stable high-entropy admission state secret (DEC-048 D1). */
+    /** Minimum required byte length of the stable high-entropy admission state secret (DEC-047 D1). */
     public const MIN_ADMISSION_STATE_SECRET_BYTES = 32;
 
     private string $keySecret;
@@ -43,7 +43,7 @@ final readonly class RateLimiterConfig
      * Outer key/fingerprint/binding secrets and `$environmentScope` reject empty or
      * whitespace-only strings (`trim()`); `$admissionTrustDomain` and `$admissionStateSecret`
      * test blankness against ASCII whitespace only (preserving NUL and arbitrary opaque
-     * bytes) and enforce the 32-byte minimum length on `$admissionStateSecret` (DEC-048 D1;
+     * bytes) and enforce the 32-byte minimum length on `$admissionStateSecret` (DEC-047 D1;
      * entropy is not verified here). Pairing constraints (`$previousBindingKeySecret`
      * requires `$bindingKeySecret`; `$admissionTrustDomain` and `$admissionStateSecret`
      * must be supplied together) are enforced here, while whether admission secrets are
@@ -56,8 +56,8 @@ final readonly class RateLimiterConfig
      * @param ?string $previousFingerprintSecret Optional previous fingerprint-generation secret.
      * @param ?string $bindingKeySecret Optional admission-credential binding key. Required only when a policy declares the admission capability.
      * @param ?string $previousBindingKeySecret Optional previous binding key; valid only together with an active one.
-     * @param ?string $admissionTrustDomain Optional opaque non-blank admission state/issuance trust domain (DEC-048 D1). Required with `$admissionStateSecret` only when an admission policy is registered.
-     * @param ?string $admissionStateSecret Optional stable high-entropy admission state secret, minimum 32 bytes (DEC-048 D1). Must be provided together with `$admissionTrustDomain`.
+     * @param ?string $admissionTrustDomain Optional opaque non-blank admission state/issuance trust domain (DEC-047 D1). Required with `$admissionStateSecret` only when an admission policy is registered.
+     * @param ?string $admissionStateSecret Optional stable high-entropy admission state secret, minimum 32 bytes (DEC-047 D1). Must be provided together with `$admissionTrustDomain`.
      * @throws RateLimiterException When any required or provided optional value is blank, short, or inconsistently paired.
      */
     public function __construct(
@@ -186,7 +186,7 @@ final readonly class RateLimiterConfig
     }
 
     /**
-     * Return the optional opaque admission trust-domain identifier (DEC-048 D1).
+     * Return the optional opaque admission trust-domain identifier (DEC-047 D1).
      */
     public function admissionTrustDomain(): ?string
     {
@@ -194,7 +194,7 @@ final readonly class RateLimiterConfig
     }
 
     /**
-     * Return the optional stable high-entropy admission state secret (DEC-048 D1).
+     * Return the optional stable high-entropy admission state secret (DEC-047 D1).
      */
     public function admissionStateSecret(): ?string
     {

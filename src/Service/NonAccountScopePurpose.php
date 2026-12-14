@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Closed internal purpose registry for canonical non-account key derivation (DEC-047).
+ * Closed internal purpose registry for canonical non-account key derivation (DEC-046).
  *
  * Every registered purpose fixes its exact arity (fields following `[purpose, policy, env]`) and separates family
  * and role (`scope`, `member`, `bridge`, `watch`, `window`, `confirmation`, `churn_anchor`). Unregistered purposes

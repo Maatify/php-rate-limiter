@@ -210,15 +210,15 @@ text) rather than an ordinary miss or conflict; neither outcome proves storage
 rollback. Inside `transactRequest()`, outer overlay envelope validation before
 delta decode, delta JSON decoding (`\JsonException`), decoded delta structure
 validation, and tagged incomplete live-load replies follow the incomplete-overlay
-boundary in §2.6.1 (DEC-051, rejected all-or-none before delta import), while a
-malformed inner semantic reply after a complete overlay delta follows DEC-051's
+boundary in §2.6.1 (DEC-050, rejected all-or-none before delta import), while a
+malformed inner semantic reply after a complete overlay delta follows DEC-050's
 outward failure/verification precedence. On reads, core score fields, `generation`, and `expiresAt` are
 validated on the selected source before logical expiry is judged, whereas
 lifecycle evidence is inspected only after the selected source passes physical
 liveness and logical expiry checks (a logically expired read returns `null`
 without inspecting evidence). Legacy state with both `generation` and
 `expiresAt` absent derives its compatibility-read expiry from its backend TTL
-(DEC-040), while generation-less state carrying a valid stored `expiresAt` uses
+(DEC-039), while generation-less state carrying a valid stored `expiresAt` uses
 that stored expiry; legacy state is upgraded on its first real mutation. For a
 legacy source without a stored `expiresAt`, the compatibility read derives that
 expiry once from the key's remaining lifetime and carries it forward in the
@@ -245,7 +245,7 @@ corruption.
 `RateLimiterBuilder`, `RequestScopedClock` samples it once for `limit()`,
 `claimPostPunishmentReentry()`, and `consume()` and passes that reading to
 caller-time store operations (DEC-016). Physical key lifetimes use the Redis
-clock; the request overlay/commit (DEC-051, superseding DEC-037) and the
+clock; the request overlay/commit (DEC-050, superseding DEC-037) and the
 physical rotation-bridge fallback read Redis `TIME` strictly for physical expiry
 bookkeeping. Operational readers (`RateLimitOperationalReader`,
 `SimpleRateLimitOperationalReader`) sample the Host clock independently during
@@ -300,7 +300,7 @@ other structural check (format, missing field, missing TTL, capacity, overlap)
 still fails explicitly.
 
 **Expiries Redis cannot represent, and expiries the account may not set
-(LT-P2-12, DEC-043).** Distinguish two direct-path protections on Redis 7+:
+(LT-P2-12, DEC-042).** Distinguish two direct-path protections on Redis 7+:
 (1) the **scoped direct actual-plan ACL preflights** detailed immediately below
 (bounded observation/device-cap plans, hard-block publication, budget/score, and
 admission write paths) validate their planned commands with `redis.acl_check_cmd`
@@ -324,7 +324,7 @@ operational backend failure of availability, transport and command-execution
 failures (DEC-015), which stays for the failures the executor classifies as such,
 including a proven connection failure. Inside `transactRequest()` the scripts run
 against the request overlay, which hides `acl_check_cmd`: the overlaid
-evaluation answers as before, and the save's own ACL preflight is DEC-042.
+evaluation answers as before, and the save's own ACL preflight is DEC-041.
 `SET … EX` is never used as the judge: past Redis's bound, Redis 7.0.15 rejects
 it, while Redis 8.10.0 replies `OK` and stores nothing.
 
@@ -348,9 +348,9 @@ a genuine conflict retains its existing result without writing. ACL refusal is n
 with the command and plan position only, never a key/value: no data, metadata or prior scope is changed and no retry or
 fallback is caused by this refusal. Other explicit errors retain their own contracts (DEC-015/018).
 
-This direct preflight is absent inside the request overlay; DEC-042 still checks the final actual request save. Relative
+This direct preflight is absent inside the request overlay; DEC-041 still checks the final actual request save. Relative
 expiry commands, retained TTLs, membership/cap/WATCH semantics and clock authority do not change. Only bounded snapshot
-EXPIRE operations carrying created-key cleanup metadata keep the DEC-043 pcall judge and cleanup described above.
+EXPIRE operations carrying created-key cleanup metadata keep the DEC-042 pcall judge and cleanup described above.
 WATCH SET EX / EXPIRE retain their previous redis.call execution and direct limits, without a pcall judge or created-key
 cleanup added to them. This is not rollback for other Redis errors, and does not claim that every direct script has a
 whole-plan ACL preflight.
@@ -368,15 +368,15 @@ operation order are preserved. Cycle pruning serializes the same validated cutof
 exclusive bound: the cutoff member and newer cycles survive, keeping the planned post-prune existence/TTL invariant.
 TTL planning includes the loss of a pause key's old TTL when pruning deletes its last
 member before reinsertion. Required reads finish before the first write; an unnecessary extension adds no EXPIRE.
-The request overlay omits direct ACL checking and DEC-042 governs its final save. Existing expiry pcall/created-key
-cleanup retains its DEC-043 limits; this guarantee is not rollback for non-ACL Redis errors, does not prove no write
+The request overlay omits direct ACL checking and DEC-041 governs its final save. Existing expiry pcall/created-key
+cleanup retains its DEC-042 limits; this guarantee is not rollback for non-ACL Redis errors, does not prove no write
 occurred after a malformed raw reply, and does not cover every direct primitive.
 
-**WATCH identity (DEC-052 / F-G4-14).** Strictly identical logical Current/Previous WATCH keys
+**WATCH identity (DEC-051 / F-G4-14).** Strictly identical logical Current/Previous WATCH keys
 use one ordinary WATCH increment at the same caller time, with its native result, validation,
 ACL provenance and fixed TTL. There is no distinct Previous to add or preserve in that case;
 different keys retain read-only Previous and the existing rotation contract. Overlay commit
-remains DEC-042/051, and direct expiry cleanup retains its existing bounded scope.
+remains DEC-041/050, and direct expiry cleanup retains its existing bounded scope.
 
 **Direct state mutation ACL refusal (F-G4-15).** The score increment, snapshot-fenced write, replace/set,
 budget increment/seed, block set, probe lease and lifecycle mutate/claim scripts build one actual ordered plan after
@@ -387,8 +387,8 @@ without key/value material, retry or fallback. Only the selected branch's comman
 HINCRBY; its ACL refusal is not integer overflow. SET KEEPTTL/NX, relative expiry, no-op/conflict results and
 Current/Previous semantics retain their existing order and authority. Exact replies derive from validated pre-state
 and known arguments rather than unnecessary post-write reads. Each expiry carries an independent created-key snapshot;
-DEC-043 cleanup for non-ACL expiry errors remains bounded and is not rollback for other Redis runtime errors.
-The request overlay hides direct ACL checking; DEC-042/051 still govern its final save.
+DEC-042 cleanup for non-ACL expiry errors remains bounded and is not rollback for other Redis runtime errors.
+The request overlay hides direct ACL checking; DEC-041/050 still govern its final save.
 
 **Returned native fields (F-G4-16).** Score replacement checks the previous signed value, then previous updatedAt,
 against this PHP worker's exact native integer range before mutation or ACL planning. Active selected Current budget
@@ -414,13 +414,13 @@ Required reads finish before mutation; DISTINCT uses its pre-count and SADD resu
 pre-members plus the admitted member, and WATCH uses exact prevalidated decimal counts. Consequently fresh DISTINCT
 needs no final SCARD, empty no-Previous snapshots need no SMEMBERS, and fresh rotated WATCH needs no GET of Current;
 required reads of retained or Previous state are still enforced. No representative permission check substitutes for these
-unneeded reads. The overlay omits direct ACL judgment; DEC-042 remains the sole final-save ACL gate, including required
-PEXPIREAT there. Each expiry retains a separate snapshot of its already-created keys and the existing DEC-043 cleanup
+unneeded reads. The overlay omits direct ACL judgment; DEC-041 remains the sole final-save ACL gate, including required
+PEXPIREAT there. Each expiry retains a separate snapshot of its already-created keys and the existing DEC-042 cleanup
 limits. No rollback guarantee is added for range/runtime errors after execution begins or for other direct primitives.
 
 ---
 
-### 2.6 Overlapping calls (DEC-041)
+### 2.6 Overlapping calls (DEC-040)
 
 A runtime graph, together with the store objects and package-owned resources it is built on, serves **one independent call at a time**. A call that begins while another is in flight on the same graph, or on a shared owned resource (a store, circuit breaker, or package-owned clock resource such as a `RequestScopedClock` or a `DecayCalculator`'s reported `HostClock` wrapper) the graph shares with another graph, is **refused** with `OverlappingRequestException` before provider lookup, reading its clock, touching the breaker, sending a Redis command or changing anything the call in flight holds. Sharing only a raw Host clock object (passed in the clock role with independent stores and separate package-owned calculators/wrappers) does not create a shared owned resource, whereas sharing an actual `DecayCalculator` (or other package-owned clock resource) across independent stores does.
 
@@ -431,7 +431,7 @@ A runtime graph, together with the store objects and package-owned resources it 
 * **Readers are calls too.** The operational readers are refused while a call is in flight on their store or any other shared owned resource (such as a shared `DecayCalculator`'s reported clock resource); concurrent monitoring uses its own graph, store object, connection and package-owned collaborators.
 * **Ownership is released by unwinding.** A suspended call that is never resumed and never destroyed keeps its resources, and every later call on a graph that shares them is refused until it is destroyed (destroying a Fiber unwinds it). There is no timeout release.
 
-### 2.6.1 Complete read sets before request save (DEC-051)
+### 2.6.1 Complete read sets before request save (DEC-050)
 
 `RequestAtomicStoreInterface` permits saving only when every read required by the evaluation is provable and unchanged.
 Catching a step failure does not permit saving when that step did not supply a trustworthy read set. A custom store that
@@ -441,7 +441,7 @@ The bundled Redis store throws a non-backend `RateLimiterException` for an inval
 delta, for an invalid decoded delta structure, or for a tagged incomplete live-load reply (such as a `pcall`-wrapped
 circuit read failing to load live state). A delta JSON decoding failure propagates its `\JsonException` unchanged; an
 executor-thrown `Throwable` propagates unchanged (DEC-018). The first incomplete-step error is retained, subject to the
-existing DEC-051 precedence. Delta entries are validated (exact outer shape, declared unique
+existing DEC-050 precedence. Delta entries are validated (exact outer shape, declared unique
 keys, non-object entries) and imported together; a malformed delta's valid prefix never
 becomes trusted state. On normal callback return, an observed backend failure takes precedence (F-G4-07); otherwise the
 same first incomplete-step error is thrown without verify, retry or commit, even with no held writes. Root/E1/nested and
@@ -460,7 +460,7 @@ complete delta do not mark every callback error as an incomplete overlay operati
 These errors retain their actual exception contracts: only BackendFailureException participates in circuit/fallback
 accounting (DEC-015/018). PING's handled unhealthy result, independent outcome claim/settlement, unknown outcome after a
 lost commit reply, signals, retry budgets and save ACL/expiry rules are unchanged. This does not extend Redis atomicity
-to OOM or read-only-replica errors after writes begin. DEC-051 supersedes DEC-037 for this completeness boundary;
+to OOM or read-only-replica errors after writes begin. DEC-050 supersedes DEC-037 for this completeness boundary;
 historical references to DEC-037 are read with its successor.
 
 **Account-budget epoch and cooldown remaining arithmetic (D42, D105).** When `BudgetTracker::isExceeded()`,
@@ -471,13 +471,13 @@ The arithmetic error itself is never classified as `BackendFailureException`, ne
 never saturates like score decay, and is never itself converted into a normal allow or block decision. On an eligible
 `EvaluationPipeline::process()` cooldown-acquisition path, an existing future cooldown marker whose exact remaining
 duration exceeds native `int` raises this refusal in that attempt without issuing a new cooldown by that branch. Inside
-`transactRequest()`, however, the final outward outcome follows the existing DEC-051 callback-error, verified-conflict,
+`transactRequest()`, however, the final outward outcome follows the existing DEC-050 callback-error, verified-conflict,
 and verification precedence rules above (including bounded re-evaluation when a conflict is proven in trusted held
 state, in which case a later valid evaluation can return normally). Sequential non-atomic custom stores retain their
 existing per-step write semantics (no whole-request zero-write guarantee), independent admission settlement is
 unchanged, and Redis retains its Lua exact-time bounds (no native64 Redis claim).
 
-### 2.7 Request save and the Redis ACL (DEC-042)
+### 2.7 Request save and the Redis ACL (DEC-041)
 
 The request save (`transactRequest()`, DEC-037) asks Redis for three different kinds of permission, and they fail in different places. The account of the Host must grant all of them:
 
@@ -489,11 +489,11 @@ The request save (`transactRequest()`, DEC-037) asks Redis for three different k
 
 * **Provenance.** Every refusal is a Redis error reply, not a transport failure: it reaches the Host through the executor unchanged (DEC-018), is **not** a `BackendFailureException`, and so raises no failure signal, no circuit report and no fallback consumption (the study measured the local fallback counter directly), and the request is not evaluated again because of it. A real conflict is decided first and recalculates under DEC-037.
 * **What this does not guarantee.** The preflight answers the ACL question atomically with the writes. It is not a rollback: other Redis errors during the writes (memory limit, read-only replica, client limits) are not covered, and DEC-037's all-or-none claim is not extended to them.
-* **What was tested.** Redis 7.0.15, a single instance, `EVAL`, RESP2; two client shapes (the suite's RESP client and ext-redis 6.3.0 `rawCommand()`); PHP `PHP_INT_SIZE` 4 and 8; the request path (`transactRequest()`) and the engine path for the `login_protection` policy (`tests/Integration/Redis/RequestSaveAclRedisTest.php`). **Not tested in this study**: other Redis versions or Valkey, Cluster/Sentinel, RESP3, Predis, `EVALSHA`, and the recovery and admission paths. For direct expiry commands outside a request see the DEC-043 rules in §2.5.
+* **What was tested.** Redis 7.0.15, a single instance, `EVAL`, RESP2; two client shapes (the suite's RESP client and ext-redis 6.3.0 `rawCommand()`); PHP `PHP_INT_SIZE` 4 and 8; the request path (`transactRequest()`) and the engine path for the `login_protection` policy (`tests/Integration/Redis/RequestSaveAclRedisTest.php`). **Not tested in this study**: other Redis versions or Valkey, Cluster/Sentinel, RESP3, Predis, `EVALSHA`, and the recovery and admission paths. For direct expiry commands outside a request see the DEC-042 rules in §2.5.
 
 ### 2.8 Admission operations and the Redis ACL (#282, #281, DEC-036, DEC-018)
 
-The admission store operations run on Redis 7.0+ (`redis.acl_check_cmd` is required by the package's supported Redis 7+ baseline). The three write paths (`CLAIM_WITH_OUTCOME`, `RESERVE`, and `OUTCOME`) validate all keys and fields first, derive their **actual write plan** in execution order, and check every planned write command with `redis.acl_check_cmd` before the first write. Request-overlay evaluation commits (`transactRequest()`, DEC-037 / DEC-042) are separate and documented in §2.7 (`NOPERM request commit: …`).
+The admission store operations run on Redis 7.0+ (`redis.acl_check_cmd` is required by the package's supported Redis 7+ baseline). The three write paths (`CLAIM_WITH_OUTCOME`, `RESERVE`, and `OUTCOME`) validate all keys and fields first, derive their **actual write plan** in execution order, and check every planned write command with `redis.acl_check_cmd` before the first write. Request-overlay evaluation commits (`transactRequest()`, DEC-037 / DEC-041) are separate and documented in §2.7 (`NOPERM request commit: …`).
 
 * **Atomic permit settlement (`claimAdmissionPermitWithOutcome()`, `CLAIM_WITH_OUTCOME`):**
   Requires `+eval`, read/write access to declared keys, `+hset` (the permit claim write, which every settlement needs), plus the write commands of the branch each scope actually takes:
@@ -777,7 +777,7 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
 * While the circuit is recovering (`OPEN` past its interval, or `HALF_OPEN`), on the initial `atomicRecovery` path —
   which requires the rate-limit store, correlation store, and circuit-breaker store to be the exact same
   `RequestAtomicStoreInterface` object (`EvaluationPipeline::requestStore()` and `CircuitBreaker::usesStore()`,
-  DEC-051) — the recovery step's held writes join the request overlay (a typed `BackendFailureException` during the
+  DEC-050) — the recovery step's held writes join the request overlay (a typed `BackendFailureException` during the
   probe or early-answered recovery phase triggers a re-evaluation that uses a separate recovery-only `transactRequest()`
   via `recoverAllOrNothing()` only if recovery is still required after re-checking guard/state and the same-store
   composition still applies, whereas a backend failure during normal processing on a closing request enters
@@ -786,10 +786,10 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
   grants permission to proceed (rather than returning early with a guard denial or degraded answer) and evaluation
   reaches an opted-in permit-bearing outcome whose pre-store verification passes without an already-recorded `$settled`
   claim, `CLAIM_WITH_OUTCOME` executes as its own independent atomic command **during the evaluation, before score
-  processing** (DEC-036, DEC-051 item 9 — formerly DEC-037 item 7; recovery permission alone does not imply
+  processing** (DEC-036, DEC-050 item 9 — formerly DEC-037 item 7; recovery permission alone does not imply
   `CLAIM_WITH_OUTCOME` is invoked or that score processing completes). Once reached and accepted, that independent
   claim stays `CLAIMED` with its admission effects once regardless of what happens to the held evaluation afterward
-  (#258). Beyond a normal returned result whose held writes commit, a non-completing evaluation ends under DEC-051
+  (#258). Beyond a normal returned result whose held writes commit, a non-completing evaluation ends under DEC-050
   boundaries (affecting held writes and held signals only, while any already-committed independent claim remains):
   * **A pre-write rejection or callback abort** (an error over current state before commit): none of the evaluation's
     held writes (held score writes, held probe lease, or held circuit state change) are saved, and its held signals are
@@ -800,12 +800,12 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
     evaluation that completes commits its held writes (its score effects once and, if the circuit still needs it, the
     recovery step with them), and held signals are released only after a confirmed successful return. If a competing
     request has acquired the probe lease or closed the circuit in the meantime, re-evaluation observes the fresh state
-    and does not hold a duplicate probe step of its own (DEC-051 item 9).
+    and does not hold a duplicate probe step of its own (DEC-050 item 9).
   * **Retries exhausted** (`RateLimitConcurrencyException`): none of the held writes are saved, held signals are
     dropped, and the engine answers with the concurrency block; if an independent claim already committed during an
     earlier attempt, it stays committed so a matching retry that reaches the retained permit receives
     `permit_duplicate`.
-  * **Lost commit reply or post-write runtime error** (DEC-051 §10): a `BackendFailureException` while awaiting the
+  * **Lost commit reply or post-write runtime error** (DEC-050 §10): a `BackendFailureException` while awaiting the
     commit reply leaves an unknown outcome (held signals are dropped, which does not prove no persistent save
     occurred), and no rollback is promised for Redis runtime errors after writes begin.
 
@@ -832,7 +832,7 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
   guard, or early validation-failure returns), the fleet fence is read on every request while it is
   open and while it is closed (current key, else previous) — **except** an explicit permit-bearing
   outcome, which routes directly to permit verification and atomic settlement without reading the
-  fence (`DEC-050`); an outage of a fence read takes the same typed path.
+  fence (`DEC-049`); an outage of a fence read takes the same typed path.
 
 ---
 
@@ -996,7 +996,7 @@ denials return `max(1, failClosedUntil - now)` as `Retry-After` (floored at 1
 second in `guardResult()`); repeated requests do not reset the duration or
 re-invoke the activation signal.
 
-Transition signal boundaries (`DEC-015`, `DEC-031`, `DEC-041`, `DEC-051`):
+Transition signal boundaries (`DEC-015`, `DEC-031`, `DEC-040`, `DEC-050`):
 signal types represent transition events per their path (`CB_OPENED` for
 `CLOSED → OPEN` or `HALF_OPEN → OPEN`, `CB_RE_ENTRY_VIOLATION` for guard
 activation, and `CB_RECOVERED` for `HALF_OPEN → CLOSED`) and do not by
@@ -1011,11 +1011,11 @@ by the path taken:
   acts on the observed state, while other throwables escape.
 * **Held-signal recovery paths (`holdSignals()` / `releaseSignals()`):** used
   both on request-atomic persistent recovery steps (`transactRequest()`,
-  DEC-051) and on `RateLimiterEngine::recoverAllOrNothing()`'s in-memory
+  DEC-050) and on `RateLimiterEngine::recoverAllOrNothing()`'s in-memory
   fallback rerun. `releaseSignals($saved)` emits the held batch when `$saved`
   is `true` (after a confirmed successful return from `transactRequest()` or
   completion of the local rerun) and drops the held batch when `$saved` is
-  `false`. Under `DEC-051` (`RequestAtomicStoreInterface`), pre-write rejection,
+  `false`. Under `DEC-050` (`RequestAtomicStoreInterface`), pre-write rejection,
   callback abort, or conflict exhaustion leaves held writes unsaved (distinct
   from a normal returned denial, which may still commit), whereas a lost commit
   reply leaves an unknown outcome and no rollback is promised for Redis runtime
@@ -1122,10 +1122,10 @@ error) or conflict exhaustion with K4 still at L2+ returns the decision of the
 state it wrote with the cause `k4_publication_deferred` (reason
 `k4_publication_deferred`, scope `k4`) and leaves the block to the first later
 publisher that succeeds. No committed write is rolled back and none is
-recorded twice. Inside `transactRequest()` (DEC-051), K4/K5 writes are held in
+recorded twice. Inside `transactRequest()` (DEC-050), K4/K5 writes are held in
 the request overlay rather than committed before publication: an uncaught error
 terminating the callback triggers bounded re-evaluation only if verification
-proves a conflict in trusted held state and otherwise throws per DEC-051's
+proves a conflict in trusted held state and otherwise throws per DEC-050's
 callback/verification precedence (without committing held writes); a caught
 incomplete-overlay error or observed `BackendFailureException` records its
 attempt marker and blocks a normal-return save; and a caught pre-dispatch or
@@ -1137,7 +1137,7 @@ lost save reply or knowing storage state after a malformed reply. A false one-sh
 expected non-error result: it does not consume evidence, create a backend
 failure, or trip the circuit. Missing lifecycle capability, malformed state,
 and atomic Redis failures are explicit integration failures and must not fall
-back to non-atomic publication. Under DEC-051 (superseding DEC-037), an
+back to non-atomic publication. Under DEC-050 (superseding DEC-037), an
 uncaught non-conflict error or recorded incomplete-overlay / backend failure in
 the Redis request evaluation prevents held writes from being committed, whereas
 a verified conflict in trusted held state can trigger bounded re-evaluation and

@@ -69,7 +69,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
     }
 
     #[DataProvider('partialIntervalBoundaries')]
-    #[Group('php32')]
     public function testD47PartialIntervalIsSplitFromTheCheckedProduct(string $scope, int $level, int $partial, int $scoreStep, int $expected): void
     {
         $interval = $this->interval($scope, $level);
@@ -80,7 +79,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, self::NOW - $elapsed, $level, $scope, 1));
     }
 
-    #[Group('php32')]
     public function testD47TheDocumentedWitnessReturnsTheExactDuration(): void
     {
         $score = intdiv(PHP_INT_MAX, 600) + 1;
@@ -90,7 +88,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame($expected, $calculator->secondsUntilBelowThreshold($score, 1_799_999_401, 1, 'account', 1, 0, 0));
     }
 
-    #[Group('php32')]
     public function testD47ElapsedPauseAndActivePauseStayExactAroundThePartialInterval(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . self::NOW));
@@ -149,7 +146,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
     }
 
     /** Valid-range controls on every native width; they are not a float-precision defect witness on 32-bit. The D47 methods above carry the same group so the actual PHP32 lane executes their width-safe fixtures. */
-    #[Group('php32')]
     public function testD77ValidRangeControlsAreExactOnEveryNativeWidth(): void
     {
         $now = 2_000_000_000;
@@ -171,7 +167,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
      * active-pause value is rejected with `RateLimiterException`, never silently decayed, treated as "no pause", or
      * allowed to reach native arithmetic (a float elapsed makes `intdiv()` raise `TypeError`).
      */
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsANegativeLastUpdateTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -180,7 +175,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(5, -1, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsANegativeLastUpdateBeforeTheScoreEarlyReturn(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -189,7 +183,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(0, -1, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsANegativeLastUpdateAtTheNativeBoundary(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
@@ -198,7 +191,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(5, -1, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeLastUpdateTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -207,7 +199,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(3, -1, 1, 'ip', 1);
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeLastUpdateBeforeTheBelowThresholdReturn(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -216,7 +207,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(0, -1, 1, 'ip', 1);
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeActivePauseUntil(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -225,7 +215,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(3, 180, 1, 'ip', 1, 0, -1);
     }
 
-    #[Group('php32')]
     public function testD107ValidZeroEpochAndZeroNoPauseSentinelRemainAccepted(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -238,7 +227,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(360, $calculator->secondsUntilBelowThreshold(3, 0, 1, 'ip', 1));
     }
 
-    #[Group('php32')]
     public function testD107TheNonNegativeNativeBoundaryIsStillAccepted(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
@@ -246,7 +234,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(intdiv(PHP_INT_MAX, 180), $calculator->calculateDecay(PHP_INT_MAX, 0, 1, 'ip'));
     }
 
-    #[Group('php32')]
     public function testD107ThresholdStillRejectedFirstAndInvalidThresholdMessageUnchanged(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -260,7 +247,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
      * D108 / DEC-003 / DecayPauseStateDTO: `elapsedPausedSeconds` is the union duration of retained pause intervals, never
      * a signed adjustment. A negative duration is rejected, not silently turned into extra decay or a native `TypeError`.
      */
-    #[Group('php32')]
     public function testD108CalculateDecayRejectsANegativeElapsedPause(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -270,7 +256,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(5, 180, 1, 'ip', -180);
     }
 
-    #[Group('php32')]
     public function testD108CalculateDecayRejectsANegativeElapsedPauseBeforeTheScoreEarlyReturn(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -279,7 +264,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(0, 0, 1, 'ip', -1);
     }
 
-    #[Group('php32')]
     public function testD108CalculateDecayRejectsANegativeElapsedPauseAtTheNativeBoundary(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
@@ -288,7 +272,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(5, 0, 1, 'ip', -1);
     }
 
-    #[Group('php32')]
     public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPause(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -298,7 +281,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(3, 180, 1, 'ip', 1, -180, 0);
     }
 
-    #[Group('php32')]
     public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPauseBeforeTheBelowThresholdReturn(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -307,7 +289,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(0, 0, 1, 'ip', 1, -1, 0);
     }
 
-    #[Group('php32')]
     public function testD108SecondsUntilBelowThresholdRejectsANegativeElapsedPauseAtTheNativeBoundary(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MAX));
@@ -316,7 +297,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(5, 0, 1, 'ip', 1, -1, 0);
     }
 
-    #[Group('php32')]
     public function testD108NonNegativeExcessPauseStillClampsElapsedToZero(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -325,7 +305,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         self::assertSame(0, $calculator->calculateDecay(5, 0, 1, 'ip', 180));
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeActivePauseOnTheBelowThresholdPath(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@180'));
@@ -335,7 +314,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
     }
 
     /** D107 extension: the semantic `now` actually read from the supplied clock must be non-negative. */
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsANegativeClockTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@-1'));
@@ -344,7 +322,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(1, 0, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsTheNativeMinimumClockTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MIN));
@@ -353,7 +330,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(1, 0, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeClockTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@-1'));
@@ -362,7 +338,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1);
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsTheNativeMinimumClockTimestamp(): void
     {
         $calculator = new DecayCalculator(new FixedClock('@' . PHP_INT_MIN));
@@ -371,7 +346,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->secondsUntilBelowThreshold(1, 0, 1, 'ip', 1);
     }
 
-    #[Group('php32')]
     public function testD107ZeroClockIsValidAndEarlyReturnsDoNotReadTheClock(): void
     {
         $zero = new DecayCalculator(new FixedClock('@0'));
@@ -400,7 +374,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
      * is rejected with `RateLimiterException`; the date string avoids any out-of-width integer literal. On a 32-bit
      * build converting that date to a native timestamp would otherwise raise `DateRangeError`.
      */
-    #[Group('php32')]
     public function testD107CalculateDecayRejectsANegativeClockDateBelowTheNativeMinimum(): void
     {
         $calculator = new DecayCalculator(new FixedClock('1900-01-01T00:00:00+00:00'));
@@ -409,7 +382,6 @@ final class DecayRetryAfterSaturationTest extends TestCase
         $calculator->calculateDecay(1, 0, 1, 'ip');
     }
 
-    #[Group('php32')]
     public function testD107SecondsUntilBelowThresholdRejectsANegativeClockDateBelowTheNativeMinimum(): void
     {
         $calculator = new DecayCalculator(new FixedClock('1900-01-01T00:00:00+00:00'));

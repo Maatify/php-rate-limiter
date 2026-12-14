@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Runnable standalone example for Admission-Reservation policies (DEC-048, DEC-049, DEC-050).
+ * Runnable standalone example for Admission-Reservation policies (DEC-047, DEC-048, DEC-049).
  *
  * Uses ONLY the official public composition (`RateLimiterConfig`, `AdmissionCredentialCodec::fromConfig`,
  * `RateLimiterBuilder::fromFullCapabilityStore`, `RedisFullCapabilityStore`) with production PSR-4 autoloading:

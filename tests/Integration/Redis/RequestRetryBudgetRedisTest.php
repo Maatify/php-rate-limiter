@@ -29,7 +29,6 @@ use PHPUnit\Framework\TestCase;
  * state comparison fails, and an evaluation error over state that changed before the error was returned.
  */
 #[Group('integration')]
-#[Group('php32')]
 final class RequestRetryBudgetRedisTest extends TestCase
 {
     private const NOW = 1_793_793_600;

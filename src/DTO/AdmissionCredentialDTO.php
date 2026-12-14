@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\DTO;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Claims of an admission credential (DEC-048 D5): the proof that a requester holds an account-bound credential for
+ * Claims of an admission credential (DEC-047 D5): the proof that a requester holds an account-bound credential for
  * one explicit account (`$account`, the revocation identity), one correlation subject (`$subject`), a set of budget
  * groups and one client instance.
  *

@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Shared checked big-endian unsigned 32-bit length/count framing for canonical key preimages (DEC-047).
+ * Shared checked big-endian unsigned 32-bit length/count framing for canonical key preimages (DEC-046).
  *
  * Every length and count is checked against `0..4294967295` (`0..0xFFFFFFFF`) before `pack('N', ...)` so neither
  * silent modulo-2^32 wrap on 64-bit PHP nor float/narrowing packing on 32-bit PHP can occur. Lengths are byte

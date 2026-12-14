@@ -193,7 +193,6 @@ final class CorrelationRotationStoreContractTest extends TestCase
         }
     }
 
-    #[\PHPUnit\Framework\Attributes\Group('php32')]
     #[\PHPUnit\Framework\Attributes\DataProvider('f14ReferenceCases')]
     public function testF14ReferenceAliasDelegatesOnceAndRetainsItsOriginalExpiry(string $kind, bool $caller): void
     {

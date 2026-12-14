@@ -34,12 +34,12 @@ use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitte
 use PHPUnit\Framework\Attributes\Group;
 
 /**
- * G3 (#284, DEC-048, DEC-049, DEC-050) real-Redis integration tests:
+ * G3 (#284, DEC-047, DEC-048, DEC-049) real-Redis integration tests:
  *  - Account binding revocation survival across >=2 outer key-secret rotations with zero intermediate requests/bumps
- *  - Durable shared configuration (`pcfg`, DEC-049) survival across >=2 outer rotations with zero intermediate reservations
+ *  - Durable shared configuration (`pcfg`, DEC-048) survival across >=2 outer rotations with zero intermediate reservations
  *  - Permit v2 context binding, privacy (zero raw identity in keys/hash fields), and D7 closed-fence settlement on Redis
  *  - Direct-store physical wrapper NUL boundary separation on Redis
- *  - Integer overflow rejection BEFORE first write on both 32-bit and 64-bit PHP (`#[Group('php32')]`)
+ *  - Integer overflow rejection BEFORE first write
  */
 #[Group('integration')]
 final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
@@ -761,7 +761,6 @@ final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
         return $out;
     }
 
-    #[Group('php32')]
     public function testDirectStorePhysicalWrapperSeparatesNulBoundariesOnRealRedis(): void
     {
         $ops = new RedisAdmissionOperations($this->executor, self::NAMESPACE);
@@ -781,7 +780,6 @@ final class AdmissionG3HardeningRedisTest extends AdmissionRedisGateTestCase
         self::assertTrue($r2->admitted, 'Redis physical wrapper must keep ("a\0b", "c") distinct from ("a", "b\0c")');
     }
 
-    #[Group('php32')]
     public function testMonotonicEpochAndFenceRejectOverflowBeforeFirstWriteOn32BitAnd64BitPhp(): void
     {
         $ops = new RedisAdmissionOperations($this->executor, self::NAMESPACE);
