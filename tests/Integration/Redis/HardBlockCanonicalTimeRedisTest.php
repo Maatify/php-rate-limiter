@@ -101,4 +101,133 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         $this->store->blockWithCycleTracking('hb', null, 2, 60, $now + 61, 600, 1, 300, 86400);
         self::assertSame(300, $this->store->readDecayPauseState('hb', null, $now, $now + 400)->elapsedPausedSeconds);
     }
+
+    /**
+     * D72 (#367): multi-interval pause union near Lua's exact integer limit (2^53 - 1 = 9007199254740991).
+     *
+     * Each entry defines [previousStart, previousPauseSeconds, currentIntervals, now, expectedElapsed], where
+     * `currentIntervals` is a list of [start, pauseSeconds] pairs published on the current key. The first two cases
+     * exceed PHP_INT_MAX on 32-bit builds and are skipped per case via `NativeDomain::int()`; the third is a
+     * 32-bit-native control that runs on every width.
+     *
+     * @return iterable<string, array{string, int, list<array{string, int}>, string, int}>
+     */
+    public static function disjointPauseUnionCases(): iterable
+    {
+        yield 'D72 exact 2-interval witness at 2^53 - 1 (final union flush)' => [
+            '9007199254568187',
+            86402,
+            [['9007199254654590', 1]],
+            '9007199254654591',
+            86403,
+        ];
+        yield 'D72 3-interval witness at 2^53 - 1 (interior and final union flush)' => [
+            '9007199254568181',
+            86404,
+            [['9007199254654586', 3], ['9007199254654590', 1]],
+            '9007199254654591',
+            86408,
+        ];
+        yield 'a 32-bit-native multi-interval control' => [
+            '2147000000',
+            86402,
+            [['2147086403', 1]],
+            '2147086404',
+            86403,
+        ];
+    }
+
+    /**
+     * @param list<array{string, int}> $currentIntervals
+     */
+    #[DataProvider('disjointPauseUnionCases')]
+    public function testDisjointPauseUnionPreservesExactDurationAndDoesNotMutateState(
+        string $previousStartText,
+        int $previousPauseSeconds,
+        array $currentIntervals,
+        string $nowText,
+        int $expectedElapsed,
+    ): void {
+        $equivalent = 'the "a 32-bit-native multi-interval control" data set of this class and testPauseUnionPreservesOverlapAdjacencyDisjointRetentionActiveAndReadOnlySemantics().';
+        $previousStart = NativeDomain::int($previousStartText, $equivalent);
+        $now = NativeDomain::int($nowText, $equivalent);
+
+        $previousResult = $this->store->blockWithCycleTracking('prev', null, 2, 1, $previousStart, 1, 1, $previousPauseSeconds, 86400);
+        self::assertTrue($previousResult->pauseActivated);
+
+        foreach ($currentIntervals as [$startText, $pauseSeconds]) {
+            $start = NativeDomain::int($startText, $equivalent);
+            $currentResult = $this->store->blockWithCycleTracking('curr', null, 2, 1, $start, 1, 1, $pauseSeconds, 86400);
+            self::assertTrue($currentResult->pauseActivated);
+        }
+
+        $dbSizeBefore = $this->executor->execute(['DBSIZE']);
+        $prevMembersBefore = $this->members('pause', 'prev');
+        $currMembersBefore = $this->members('pause', 'curr');
+        $prevTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'prev')]);
+        $currTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'curr')]);
+
+        $state = $this->store->readDecayPauseState('curr', 'prev', $previousStart, $now);
+
+        self::assertSame($expectedElapsed, $state->elapsedPausedSeconds);
+        self::assertSame(0, $state->activePauseUntil);
+        self::assertSame($dbSizeBefore, $this->executor->execute(['DBSIZE']));
+        self::assertSame($prevMembersBefore, $this->members('pause', 'prev'));
+        self::assertSame($currMembersBefore, $this->members('pause', 'curr'));
+        self::assertSame($prevTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'prev')]));
+        self::assertSame($currTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'curr')]));
+    }
+
+    public function testPauseUnionPreservesOverlapAdjacencyDisjointRetentionActiveAndReadOnlySemantics(): void
+    {
+        $base = 2147000000;
+
+        // Empty / unknown keys must report zero and create no Redis keys.
+        $empty = $this->store->readDecayPauseState('missing-curr', 'missing-prev', $base, $base + 100);
+        self::assertSame(0, $empty->elapsedPausedSeconds);
+        self::assertSame(0, $empty->activePauseUntil);
+        self::assertSame(0, $this->executor->execute(['DBSIZE']));
+
+        // Previous: [base, base+100), [base+100, base+150) (adjacent), [base+200, base+260) (disjoint).
+        self::assertTrue($this->store->blockWithCycleTracking('prev-u', null, 2, 1, $base, 1, 1, 100, 86400)->pauseActivated);
+        self::assertTrue($this->store->blockWithCycleTracking('prev-u', null, 2, 1, $base + 100, 1, 1, 50, 86400)->pauseActivated);
+        self::assertTrue($this->store->blockWithCycleTracking('prev-u', null, 2, 1, $base + 200, 1, 1, 60, 86400)->pauseActivated);
+
+        // Current: [base+120, base+220) (overlaps both Previous ranges), [base+300, base+350) (disjoint and active at base+320).
+        self::assertTrue($this->store->blockWithCycleTracking('curr-u', null, 2, 1, $base + 120, 1, 1, 100, 86400)->pauseActivated);
+        self::assertTrue($this->store->blockWithCycleTracking('curr-u', null, 2, 1, $base + 300, 1, 1, 50, 86400)->pauseActivated);
+
+        $dbSizeBefore = $this->executor->execute(['DBSIZE']);
+        $prevMembersBefore = $this->members('pause', 'prev-u');
+        $currMembersBefore = $this->members('pause', 'curr-u');
+        $prevTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'prev-u')]);
+        $currTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'curr-u')]);
+
+        // Union in [base, base+320): [base, base+260) (260s) + [base+300, base+320) (20s) = 280s, active until base+350.
+        $activeState = $this->store->readDecayPauseState('curr-u', 'prev-u', $base, $base + 320);
+        self::assertSame(280, $activeState->elapsedPausedSeconds);
+        self::assertSame($base + 350, $activeState->activePauseUntil);
+
+        // Zero-width read window (from == now) still reports activePauseUntil with 0 elapsed.
+        $zeroWindow = $this->store->readDecayPauseState('curr-u', 'prev-u', $base + 320, $base + 320);
+        self::assertSame(0, $zeroWindow->elapsedPausedSeconds);
+        self::assertSame($base + 350, $zeroWindow->activePauseUntil);
+
+        // Retention boundary: at now = base+350+86399 only [base+300, base+350) has finish > now - 86400.
+        $withinRetention = $this->store->readDecayPauseState('curr-u', 'prev-u', $base, $base + 350 + 86399);
+        self::assertSame(50, $withinRetention->elapsedPausedSeconds);
+        self::assertSame(0, $withinRetention->activePauseUntil);
+
+        // At exact retention cutoff now = base+350+86400 (finish == now - 86400), all pauses are outside retention.
+        $atRetentionCutoff = $this->store->readDecayPauseState('curr-u', 'prev-u', $base, $base + 350 + 86400);
+        self::assertSame(0, $atRetentionCutoff->elapsedPausedSeconds);
+        self::assertSame(0, $atRetentionCutoff->activePauseUntil);
+
+        // Read-only invariant: no key creation, member mutation, or TTL change.
+        self::assertSame($dbSizeBefore, $this->executor->execute(['DBSIZE']));
+        self::assertSame($prevMembersBefore, $this->members('pause', 'prev-u'));
+        self::assertSame($currMembersBefore, $this->members('pause', 'curr-u'));
+        self::assertSame($prevTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'prev-u')]));
+        self::assertSame($currTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'curr-u')]));
+    }
 }

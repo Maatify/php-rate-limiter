@@ -2497,10 +2497,10 @@ for _, interval in ipairs(intervals) do
   if left < right then
     if mergedStart == nil then mergedStart = left; mergedEnd = right
     elseif left <= mergedEnd then mergedEnd = math.max(mergedEnd, right)
-    else elapsed = elapsed + mergedEnd - mergedStart; mergedStart = left; mergedEnd = right end
+    else elapsed = elapsed + (mergedEnd - mergedStart); mergedStart = left; mergedEnd = right end
   end
 end
-if mergedStart ~= nil then elapsed = elapsed + mergedEnd - mergedStart end
+if mergedStart ~= nil then elapsed = elapsed + (mergedEnd - mergedStart) end
 return {elapsed, active}
 LUA;
 
