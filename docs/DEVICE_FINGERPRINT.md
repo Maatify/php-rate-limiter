@@ -457,18 +457,20 @@ The bounded correlation contract is additive and preserves the unchanged
 * The current and bridge TTLs are fixed and the bridge TTL cannot exceed the remaining
   previous-generation TTL. A missing capability, invalid TTL, invalid cap, missing previous
   TTL, over-cap state, or corrupt overlap fails explicitly; there is no unbounded fallback.
-* The device-cap window is 900 seconds, with a maximum of 10 distinct account members and
-  50 distinct IP-scope members. Rejected new members do not grow the set.
+* The device-cap window is 900 seconds, with a maximum of 10 distinct members per
+  account+IP scope (anchored by K4 and K1 when an account is present) and 50 distinct
+  IP-scope members. Rejected new members do not grow the set.
 
 The pipeline constructs one real current generation and at most one previous generation
 (using instance-id material for K5 on lane-bearing admission calls when present, §5.1).
 When a device fingerprint is present and the request is not on admission lane `P`, the
 pipeline runs `EphemeralBucket::check()` before score evaluation—a mutating bounded
-observation of the IP scope and, when an account is present, the optional account scope
-(using `RedisFullCapabilityStore::addDeviceCapPairAt()` only for non-rotating two-scope
-Redis calls with a caller clock, and separate bounded operations otherwise; omitting the
-account scope reports `accountDeviceCount = 0`). Admission lane `P` and fingerprint-less
-requests skip device-cap observation entirely. Ephemeral mode is a routing classification
+observation of the IP scope and, when an account is present, the optional account+IP
+scope (derived by the pipeline from both K4 and K1 anchors; `EphemeralBucket` itself
+consumes opaque caller-supplied scopes, using `RedisFullCapabilityStore::addDeviceCapPairAt()`
+only for non-rotating two-scope Redis calls with a caller clock, and separate bounded
+operations otherwise; omitting the account+IP scope reports `accountDeviceCount = 0`).
+Admission lane `P` and fingerprint-less requests skip device-cap observation entirely. Ephemeral mode is a routing classification
 (not an independent enforcement decision or a synthetic persistent identity): it removes
 K3/K5 from normal scoring writes while keeping real enforcement keys, never creates a
 synthetic overflow key or separate overflow TTL, does not erase applicable active blocks,
@@ -563,7 +565,7 @@ To prevent storage exhaustion and account poisoning:
 
 * Hard caps MUST exist on:
 
-  * New fingerprints per AccountID
+  * New fingerprints per (AccountID, IP prefix) scope (anchored by K4 and K1 when an account is present)
   * New fingerprints per IP prefix
 * Caps MUST be time-windowed and bounded
 * After cap is exceeded:
@@ -576,9 +578,9 @@ To prevent storage exhaustion and account poisoning:
 Ephemeral routing MUST:
 
 * Be driven by the fixed 900-second bounded device-cap observation (10 distinct members per
-  account scope when an account is present, 50 per IP scope) on eligible requests (a
-  fingerprint is present and the call is not on admission lane `P`), with no synthetic
-  overflow key or separate overflow TTL
+  account+IP scope anchored by K4 and K1 when an account is present, 50 per IP scope) on
+  eligible requests (a fingerprint is present and the call is not on admission lane `P`),
+  with no synthetic overflow key or separate overflow TTL
 * NOT inherit historical **penalties**
 * NOT create persistent device identities / keys (it is a routing classification, not an
   independent enforcement decision)

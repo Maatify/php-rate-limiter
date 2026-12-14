@@ -15,7 +15,7 @@ final readonly class EphemeralStateDTO implements \JsonSerializable
 {
     /**
      * @param bool $isEphemeral Whether the request is routed through ephemeral mode.
-     * @param int $accountDeviceCount Bounded logical distinct device count for the account scope, or `0` when the optional account observation was omitted.
+     * @param int $accountDeviceCount Bounded logical distinct device count for the optional account/IP scope, or `0` when that observation was omitted.
      * @param int $ipDeviceCount Bounded logical distinct device count for the IP scope.
      */
     public function __construct(

@@ -480,7 +480,7 @@ eligible operational availability/transport/command failures into
 `BackendFailureException`; malformed state and invalid input retain their
 explicit package exception contracts.
 
-`RateLimiterEngine` selects the policy by the command's policy name. `EvaluationPipeline` resolves applicable active blocks, identity-derived keys, scoring, correlation, budgets, decay, and final aggregation. Credential-spray (`PolicyCapabilityEnum::CREDENTIAL_SPRAY`, when collective correlation applies, i.e. `lane === null`) and distributed-account (`PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`, outside admission lane `P`) correlation are selected by typed policy capability—official Login and OTP presets are examples, not sole capability owners—and are observed during `checkOnly()` pre-checks only; the later failure/success command does not observe the same lifecycle a second time. The distributed-account path uses a 600-second, four-member bounded snapshot of canonical K5 keys, a 30-minute N-1 watch, first-vs-later qualification persistence (all snapshot K5s on first qualification; current non-ephemeral K5 only on later same-window qualification, preserving historical K5 TTLs), and a 24-hour three-occurrence account gate (adding `HARD_BLOCK` K4 L4 whenever retained occurrence `count >= 3`, never at 1 or 2, and never timer-triggered). `API_OVERUSE`, admission lane `P`, and requests without the required account/device/K4/K5 inputs do not observe it. The integration boundaries provide the stateful primitives; the result is returned to the Host, which decides how to enforce it at its own transport or application boundary.
+`RateLimiterEngine` selects the policy by the command's policy name. `EvaluationPipeline` resolves applicable active blocks, identity-derived keys, scoring, correlation, budgets, decay, and final aggregation. Credential-spray (`PolicyCapabilityEnum::CREDENTIAL_SPRAY`, when collective correlation applies, i.e. `lane === null`) and distributed-account (`PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`, outside admission lane `P`) correlation are selected by typed policy capability—official Login and OTP presets are examples, not sole capability owners—and are observed during `checkOnly()` pre-checks only; the later failure/success command does not observe the same lifecycle a second time. The distributed-account path uses a 600-second, four-member bounded snapshot of canonical K5 keys, a 30-minute N-1 watch, and a 24-hour three-occurrence account gate to form an account-scoped candidate: `occurrenceSnapshot.added === true` (new retained occurrence) includes all snapshot K5s plus any absent current non-ephemeral K5 at L2, whereas `added === false` (repeated same-window qualification or new occurrence rejected at cap 3) preserves historical K5 TTLs and includes only the current non-ephemeral K5; retained occurrence `count >= 3` (never 1 or 2, never timer-triggered) upgrades the candidate to `HARD_BLOCK` K4 L4 (1800 s). On admission lane `U`, the bounded observations are retained but `finalizeDecision()` filters out purely account-scoped candidates (no K5/K4 publication or returned K4 L4 on `U`); on `lane === null` (retained S0 posture), the candidate participates in normal aggregation and eligible publication (distinct from guaranteed persistent save under DEC-029/DEC-051). `API_OVERUSE`, admission lane `P`, and requests without the required account/device/K4/K5 inputs do not observe it. The integration boundaries provide the stateful primitives; the result is returned to the Host, which decides how to enforce it at its own transport or application boundary.
 
 `HardBlockCycleStoreInterface::blockWithCycleTracking()` is required for the
 first persisted L2+ block. It atomically persists the Current block, classifies
@@ -696,7 +696,9 @@ records an event like any non-success command. Applicability is distinct from th
 parameters: reading and recording require a present account and a non-null policy `BudgetConfig`
 (budgetless base policies are supported and do not read or record either watcher, while
 authentication-related capabilities retain their mandatory budget configuration at registration;
-early/degraded/admission/fallback returns do not record watcher events). The account watcher and
+early/degraded/admission/fallback returns that do not reach the pipeline's watcher-recording
+step do not invoke `recordSoftBlock()`, which is distinct from inferring no earlier store write
+or known commit outcome after a runtime failure under DEC-015/DEC-051). The account watcher and
 the K5-only device watcher are separate (DEC-026). Policy thresholds are one source of
 decisions: changing them does not disable the gate, the budget or the correlation rules for
 eligible policies, and does not give an exact attempt count before `HARD_BLOCK`. Details, the
@@ -1000,10 +1002,14 @@ The distributed-account snapshot returns `count`, `accepted`, `added`, complete 
 members at the cap are rejected without set growth. The pipeline validates malformed snapshots
 fail-closed (`BoundedCorrelationResultValidator`) before using the members as direct K5
 enforcement keys. The distributed window is 600 seconds with a cap of four; its occurrence
-state is account-only, 86400 seconds, and capped at three (first qualification persists all
-snapshot K5s at L2; later same-window qualification preserves historical K5 TTLs and refreshes
-only the current non-ephemeral K5; retained occurrence `count >= 3` adds `HARD_BLOCK` K4 L4
-on qualifying pre-checks). Corrupt or over-cap state and missing capabilities fail explicitly.
+state is account-only, 86400 seconds, and capped at three (`added === true` includes all
+snapshot K5s plus any absent current non-ephemeral K5 at L2; `added === false`—whether from a
+repeated same-window qualification or a new occurrence rejected at cap 3—preserves historical
+K5 TTLs and includes only the current non-ephemeral K5; retained occurrence `count >= 3`
+upgrades the candidate to `HARD_BLOCK` K4 L4; on admission lane `U` observations are retained
+but the purely account-scoped candidate is filtered out before publication, while `lane === null`
+follows normal aggregation and eligible publication boundaries). Corrupt or over-cap state and
+missing capabilities fail explicitly.
 All keys and members are opaque purpose/version/environment-separated HMAC references; raw
 account, IP, correlation, and fingerprint values do not cross the store boundary.
 

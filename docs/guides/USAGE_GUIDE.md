@@ -436,21 +436,29 @@ and read-only Previous contract (at distinct physical keys, observing a Previous
 no logical growth or Previous-TTL refresh while permitted Current carry-forward may populate
 Current within the cap; active aliased Previous sets remain strictly read-only); bridge TTL is
 capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps of
-10 account members (optional when an account is present) and 50 IP-scope members (observed on
-non-`P`-lane requests with a fingerprint); spray, churn, and dilution are capped at 5, 3, and 6.
+10 members per account+IP scope (optional, derived in `EvaluationPipeline` from K4 and K1
+anchors when an account is present) and 50 IP-scope members (observed on non-`P`-lane
+requests with a fingerprint); spray, churn, and dilution are capped at 5, 3, and 6.
 Without rotation, duplicates are admitted without mutation or TTL refresh, while new members at
 a cap are rejected without set growth. Policies declaring
 <code>PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT</code> (such as the official Login and OTP
 presets, or an opting-in custom policy) additionally require a snapshot capability on
 <code>checkOnly()</code> outside admission lane `P`. Their 600-second snapshot is capped at four
 canonical K5 members and returns the complete logical member set plus fixed expiry; three
-members create a 30-minute WATCH, the second qualifying WATCH or fourth member qualifies the
-window (first qualification persists all involved snapshot K5s at L2; later same-window
-qualification preserves historical K5 TTLs and refreshes only the current non-ephemeral K5), and
-whenever the retained 24-hour occurrence count reaches <code>count &gt;= 3</code> (never at 1 or
-2), a qualifying pre-check adds <code>HARD_BLOCK</code> K4 at L4 for 1800 seconds (a subsequent
-eligible pre-check after the 1800-second block expires can again produce L4 while the 86400-second
-window retains count 3; distinct from active-block fail-fast and never timer-triggered).
+members create a 30-minute WATCH, and the second qualifying WATCH or fourth member qualifies
+the window into an account-scoped candidate (`occurrenceSnapshot.added === true` for a new
+retained occurrence includes all involved snapshot K5s plus any absent current non-ephemeral K5
+at L2; `added === false`—whether a repeated same-window qualification or a new occurrence
+rejected because the 3-member set is full—preserves historical K5 TTLs and includes only the
+current non-ephemeral K5), and whenever the retained 24-hour occurrence count reaches
+<code>count &gt;= 3</code> (never at 1 or 2), the candidate upgrades to <code>HARD_BLOCK</code>
+K4 at L4 for 1800 seconds (a subsequent eligible pre-check after an earlier 1800-second block
+expires can again produce an L4 candidate while the 86400-second window retains count 3;
+distinct from active-block fail-fast and never timer-triggered). On admission lane `U`, the
+bounded observations are retained, but `finalizeDecision()` filters out purely account-scoped
+candidates (so no K5/K4 block is published and no K4 L4 is returned on `U`); on `lane === null`
+(retained S0 posture), the candidate participates in normal aggregation and eligible publication
+(distinct from guaranteed persistent save under DEC-029/DEC-051).
 <code>API_OVERUSE</code>, admission lane `P`, and requests missing account, fingerprint, or real
 K4/K5 do not observe this rule. A missing capability or corrupt previous state fails explicitly
 rather than silently resetting enforcement. Store keys and members are opaque keyed-HMAC
@@ -741,8 +749,10 @@ thresholds does not disable the budget, the correlation rules, or the fixed Anti
 (three prior `SOFT_BLOCK` events within six hours), and does not give an exact number of attempts
 before `HARD_BLOCK`; an eligible `checkOnly` (non-success command with a present account and
 non-null `BudgetConfig` reaching normal pipeline finalization) answered with `SOFT_BLOCK` counts
-toward the gate, whereas budgetless policies, admission capacity refusals, and fallback returns
-do not record watcher events. See
+toward the gate, whereas budgetless policies and early/degraded/admission/fallback returns that
+never reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (which is
+distinct from inferring that no earlier store write occurred or that a commit outcome is known
+after a runtime failure under DEC-015/DEC-051). See
 [Policies §6](../POLICIES.md#changing-thresholds-and-what-they-do-not-control) and the worked
 example in [Policies, Anti-Equilibrium Gate](../POLICIES.md#anti-equilibrium-gate).
 

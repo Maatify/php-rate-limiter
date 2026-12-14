@@ -595,13 +595,15 @@ set; the logical count is previous plus bridge. The pipeline supports only one c
 previous generation and requires the additive rotation capability; current-only fallback is
 forbidden.
 
-The fixed device-cap contract is 900 seconds, maximum 10 distinct members per account scope
-(observed only when an account is present; omitted account observation reports
-`accountDeviceCount = 0`) and 50 per IP scope. `EvaluationPipeline` invokes this mutating
-observation only when a device fingerprint is present and the request is not on admission
-lane `P` (using `RedisFullCapabilityStore::addDeviceCapPairAt()` conditionally for non-rotating
-two-scope Redis calls with a caller clock, and separate bounded operations otherwise—not a
-universal pair-atomicity or single-physical-read guarantee). Ephemeral overflow is routing
+The fixed device-cap contract is 900 seconds, maximum 10 distinct members per account+IP
+scope (derived in `EvaluationPipeline` from both K4 and K1 anchors when an account is
+present; omitted account+IP observation reports `accountDeviceCount = 0`) and 50 per IP
+scope (`EphemeralBucket` itself accepts opaque caller-supplied scopes). `EvaluationPipeline`
+invokes this mutating observation only when a device fingerprint is present and the request
+is not on admission lane `P` (using `RedisFullCapabilityStore::addDeviceCapPairAt()`
+conditionally for non-rotating two-scope Redis calls with a caller clock, and separate
+bounded operations otherwise—not a universal pair-atomicity or single-physical-read
+guarantee). Ephemeral overflow is routing
 state (not an independent enforcement decision or a synthetic identity): the pipeline keeps
 real current/previous enforcement keys (including lane-bearing K5 instance-id material where
 applicable), checks applicable active blocks first during normal pipeline evaluation, removes
@@ -656,19 +658,34 @@ invalid expiry. Snapshot members are the canonical opaque K5 enforcement keys, s
 HMAC layer or raw account, fingerprint, or IP value crosses the store boundary.
 
 Three members create a 30-minute distributed WATCH marker; the second qualifying three-member
-observation or the fourth member qualifies the window. A qualifying snapshot creates one
-account-only occurrence member derived from the fixed device-window expiry in an 86400-second
-window capped at three occurrences. On the first qualification of a logical device window
-(`occurrenceSnapshot.added === true`), every K5 in the complete bounded snapshot is persisted
-at `HARD_BLOCK` L2 (plus the current non-ephemeral K5 if absent from the snapshot); on a later
-same-window qualification (`occurrenceSnapshot.added === false`), historical K5 TTLs are
-preserved and only the current non-ephemeral K5 is refreshed (an ephemeral request persists no
-new K5 block). K4 is not blocked at occurrence 1 or 2 (`N-1`). Whenever the retained occurrence
-count is `count >= 3`, a qualifying pre-check observation adds `HARD_BLOCK` L4 on K4 for 1800
-seconds; because the fixed 86400-second occurrence window retains `count = 3` at its cap, a
-subsequent eligible pre-check evaluation after the initial 1800-second K4 block expires can
-again produce `HARD_BLOCK` L4 on K4 (distinct from active-block fail-fast while a block is
-live, and never an automatic timer-triggered decision).
+observation or the fourth member qualifies the window and produces an account-scoped
+`distributed_account_attack` candidate. A qualifying snapshot creates one account-only
+occurrence member derived from the fixed device-window expiry in an 86400-second window
+capped at three occurrences:
+
+* **First / new retained occurrence (`occurrenceSnapshot.added === true`):** every K5 in the
+  complete bounded snapshot is added to the candidate's L2 persistence list, plus the current
+  non-ephemeral K5 if absent from the snapshot.
+* **Not newly added (`occurrenceSnapshot.added === false` — either a repeated qualification
+  of the same logical device window or a new occurrence rejected because the 3-member
+  occurrence set is already full):** historical K5 TTLs are preserved and only the current
+  non-ephemeral K5 is added to the candidate's L2 persistence list (an ephemeral request adds
+  no new K5 entry).
+* **Retained occurrence threshold (`count >= 3`):** K4 is not escalated at occurrence 1 or 2
+  (`N-1`). Whenever the retained occurrence count is `count >= 3`, the candidate is upgraded
+  to `HARD_BLOCK` L4 (1800 seconds) with K4 added to its persistence list; because the fixed
+  86400-second occurrence window retains `count = 3` at its cap, a subsequent eligible
+  pre-check evaluation after an earlier 1800-second K4 block expires can again produce a
+  `HARD_BLOCK` L4 candidate (distinct from active-block fail-fast while a block is live, and
+  never an automatic timer-triggered decision).
+* **Lane eligibility and publication boundary (`DECISION_MATRIX.md` §8, §12):** on admission
+  lane `U`, the bounded observations are still retained, but `finalizeDecision()` applies
+  `deviceScopedOnly()` filtering and drops purely account-scoped candidates, so the
+  distributed-account candidate does **not** publish K5/K4 blocks or return K4 L4 on lane `U`.
+  On `lane === null` (non-admission policies and closed-fence permit-less requests, retained
+  S0 posture), the candidate participates in normal aggregation and eligible publication;
+  generating a candidate is distinct from guaranteed persistent save (DEC-029 deferral/drop,
+  DEC-051 overlay commit, no cross-store atomicity).
 
 Rotation reads one previous generation without changing its members or TTL. The current
 generation owns new logical members through a current-secret bridge whose TTL cannot exceed
@@ -1189,9 +1206,11 @@ additive interfaces and `BoundedCorrelationResultValidator`:
   Previous TTL, read-only aliased Previous, and permitted Current carry-forward at distinct
   physical keys without logical growth or Previous-TTL refresh, Unit 20 / D69–D70).
 * **Exact bounded snapshots (mandatory for `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`):**
-  `BoundedCorrelationSnapshotStoreInterface` and
-  `BoundedCorrelationSnapshotRotationStoreInterface`, returning exact `count`, `accepted`,
-  `added`, complete unique logical `members`, and fixed `expiresAt`.
+  `BoundedCorrelationSnapshotStoreInterface`, or
+  `BoundedCorrelationSnapshotRotationStoreInterface` when a previous generation is active
+  (consistent with the Builder capability matrix and Advanced Path eligibility; the rotation
+  companion is not universally required when no previous generation is active), returning
+  exact `count`, `accepted`, `added`, complete unique logical `members`, and fixed `expiresAt`.
 * **Atomic fixed-TTL watch counters:** `CorrelationStoreInterface` (and
   `CorrelationRotationStoreInterface` for distinct Previous WATCH keys; byte-identical WATCH
   keys follow DEC-052).
@@ -1209,9 +1228,10 @@ The system MUST protect against adversarial key creation.
 
 Required constraints:
 
-* Cap new DeviceFP-related keys per AccountID (optional when account is present: 10 distinct
-  members) and per IP prefix (50 distinct members) in the fixed 900-second bounded device-cap
-  window on eligible requests (fingerprint present, not admission lane `P`)
+* Cap new DeviceFP-related keys per (AccountID, IP prefix) scope (optional account+IP scope
+  anchored by K4 and K1 when an account is present: 10 distinct members) and per IP prefix
+  (50 distinct members) in the fixed 900-second bounded device-cap window on eligible
+  requests (fingerprint present, not admission lane `P`)
 * After caps are exceeded:
 
   * DO NOT create additional unique K3/K5 score keys or a synthetic overflow key/TTL

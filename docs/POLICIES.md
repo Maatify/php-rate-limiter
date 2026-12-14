@@ -216,25 +216,30 @@ Account-level keys (K4) are authoritative.
 
 ### Anti-Equilibrium Gate
 
-Soft events are kept per source scope (`DECISION_MATRIX.md` §2.5.3, DEC-026). On the
-current `recordFailure`, read only **prior** actually-issued `SOFT_BLOCK` events **before
-budget cooldown acquisition**:
+Soft events are kept per source scope (`DECISION_MATRIX.md` §2.5.3, DEC-026). On an
+eligible `recordFailure` (present account and non-null policy `BudgetConfig`), read only
+**prior** actually-issued `SOFT_BLOCK` events **before budget cooldown acquisition**:
 
 * **≥ 3 account-scoped events** for the same account within 6 hours: the current failure
   MUST add `HARD_BLOCK(Account)` (K4) at minimum **L2** as an Anti-Equilibrium candidate.
-* **≥ 3 device-scoped events** (K5-only, known device) for the same account and device
-  within 6 hours: the current failure MUST add `HARD_BLOCK` on that account + device (K5)
-  at minimum **L2**. Device-scoped events never count toward the account watcher.
+* **≥ 3 device-scoped events** (K5-only, known device, when the device watcher is eligible
+  per `DECISION_MATRIX.md` §2.5.3) for the same account and device within 6 hours: the
+  current failure MUST add `HARD_BLOCK` on that account + device (K5) at minimum **L2**.
+  Device-scoped events never count toward the account watcher.
 * In either case the budget `SOFT_BLOCK` is ineligible and its cooldown MUST NOT be
   acquired.
 
-After final aggregation, record exactly one Anti-Equilibrium event, on exactly one watcher,
-only when the final issued decision is `SOFT_BLOCK`: the account watcher whenever the
-`SOFT_BLOCK` has any account source (mixed K4 + K5 included), the device watcher only for
-a K5-only `SOFT_BLOCK` with an eligible device, and the account watcher otherwise. The
+After final aggregation, when the request is a non-success command with a present account
+and non-null `BudgetConfig` whose normal pipeline final decision is `SOFT_BLOCK`, record
+exactly one Anti-Equilibrium event, on exactly one watcher: the account watcher whenever
+the `SOFT_BLOCK` has any account source (mixed K4 + K5 included), the device watcher only
+for a K5-only `SOFT_BLOCK` with an eligible device, and the account watcher otherwise. The
 event affects future requests only. The third soft event remains a `SOFT_BLOCK`, and
 recording it MUST NOT turn that same request into `HARD_BLOCK`. `ALLOW` and `HARD_BLOCK`
-final decisions record no soft event.
+final decisions, budgetless policies, and early/degraded/admission/fallback returns that do
+not reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (distinct
+from inferring no earlier store write or known commit outcome after a runtime failure under
+DEC-015/DEC-051).
 
 How to read the gate (the detailed owner is [`DECISION_MATRIX.md` §2.5](DECISION_MATRIX.md#25-anti-equilibrium-gate-deterministic);
 this section restates nothing it does not state):
@@ -249,16 +254,20 @@ this section restates nothing it does not state):
   request carries an account and the policy's budget configuration is not `null`; no
   authentication capability is checked there. It reads on `recordFailure` only (a `checkOnly`
   never reads it) and records on a non-success command whose normal pipeline final decision is
-  `SOFT_BLOCK` (early/degraded/admission/fallback returns that do not reach normal pipeline
-  recording do not write a watcher event). The device watcher has additional conditions: the same
-  account and non-null budget configuration, a K5 level in `getScoreThresholds()`, a policy that
-  is not `API_OVERUSE`, a non-ephemeral request, and a durable device fingerprint
+  `SOFT_BLOCK` (early/degraded/admission/fallback returns that do not reach the pipeline's
+  watcher-recording step do not invoke `recordSoftBlock()`, which is distinct from inferring no
+  earlier store write or known commit outcome after a runtime failure under DEC-015/DEC-051).
+  The device watcher has additional conditions: the same account and non-null budget
+  configuration, a K5 level in `getScoreThresholds()`, a policy that is not `API_OVERUSE`, a
+  non-ephemeral request, and a durable device fingerprint
   ([`DECISION_MATRIX.md` §2.5.3](DECISION_MATRIX.md#25-anti-equilibrium-gate-deterministic)).
 * **Recording includes eligible `checkOnly`.** Any non-success command that reaches normal
   pipeline finalization with an account and non-null `BudgetConfig` and produces a final
   `SOFT_BLOCK` records one event, so an eligible pre-check answered with `SOFT_BLOCK` counts.
-  An `ALLOW` or `HARD_BLOCK` final decision—or a `SOFT_BLOCK` from a budgetless policy, an
-  admission source-capacity refusal, or a fallback path—records nothing.
+  An `ALLOW` or `HARD_BLOCK` final decision, a budgetless policy, or an
+  early/degraded/admission/fallback return that never reaches the watcher-recording step does
+  not invoke `recordSoftBlock()` (without implying a universal no-persistence guarantee after a
+  runtime failure).
 * **Escalation happens later.** The recorded events affect the next eligible `recordFailure`,
   not the request that recorded the third one.
 * **Two watchers.** A `SOFT_BLOCK` with any account-scoped source (K4, budget, flood, Recovery
@@ -589,8 +598,10 @@ own state and are not read from the thresholds. Therefore:
 An eligible `SOFT_BLOCK` (non-success command on a policy with a non-null `BudgetConfig` and a
 present account, reaching normal pipeline finalization) answered to a `checkOnly` counts toward
 the gate exactly as one answered to a `recordFailure` does; see the worked example in the
-Anti-Equilibrium section. Budgetless policies, admission capacity refusals, and fallback returns
-do not record watcher events.
+Anti-Equilibrium section. Budgetless policies and early/degraded/admission/fallback returns that
+never reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (distinct
+from inferring no earlier store write or known commit outcome after a runtime failure under
+DEC-015/DEC-051).
 
 ---
 

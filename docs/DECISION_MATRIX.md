@@ -124,8 +124,10 @@ Evaluation order is **strict and non-negotiable**:
     decision is `SOFT_BLOCK`, record exactly one Anti-Equilibrium soft event (on the
     eligible device watcher or the account watcher per §2.5.3) for future requests.
     Budgetless policies, `ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback
-    returns that do not reach normal pipeline finalization record nothing. A current
-    request MUST NOT record a soft event and then read that same event to become hard.
+    returns that do not reach the pipeline's watcher-recording step do not invoke
+    `recordSoftBlock()` (which is distinct from inferring no earlier store write or known
+    commit outcome after a runtime failure under DEC-015/DEC-051). A current request MUST
+    NOT record a soft event and then read that same event to become hard.
 
 **The budget is a decision candidate, not a fail-fast gate.** An active budget MUST NOT
 short-circuit stages 4–6. Normative budget behavior is defined in §2.4, §2.5, §3.3.
@@ -139,18 +141,22 @@ short-circuit stages 4–6. Normative budget behavior is defined in §2.4, §2.5
 During normal pipeline evaluation (`EvaluationPipeline::checkActiveBlocks()`), active
 hard blocks on the applicable real keys are checked before scoring or ephemeral routing:
 
-| Condition                      | Key | Decision   | Applicability |
-| ------------------------------ | --- | ---------- | ------------- |
-| Active block on account        | K4  | HARD_BLOCK | Skipped on `API_OVERUSE` |
-| Active block on account+device | K5  | HARD_BLOCK | Skipped on `API_OVERUSE` |
-| Active block on device         | K3  | HARD_BLOCK | Skipped on admission lane `P` |
-| Active block on IP / IP prefix | K1  | HARD_BLOCK | Skipped for trusted sessions under `TRUSTED_AUTHENTICATION` and on admission lane `P` |
+| Condition                            | Key | Decision   | Applicability |
+| ------------------------------------ | --- | ---------- | ------------- |
+| Active block on account              | K4  | HARD_BLOCK | Skipped on `API_OVERUSE` |
+| Active block on account+device       | K5  | HARD_BLOCK | Skipped on `API_OVERUSE` |
+| Active block on device               | K3  | HARD_BLOCK | Skipped on admission lane `P` |
+| Active block on IP prefix + norm. UA | K2  | HARD_BLOCK | Skipped on admission lane `P` |
+| Active block on IP / IP prefix       | K1  | HARD_BLOCK | Skipped for trusted sessions under `TRUSTED_AUTHENTICATION` and on admission lane `P` |
 
 **Invariant:** Within normal pipeline evaluation, ephemeral routing MUST NOT bypass
-applicable active-block checks (`DEVICE_FINGERPRINT.md` §7.3.2). Early/degraded/guard
-paths in `RateLimiterEngine` (circuit-open fail-closed/fallback, re-entry guard, or
-admission gate refusals) may short-circuit before normal pipeline store reads rather than
-promising shared-store block reads during an outage.
+applicable active-block checks (`DEVICE_FINGERPRINT.md` §7.3.2). Genuinely early
+guard/degraded/verification boundaries in `RateLimiterEngine` (such as circuit-open
+fail-closed/fallback, re-entry guard, or early permit-outcome settlement rejection) may
+short-circuit before normal pipeline store reads rather than promising shared-store block
+reads during an outage. By contrast, on an open-fence admission `checkOnly`, normal
+pipeline evaluation (`pipeline->process()`) runs **before** admission reservation
+(`admission->reserve()`, §12).
 
 ---
 
@@ -393,34 +399,42 @@ After final aggregation, if and only if the request is a non-success command wit
 present account and a non-null `BudgetConfig` whose normal pipeline final decision is
 `SOFT_BLOCK`, record exactly one Anti-Equilibrium event, on the watcher selected by its
 source scope (§2.5.3). This event affects future requests only. Budgetless policies,
-`ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback returns record no
-Anti-Equilibrium soft event.
+`ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback returns that never
+reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (which is
+distinct from inferring no earlier store write or known commit outcome after a runtime
+failure under DEC-015/DEC-051).
 
 The third `SOFT_BLOCK` remains a `SOFT_BLOCK`; recording it MUST NOT turn that same
 request into `HARD_BLOCK`. A request whose final decision is `ALLOW` or `HARD_BLOCK`
 records no Anti-Equilibrium soft event.
 
-Therefore, Anti-Equilibrium has two distinct operations:
+Therefore, Anti-Equilibrium has two distinct operations (both gated on a present account
+and non-null `BudgetConfig` in normal pipeline evaluation):
 
 ```text
 READ / ESCALATION:
-  current failure → read prior soft-event history → may add HARD_BLOCK L2
+  eligible recordFailure (account + non-null BudgetConfig)
+    → read prior soft-event history → may add HARD_BLOCK L2
 
 WRITE / RECORD:
-  final result is SOFT_BLOCK → record exactly one event for future requests
+  eligible non-success normal-pipeline final SOFT_BLOCK (account + non-null BudgetConfig)
+    → record exactly one event on the selected watcher for future requests
 ```
 
 This is deterministic, testable, and breaks stable decay arithmetic.
 
 #### 2.5.3 Source Scope (DEC-026, carrying DEC-021)
 
-Each issued `SOFT_BLOCK` carries the scopes of its winning `SOFT_BLOCK` candidates:
+Each eligible normal-pipeline `SOFT_BLOCK` carries the scopes of its winning `SOFT_BLOCK`
+candidates:
 
 * **device** — the candidate's level comes from K5 alone (known-device score);
 * **account** — every other source (K4 score, budget, flood, Recovery Guard, other keys).
   This is the conservative default and keeps the §2.5.1 / §2.5.2 behavior.
 
-Recording (§2.5.2) writes exactly **one** event per issued `SOFT_BLOCK`, on one watcher:
+Recording (§2.5.2) writes exactly **one** event per eligible issued `SOFT_BLOCK` (non-success
+command with present account and non-null `BudgetConfig` reaching normal pipeline recording),
+on one watcher:
 
 * the **account** watcher whenever any winning candidate has account scope, including a
   `SOFT_BLOCK` that aggregates a K5 level with an account level (the stronger, existing
@@ -619,35 +633,47 @@ Many rules use thresholds. To prevent stable `N-1` bypass:
 * If the same WATCH flag is observed **twice** within its TTL,
     * upgrade the decision to the same action as if the threshold were met.
 
-Credential-spray observation is performed by `checkOnly()` for authentication policies only. `recordFailure()` and `recordSuccess()` do not repeat that observation for the same command lifecycle; `checkOnly()` therefore is not globally read-only because bounded correlation state may be updated during the pre-check.
+Credential-spray observation is performed on `checkOnly()` only for policies declaring
+`PolicyCapabilityEnum::CREDENTIAL_SPRAY` (such as the official Login and OTP presets, or
+an opting-in custom policy) when collective correlation applies (`lane === null`).
+`recordFailure()` and `recordSuccess()` do not repeat that observation for the same command
+lifecycle; `checkOnly()` therefore is not globally read-only because bounded correlation
+state may be updated during the pre-check.
 
-When `previousKeySecret` is configured, spray observation requires the additive
-`CorrelationRotationStoreInterface` capability. The existing `CorrelationStoreInterface`
-remains the source-compatible base contract for the no-rotation path. Missing rotation
-capability, corrupt previous state, or a previous state without a valid TTL is an explicit
-failure through the normal engine failure semantics; it must not become a current-only
-reset.
-
-All distinct correlation observations use the additive bounded capability. The no-rotation
-path requires `BoundedCorrelationStoreInterface`; a current/previous observation requires
-`BoundedCorrelationRotationStoreInterface`. `BoundedDistinctResultDTO` reports the logical
-count and whether the member was accepted. Duplicates are accepted without mutation, while
-new members at the cap are rejected atomically without set growth. Bounded scopes use
+All distinct correlation observations (device-cap, churn, dilution, and credential spray)
+require the additive bounded capability even without rotation: the no-rotation path requires
+`BoundedCorrelationStoreInterface`, and a current/previous distinct observation requires
+`BoundedCorrelationRotationStoreInterface` (base `CorrelationStoreInterface` alone is not
+sufficient for bounded distinct state). Rotated WATCH state requires
+`CorrelationRotationStoreInterface` only when a distinct Previous WATCH key is active;
+byte-identical WATCH keys delegate to one ordinary WATCH increment without requiring the
+rotation interface or refreshing an active TTL (DEC-052). `BoundedDistinctResultDTO` reports
+the logical count and whether the member was accepted. Without rotation, duplicates are
+accepted without mutation or TTL refresh, while new members at the cap are rejected
+atomically without set growth; during rotation at distinct physical keys, observing a member
+already known in Previous produces no logical growth or Previous-TTL refresh while permitted
+Current carry-forward may populate Current within the logical cap, and an active aliased
+Previous set remains strictly read-only (Unit 20 / D69–D70). Bounded scopes use
 purpose/version/environment-separated keyed-HMAC references; raw account, IP, correlation,
-and fingerprint values never cross the store boundary. Missing capabilities and corrupt
-bounded state fail explicitly rather than falling back to unbounded operations.
+and fingerprint values never cross the store boundary. Missing required capability, corrupt
+previous state, or a previous state without a valid TTL is an explicit failure through the
+normal engine failure semantics; it must not fall back to unbounded operations or a
+current-only reset.
 
 IPv6 hierarchy activation is a separate scope-activation primitive and does not
 inherit the `N-1` WATCH rule: `/48` requires `2/2` participating `/64`s, `/40`
 requires `4/4` active `/48`s, and `/32` requires `8/8` active `/40`s. These
 thresholds produce no decision, level, retry-after, score, or block persistence.
 
-Distributed-account device observations additionally require the additive
-`BoundedCorrelationSnapshotStoreInterface` (or its rotation companion). The snapshot returns
-the complete bounded logical member set, fixed expiry, and separate `accepted`/`added` flags;
-the pipeline validates count, uniqueness, membership, expiry, and flag consistency before
-using it for enforcement. Snapshot members are canonical opaque K5 keys and are applied
-directly to the involved-device block candidates.
+Distributed-account device observations (for policies declaring
+`PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`) additionally require the additive
+`BoundedCorrelationSnapshotStoreInterface` (or `BoundedCorrelationSnapshotRotationStoreInterface`
+when a previous generation is active). The snapshot returns the complete bounded logical
+member set, fixed expiry, and separate `accepted`/`added` flags; the pipeline validates
+count, uniqueness, membership, expiry, and flag consistency before using it for enforcement.
+Snapshot members are canonical opaque K5 keys and are applied to the involved-device block
+candidate persistence list (subject to lane eligibility and publication boundaries in §5.2.1,
+§8, and §12).
 
 This is deterministic and testable (no randomness), and blocks “hover forever at N-1”.
 
@@ -660,7 +686,13 @@ This is deterministic and testable (no randomness), and blocks “hover forever 
 | IP attempts many correlation subjects | `distinct(correlationSubject) ≥ 5 within 10 minutes` | HARD_BLOCK (IP) |
 
 **Advisory Constraint:**
-IP-only K1 blocks and K1 score-derived candidates are advisory for **trusted session devices** under Login and OTP. The K1 state remains stored and active for untrusted traffic; K2/K3/K4/K5 remain authoritative. IPv6 macro scopes are detection-only and never create an IP block state of their own.
+IP-only K1 blocks and K1 score-derived/spray candidates are advisory for **trusted session
+devices** under policies declaring `PolicyCapabilityEnum::TRUSTED_AUTHENTICATION` (such as
+the official Login and OTP presets, or an opting-in custom policy) on applicable lanes
+(`lane === null` for collective credential spray; admission lanes `U` and `P` exclude
+collective spray per §12 / DEC-022). The K1 state remains stored and active for untrusted
+traffic; K2/K3/K4/K5 remain authoritative. IPv6 macro scopes are detection-only and never
+create an IP block state of their own.
 
 During key-secret rotation, the previous K1 spray set is read-only. The current K1
 uses current-secret HMAC members, and a current bridge namespace
@@ -710,26 +742,37 @@ Operational contract:
 * The device window is a 600-second fixed-TTL bounded set capped at four logical K5 members.
 * Three members create a 30-minute account watch marker. The second qualifying three-member
   observation is equivalent to the threshold; the fourth member meets it directly.
-* `first qualification → all involved snapshot K5s`: when
-  `occurrenceSnapshot.added = true`, persist every member in the complete bounded snapshot at
-  HARD L2.
-* `later same-window qualification → current non-ephemeral K5 only`: when
-  `occurrenceSnapshot.added = false`, do not refresh historical K5 TTLs; persist only the current
-  non-ephemeral K5. An Ephemeral request creates no new K5 persistence. The distributed set
-  remains capped at four members.
-* These involved-device decisions do not block K4 on the first or second occurrence.
+* `new retained occurrence (occurrenceSnapshot.added === true) → all involved snapshot K5s`:
+  when `occurrenceSnapshot.added === true`, add every member in the complete bounded snapshot
+  to the candidate's HARD L2 persistence list, plus the current non-ephemeral K5 if it is not
+  already in the snapshot.
+* `not newly added (occurrenceSnapshot.added === false) → current non-ephemeral K5 only`:
+  when `occurrenceSnapshot.added === false` (either a repeated qualification of the same
+  logical device window, or a new occurrence rejected because the 3-member occurrence set is
+  already full), do not refresh historical K5 TTLs; add only the current non-ephemeral K5 to
+  the candidate's HARD L2 persistence list. An Ephemeral request adds no new K5 entry. The
+  distributed set remains capped at four members.
+* These involved-device candidates do not escalate K4 on the first or second occurrence.
 * A qualifying device snapshot contributes exactly one account-only occurrence member derived
   from that snapshot's fixed expiry. The occurrence window is 86400 seconds and is capped at
   three members; rejected overflow does not create a fourth member.
 * When the retained occurrence count reaches `count >= 3` (never at occurrence 1 or 2, i.e.,
-  `N-1`), a qualifying observation adds `HARD_BLOCK` K4 at L4 for 1800 seconds. Because the
-  fixed 86400-second occurrence window retains `count = 3` at its cap, a subsequent eligible
-  pre-check evaluation after the initial 1800-second K4 block expires can again produce
-  `HARD_BLOCK` K4 at L4 (distinct from active-block fail-fast while the block is still live,
-  and never an automatic timer-triggered decision).
-* Any policy declaring `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as the official
-  Login and OTP presets, or an opting-in custom policy) observes this rule on `checkOnly()`
-  outside admission lane `P` when an account, a fingerprint, and real K4/K5 keys are present.
+  `N-1`), a qualifying observation upgrades the account-scoped candidate to `HARD_BLOCK` K4
+  at L4 for 1800 seconds (adding K4 to its persistence list). Because the fixed 86400-second
+  occurrence window retains `count = 3` at its cap, a subsequent eligible pre-check
+  evaluation after an earlier 1800-second K4 block expires can again produce a `HARD_BLOCK`
+  K4 L4 candidate (distinct from active-block fail-fast while the block is still live, and
+  never an automatic timer-triggered decision).
+* **Observation vs. candidate eligibility and publication (§8, §12):** any policy declaring
+  `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as the official Login and OTP presets, or
+  an opting-in custom policy) observes this rule on `checkOnly()` outside admission lane `P`
+  when an account, a fingerprint, and real K4/K5 keys are present. On admission lane `U`, the
+  bounded observations are retained, but `finalizeDecision()` applies `deviceScopedOnly()`
+  filtering and drops purely account-scoped candidates, so no K5/K4 block is published and no
+  K4 L4 is returned on lane `U`. On `lane === null` (non-admission policies and closed-fence
+  permit-less requests, retained S0 posture), the candidate participates in normal
+  aggregation and eligible publication; producing a candidate is distinct from guaranteed
+  persistent save (DEC-029 deferral/drop, DEC-051 overlay commit, no cross-store atomicity).
   `API_OVERUSE`, admission lane `P`, missing account or fingerprint, and missing real K4/K5
   do not observe this rule or require its capability.
 * During rotation, the previous device set is read-only, new logical members belong to the
