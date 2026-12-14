@@ -58,16 +58,18 @@ use DateTimeZone;
  *
  * The Host supplies the raw-command executor. This adapter supports one
  * logical non-clustered Redis server and deliberately has no Redis-client
- * dependency. Every timestamp it stores or compares is the caller's semantic
- * time (#153 phase 2, DEC-016 rule 1): the caller-time methods receive it, and
- * the existing methods without a time parameter use the store's own clock,
- * never Redis `TIME`. Physical key lifetimes stay relative on the Redis clock;
- * Redis judges relative expiry; DEC-043 cleanup is limited to keys created
- * by that call, while the scoped actual-plan preflights refuse ACL before mutation;
- * current-first/previous-read-only rotation semantics, and fail explicitly on
- * structurally malformed generated lifecycle state. The Host executor owns
- * operational failure classification; this adapter does not reinterpret
- * arbitrary throwables as backend outages.
+ * dependency. Every logical timestamp it stores or compares is the caller's
+ * semantic time (#153 phase 2, DEC-016 rule 1): the caller-time methods receive
+ * it, and the existing methods without a time parameter use the store's own
+ * clock, never Redis `TIME` for logical deadlines. Physical key lifetimes stay
+ * relative on the Redis clock (the request overlay/commit under DEC-051 and the
+ * physical rotation-bridge fallback read Redis `TIME` strictly for physical
+ * expiry bookkeeping); Redis judges relative expiry; DEC-043 cleanup is limited
+ * to keys created by that call, while the scoped actual-plan preflights refuse
+ * ACL before mutation; current-first/previous-read-only rotation semantics, and
+ * fail explicitly on structurally malformed generated lifecycle state. The Host
+ * executor owns operational failure classification; this adapter does not
+ * reinterpret arbitrary throwables as backend outages.
  */
 final class RedisFullCapabilityStore implements
     AdmissionCapableFullStoreInterface,
@@ -175,9 +177,12 @@ LUA;
 
     /**
      * #153 phase 2 (DEC-016 rule 1): the caller's semantic time is the last
-     * ARGV, a canonical non-negative Lua-exact integer (DEC-017). No script
-     * reads Redis `TIME`. Physical lifetimes stay relative (Redis clock);
-     * logical deadlines are the caller's `now` plus a TTL.
+     * ARGV, a canonical non-negative Lua-exact integer (DEC-017). No store
+     * script reads Redis `TIME` for logical deadlines; physical lifetimes stay
+     * relative on the Redis clock (only physical expiry bookkeeping—such as the
+     * request overlay/commit under DEC-051 and the physical rotation-bridge
+     * fallback—reads Redis `TIME`). Logical deadlines are the caller's `now`
+     * plus a TTL.
      */
     private const LUA_TIME_PRELUDE = self::LUA_EXPIRY_JUDGE . "\n" . <<<'LUA'
 local nowStr = ARGV[#ARGV]
@@ -2903,7 +2908,12 @@ LUA;
     }
 
     /**
-     * Observe two independent, non-rotating device-cap scopes after validating both.
+     * Observe two independent, non-rotating device-cap scopes (`$accountKey` and `$sourceKey`)
+     * under a single shared caller time `$now`, validating both scopes before mutation and
+     * returning `[$accountSnapshot, $sourceSnapshot]` in that tuple order.
+     *
+     * Delegates to {@see self::commitBoundedObservationGroup()} for bounded group-conflict
+     * retries (up to 3 attempts, throwing `RateLimiterException` on exhaustion).
      *
      * @return array{BoundedDistinctSnapshotDTO, BoundedDistinctSnapshotDTO}
      */
@@ -3085,8 +3095,10 @@ LUA;
     }
 
     /**
-     * Evaluate a read-only group and commit the resulting bounded observation plans once.
-     * The callback must be safe to repeat and must not perform writes or emit signals.
+     * Evaluate a read-only group and commit the resulting bounded observation plans once,
+     * retrying up to 3 attempts on conflict before throwing `RateLimiterException` (not
+     * `RateLimitConcurrencyException`). The callback must be safe to repeat and must not
+     * perform writes or emit signals; preparing plans does not persist state until commit.
      *
      * @internal
      * @template T
@@ -3109,7 +3121,8 @@ LUA;
     }
 
     /**
-     * Commit plans with disjoint keys and a shared request clock.
+     * Commit plans with disjoint keys and a shared request clock. An empty plan list is a
+     * no-op returning `true`; `false` signals a verified state conflict before mutation.
      *
      * @internal
      * @param list<array{keys: list<string>, writes: list<int|string>, state: list<int|string|float>, now: int}> $plans
@@ -4359,9 +4372,15 @@ LUA;
     }
 
     /**
-     * Save a finished request. Nothing is sent when no key changed; otherwise
-     * one script compares every key the request read and applies every change
-     * only if none of them moved.
+     * Save a finished request over a complete trusted read set (DEC-051).
+     *
+     * No commit command is sent when no held key is dirty; otherwise one script
+     * compares every key the request read, checks write-plan ACL and expiry
+     * preconditions before the first write (DEC-042, DEC-045), returns `false`
+     * on verified conflict without writing, and applies all dirty entries in
+     * one batch when all read keys still match. No rollback is promised if
+     * Redis errors after writes begin, and a lost commit reply leaves an
+     * unknown outcome.
      *
      * @param array<string, string> $state
      */

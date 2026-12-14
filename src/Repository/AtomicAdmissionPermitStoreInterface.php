@@ -10,11 +10,15 @@ use Maatify\RateLimiter\Enum\AdmissionPermitClaimEnum;
 /**
  * Atomic outcome claim and state mutation capability (DEC-036).
  *
- * Atomically claims an admission permit and applies all outcome scopes in a single operation:
- * - Validates all keys, types, and canonical scores before any write.
- * - If permit claim is not ACCEPTED (e.g. duplicate, late, unknown, conflict, rejected), nothing is written.
- * - If any scope has malformed state, an exception is thrown while the permit remains ISSUED.
- * - On ACCEPTED, atomically marks the permit CLAIMED and writes/refunds all outcome scopes.
+ * Atomically claims an admission permit and applies its outcome scopes in a single operation:
+ * - Evaluates the permit record first; if the permit claim is not `ACCEPTED` (e.g. duplicate, late,
+ *   unknown, conflict, rejected), returns immediately without writing or scanning unrelated scope state.
+ * - For an `ACCEPTED` claim, validates the keys, types, expiry invariants, and relevant fields/scores
+ *   touched by that outcome (including the selected pending member where applicable) before any write.
+ * - If any relevant touched scope has malformed state, an exception is thrown before mutation while
+ *   the permit remains `ISSUED`.
+ * - On `ACCEPTED` with valid relevant state, atomically marks the permit `CLAIMED` and writes/refunds
+ *   the outcome scopes.
  */
 interface AtomicAdmissionPermitStoreInterface extends AdmissionPermitStoreInterface
 {

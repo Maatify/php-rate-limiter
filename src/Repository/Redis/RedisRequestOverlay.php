@@ -6,13 +6,15 @@ namespace Maatify\RateLimiter\Repository\Redis;
 
 /**
  * Lua building blocks of the request-atomic transaction used by
- * {@see RedisFullCapabilityStore::transactRequest()}.
+ * {@see RedisFullCapabilityStore::transactRequest()} (DEC-051, superseding DEC-037).
  *
- * Every store script of one request runs unchanged against a request overlay:
- * `redis.call` / `redis.pcall` are replaced by an implementation that reads
- * live state once per key, keeps every later read and write in the overlay,
- * and never issues a write command. If a live-state load fails inside a
- * `redis.pcall`-wrapped call (such as `CIRCUIT_READ` hitting an unsupported
+ * Overlaid store scripts executed within one `transactRequest()` attempt run
+ * against a request overlay (independent commands such as `PING` and standalone
+ * admission outcome claims remain outside the overlay): `redis.call` /
+ * `redis.pcall` are replaced by an implementation that reads live state once
+ * per key, keeps later reads and writes of that attempt in the overlay, and
+ * issues no write command during evaluation. If a live-state load fails inside
+ * a `redis.pcall`-wrapped call (such as `CIRCUIT_READ` hitting an unsupported
  * key type or ACL refusal) and the script returns a tagged result, the overlay
  * emits an explicit `{"incomplete":true}` marker inside the normal 2-element
  * `[deltaJson, result]` envelope instead of a partial delta so PHP records an
@@ -23,9 +25,11 @@ namespace Maatify\RateLimiter\Repository\Redis;
  * and decoded back to exact bytes on subsequent steps and at commit (D104).
  * When an evaluation returns normally, is eligible to save after backend and
  * incomplete-overlay failure checks (DEC-051), and has at least one dirty held
- * entry, one commit script compares every key the request read with the state
- * it was built on, validates the write plan and ACL/expiry preconditions, and
- * only if all of them still match applies every change in one batch.
+ * entry over a complete trusted read set, one commit script compares every key
+ * the request read with the state it was built on, validates the write plan and
+ * ACL/expiry preconditions (DEC-042, DEC-045), and only if all of them still
+ * match applies the held changes in one batch. No rollback is promised if Redis
+ * errors after writes begin, and a lost commit reply leaves an unknown outcome.
  *
  * @internal
  */

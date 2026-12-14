@@ -39,7 +39,11 @@ final readonly class RateLimitContextDTO implements \JsonSerializable
     ) {}
 
     /**
-     * Return the request context in the public serialized shape.
+     * Return the raw Host-supplied request context in the public serialized shape.
+     *
+     * This includes unredacted inputs (IP, user-agent, account identifier, fingerprint fields,
+     * headers, and optional admission inputs when supplied) and is not a safe logging or
+     * redaction contract; Hosts own explicit field selection and redaction before logging.
      */
     public function jsonSerialize(): mixed
     {

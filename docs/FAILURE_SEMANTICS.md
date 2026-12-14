@@ -241,11 +241,16 @@ corruption.
 ### 2.5 Time authority and clock skew (#153 phase 2)
 
 **One logical time authority.** Caller-time operations use the Host's
-`ClockInterface` to decide logical deadlines. The runtime samples it once for
-`limit()`, `claimPostPunishmentReentry()`, and `consume()` and passes that
-reading to caller-time store operations (DEC-016). Physical key lifetimes use
-the Redis clock. The request overlay and its save read Redis `TIME` to track
-physical expiries and apply them at commit (DEC-037).
+`ClockInterface` to decide logical deadlines. When composed through
+`RateLimiterBuilder`, `RequestScopedClock` samples it once for `limit()`,
+`claimPostPunishmentReentry()`, and `consume()` and passes that reading to
+caller-time store operations (DEC-016). Physical key lifetimes use the Redis
+clock; the request overlay/commit (DEC-051, superseding DEC-037) and the
+physical rotation-bridge fallback read Redis `TIME` strictly for physical expiry
+bookkeeping. Operational readers (`RateLimitOperationalReader`,
+`SimpleRateLimitOperationalReader`) sample the Host clock independently during
+their reads (`observedAt` and per-family reads) rather than guaranteeing one
+atomic cross-key snapshot sample.
 
 `EvaluationPipeline::addBoundedSnapshot()` takes one reading and passes that
 same reading to the store and to the snapshot validator (#160); it no longer
@@ -295,11 +300,16 @@ other structural check (format, missing field, missing TTL, capacity, overlap)
 still fails explicitly.
 
 **Expiries Redis cannot represent, and expiries the account may not set
-(LT-P2-12, DEC-043).** The store checks an expiry against the caller's time
-first. Redis itself is the final judge, through `EXPIRE` / `PEXPIRE` /
-`PEXPIREAT` run under `redis.pcall`. When Redis rejects an expiry, the
-operation deletes every key that call created. What the caller then sees
-depends on **why** Redis refused, which the script decides with
+(LT-P2-12, DEC-043).** Distinguish two direct-path protections on Redis 7+:
+(1) the **scoped direct actual-plan ACL preflights** detailed immediately below
+(bounded observation/device-cap plans, hard-block publication, budget/score, and
+admission write paths) validate their planned commands with `redis.acl_check_cmd`
+**before** the first write; and (2) for remaining direct expiry-command refusals
+(where no prior whole-plan ACL preflight rejected the call), the store checks an
+expiry against the caller's time first and Redis itself is the final judge through
+`EXPIRE` / `PEXPIRE` / `PEXPIREAT` run under `redis.pcall`. When Redis rejects
+that expiry, the operation deletes every key that call created. What the caller
+then sees depends on **why** Redis refused, which the script decides with
 `redis.acl_check_cmd` on the same command and arguments:
 
 | Why Redis refused | Caller sees | Keyspace |
@@ -324,8 +334,9 @@ deleted or rewritten before the refusal (for example a stale pair removed before
 its fresh write, or the content of an existing key rewritten before its expiry).
 The evidence (`investigations/expiry-provenance-270/`) shows an unchanged
 keyspace only for the states it measured: a new key, an existing key, and the
-prerequisite states listed there. No claim of state invariance is made beyond
-them.
+prerequisite states listed there. No claim of blanket rollback, state invariance
+beyond those measured states, or whole-plan ACL preflight on every direct
+primitive is made.
 
 
 **Direct bounded snapshot and observation-group ACL refusal (F-G4-11).** On Redis 7+, the non-rotating
