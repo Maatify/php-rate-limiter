@@ -200,7 +200,8 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Reserve all the scopes of the request's door at once. Returns the allowed result carrying the context-bound v2
-     * permit, or the capacity refusal. Nothing is written by a refusal.
+     * permit, or the capacity refusal. A reservation refusal writes no admission state (it does not undo earlier
+     * evaluation or bounded-correlation observations written before the admission stage).
      */
     public function reserve(
         string $policyName,
@@ -253,8 +254,10 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * Verify the v2 permit and its context commitment before touching the store, then atomically claim the permit with
-     * the outcome (DEC-048 D6). Returns the lane of the admission when the claim is accepted (the store has applied the
-     * outcome and the caller scores it exactly once), or the non-applied result of the claim (no scoring, no exception).
+     * the outcome (DEC-048 D6). Returns the lane of the admission when the claim is accepted (the store has atomically
+     * claimed the permit and applied its admission outcome; the caller then proceeds to the separate score pipeline —
+     * claim completion is independent of later score-save completion per DEC-036/DEC-051, and a duplicate claim never
+     * replays scoring), or the non-applied result of the claim (no admission write, no scoring, no exception).
      */
     public function applyOutcome(
         string $policyName,
@@ -443,8 +446,11 @@ final class AdmissionRuntime implements OwnedResources
 
     /**
      * The scopes an accepted outcome applies with its own kind. U: the net failure set (a failure adds the subject,
-     * a success removes it) and, on a success, the bucket refund. P: on a success the refund of the proof counters;
-     * a failure refunds nothing (its D8 entry is `crossAccountFailure()`).
+     * a success removes it) and, on a success, the bucket refund. P: on a success the refund of the four proof
+     * counters, plus—only when a proven pending-permit limit is configured (`provenPendingPermitCap !== null`,
+     * DEC-049)—on either outcome (success or failure) the `ppend` pending-permit release scopes (the current key,
+     * plus a second target scope for the previous outer secret only when it derives a distinct key); a failure
+     * refunds no proof counter (its D8 entry is `crossAccountFailure()`, which is never sent on success).
      *
      * @param array{id: string, lane: AdmissionLaneEnum, t0: int, j: ?string, ctx: string} $payload
      * @return list<AdmissionScopeDTO>

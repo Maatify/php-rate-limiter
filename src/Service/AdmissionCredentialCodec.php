@@ -23,11 +23,16 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * independently of outer key, fingerprint, and state secrets: the current binding key signs, and the current
  * and at most one previous binding key verify.
  *
- * Version authority differs by artifact. Credentials: `verify()` requires `v = 2` in the decoded payload, so a v1
- * credential is never VALID. Permit tokens: `verifyPermitToken()` only checks the bounded envelope and the framed MAC
- * (current or previous binding key; legacy-format envelopes do not authenticate under the v2 framed permit MAC domain) and
- * returns the opaque payload without parsing its `v` field; the internal runtime owns the permit payload schema, version
- * and field grammar (a MAC-valid payload declaring another version is returned here and rejected there).
+ * Version and ownership boundaries differ by artifact. Credentials (Host-facing): Hosts decide when to issue,
+ * for how long, and to whom, using `encode()` / `verify()`; `verify()` requires `v = 2` in the decoded payload, so
+ * a v1 credential is never VALID. Permit tokens (package-runtime-owned): `signPermitToken()` and `verifyPermitToken()`
+ * are low-level permit-envelope MAC helpers owned by the internal admission runtime, not a Host permit issuance or
+ * acceptance contract (Hosts treat permits as opaque strings returned by `checkOnly()` and echoed back on outcome
+ * commands). `verifyPermitToken()` only checks non-empty canonical base64url components, the bounded 512-character
+ * envelope, and the framed v2 permit MAC (current or previous binding key; legacy-format envelopes do not authenticate
+ * under the v2 framed permit MAC domain) and returns the opaque payload without parsing its `v` field; the internal
+ * runtime owns the permit payload schema, version, and field grammar (a MAC-valid payload declaring another version
+ * is returned here and rejected there).
  *
  * Verification never throws on a bad *credential*; it returns a verdict. Anything but VALID means "not proven". An invalid
  * trusted caller input is not a credential verdict: a negative `$now` passed to {@see self::verify()} is rejected with
@@ -216,10 +221,12 @@ final class AdmissionCredentialCodec
     }
 
     /**
-     * Sign a bounded v2 permit-token payload with the current binding key under the framed permit MAC domain
-     * (DEC-048 D5/D6), enforcing the 512-character maximum token length. It frames and authenticates opaque bytes only: it
-     * does not validate the JSON schema or version of `$payload`; the internal runtime owns the permit v2 schema checks
-     * (this is not a Host permit-minting contract).
+     * Package-runtime-owned permit-envelope helper: sign raw permit payload bytes with the current binding key under
+     * the framed v2 permit MAC domain (DEC-048 D5/D6), enforcing the 512-character maximum token length.
+     *
+     * This helper frames and authenticates opaque raw bytes (including any non-empty or empty string within the length
+     * ceiling) without validating JSON schema or payload version; the internal admission runtime owns permit v2
+     * payload construction and schema checks. It is not a Host permit issuance contract.
      *
      * @throws RateLimiterException when the encoded signed permit token exceeds 512 characters.
      */
@@ -235,11 +242,13 @@ final class AdmissionCredentialCodec
     }
 
     /**
-     * Return the payload of a bounded v2 permit token signed by the current or previous binding key within this
-     * trust context, else null (never throws). Rejects tokens over 512 characters and envelopes whose framed v2 permit MAC does
-     * not verify (so legacy-format tokens do not authenticate). A non-null result proves the bounded envelope and framed MAC
-     * only: this helper never parses the payload, so its JSON schema, `v` field and field grammar are validated by the internal
-     * runtime, not here.
+     * Package-runtime-owned permit-envelope helper: return the opaque payload bytes of a bounded v2 permit token signed
+     * by the current or previous binding key within this trust context, else null (never throws).
+     *
+     * Checks only non-empty canonical base64url components, the 512-character ceiling, and the framed v2 permit MAC
+     * (legacy-format tokens do not authenticate). A non-null result proves the bounded envelope and framed MAC only:
+     * this helper never parses the payload, and is not a Host permit-acceptance contract — the internal admission
+     * runtime owns permit JSON schema, `v` field, field grammar, context-commitment, and claim verification.
      */
     public function verifyPermitToken(string $token): ?string
     {

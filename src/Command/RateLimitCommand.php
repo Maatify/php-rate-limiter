@@ -57,7 +57,14 @@ final readonly class RateLimitCommand
     /**
      * Create a pre-check command that does not record scoring success/failure.
      *
-     * Bounded correlation state may be observed or updated during this pre-check.
+     * A pre-check is not globally read-only: authentication pre-checks may
+     * observe or update bounded correlation state, and for an opted
+     * `ADMISSION_RESERVATION` policy that is healthy with its fleet fence open,
+     * an allowed pre-check also takes an all-or-nothing admission reservation
+     * and returns an opaque v2 permit on `RateLimitMetadataDTO::$permit`
+     * (DEC-024, DEC-048, DEC-050). For non-enforcing inspection without
+     * admission or correlation writes, use Operational Read
+     * (`RateLimiterBuilder::buildOperationalReader()`, DEC-012 / DEC-032).
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.
@@ -68,7 +75,13 @@ final readonly class RateLimitCommand
     }
 
     /**
-     * Create a command that records a failed operation.
+     * Create a permit-less command that records a failed operation.
+     *
+     * For an opted `ADMISSION_RESERVATION` policy's permit-bearing outcome
+     * (required while the fleet fence is open, and routed directly to permit
+     * settlement even after the fence closes per DEC-050), construct
+     * `new RateLimitCommand(policyName: ..., isFailure: true, permit: $permit)`
+     * directly.
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.
@@ -79,7 +92,13 @@ final readonly class RateLimitCommand
     }
 
     /**
-     * Create a command that records a successful operation.
+     * Create a permit-less command that records a successful operation.
+     *
+     * For an opted `ADMISSION_RESERVATION` policy's permit-bearing outcome
+     * (required while the fleet fence is open, and routed directly to permit
+     * settlement even after the fence closes per DEC-050), construct
+     * `new RateLimitCommand(policyName: ..., isSuccess: true, permit: $permit)`
+     * directly.
      *
      * @throws RateLimiterException When the policy name is empty or whitespace-only,
      *                               or the cost is not a positive integer.

@@ -109,7 +109,13 @@ class EvaluationPipeline
 
     /**
      * @param RateLimitStoreInterface $store Score and block persistence boundary.
+     *     Must implement `E1KeyspaceStoreInterface` yielding a distinct, stable,
+     *     idempotent E1 account view that preserves all root interfaces and
+     *     capabilities (including `RateLimitStoreInterface`; DEC-046).
      * @param CorrelationStoreInterface $correlationStore Correlation persistence boundary.
+     *     Must implement `E1KeyspaceStoreInterface` yielding a distinct, stable,
+     *     idempotent E1 account view that preserves all root interfaces and
+     *     capabilities (including `CorrelationStoreInterface`; DEC-046).
      * @param DecayCalculator $decayCalculator Score decay service.
      * @param string $keySecret Active, non-blank key-generation secret. Not
      *     trimmed or otherwise normalized: accepted surrounding whitespace is
@@ -123,8 +129,9 @@ class EvaluationPipeline
      *     null means no previous generation. When provided, it must not be
      *     empty or whitespace-only, and is likewise never trimmed or normalized.
      * @throws RateLimiterException When $keySecret or $envScope is empty or
-     *     whitespace-only, or when a non-null $previousKeySecret is empty or
-     *     whitespace-only.
+     *     whitespace-only, when a non-null $previousKeySecret is empty or
+     *     whitespace-only, or when `$store` or `$correlationStore` fails E1
+     *     account-view capture or storage-role preservation (DEC-046).
      */
     public function __construct(
         private readonly RateLimitStoreInterface $store,

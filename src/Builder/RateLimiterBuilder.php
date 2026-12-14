@@ -126,17 +126,21 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Use a Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler whose contexts
-     * are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store of that scheduler:
-     * a store, package-owned clock or breaker is bound to one context domain. During composition, pre-bind capability preflight (in
-     * `build()`) and E1 account-view capture (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root
-     * interfaces, with no backend I/O by a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in
-     * `build()` and on the rate-limit root in `buildOperationalReader()` — while `build()`'s conditional
-     * `SharedAdmissionConfigStoreInterface` check (when a proven pending permit limit is set on an active admission policy, DEC-049)
-     * runs in `admissionRuntime()` after `bindGraph()` and before returning the composite, rolling back this build's adoptions and
-     * binding ledger on failure. Binding validation itself is failure-atomic, so building a graph over a resource already bound to
-     * another provider (or to the default domain) fails with a `RateLimiterException` without binding any resource or running any
-     * protected operation.
+     * Use an explicit Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler
+     * whose contexts are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store
+     * of that scheduler: a store, package-owned clock or breaker is bound to one context domain. When no provider is configured on
+     * the builder, `bindGraph()` inherits a non-default provider already bound to a graph resource (else binds to the default Fiber
+     * domain); a vacated binding whose previous provider has been collected and holds no active ownership state may be replaced.
+     * Any provider callback failure is translated into `RateLimiterException` (with the original throwable as previous, never
+     * `BackendFailureException`). During composition, pre-bind capability preflight (in `build()`) and E1 account-view capture
+     * (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root interfaces, with no backend I/O by
+     * a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in `build()` and on the rate-limit
+     * root in `buildOperationalReader()` — while `build()`'s conditional `SharedAdmissionConfigStoreInterface` check (when a proven
+     * pending permit limit is set on an active admission policy, DEC-049) runs in `admissionRuntime()` after `bindGraph()` and
+     * before returning the composite, rolling back this build's adoptions and binding ledger on failure. Binding validation itself
+     * is failure-atomic, so building a graph over a resource already bound to another provider (or to the default domain, or with
+     * an active vacated ownership state) fails with a `RateLimiterException` without binding any resource or running any protected
+     * operation.
      */
     public function withExecutionContextProvider(ExecutionContextProviderInterface $provider): self
     {

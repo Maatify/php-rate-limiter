@@ -59,8 +59,12 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      * @param FailureSignalEmitterInterface $emitter Failure transition sink.
      * @param ClockInterface $clock Source of fallback timestamps.
      * @param BlockPolicyInterface[] $policies Policies available by name.
-     * @param ?AdmissionRuntime $admission Internal admission runtime. Absent in the supported composition, so a policy
-     *                                     that declares the admission capability is rejected at registration.
+     * @param ?AdmissionRuntime $admission Optional internal admission runtime. Constructed by
+     *                                     `RateLimiterBuilder::build()` when a registered policy declares
+     *                                     `PolicyCapabilityEnum::ADMISSION_RESERVATION` (and `null` otherwise);
+     *                                     a non-null collaborator is required (alongside policy and
+     *                                     admission-capability validation at registration) for any policy
+     *                                     declaring the admission capability.
      */
     public function __construct(
         private readonly DeviceIdentityResolverInterface $deviceResolver,
@@ -642,7 +646,16 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         }
     }
 
-    /** @throws RateLimiterException when no admission runtime is configured */
+    /**
+     * Revoke prior admission credentials for `$accountId` by bumping its durable binding epoch (DEC-048).
+     *
+     * `RateLimiterEngine` always implements `AdmissionBindingControlInterface`; interface presence does not
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
+     */
     public function revokeAccountBinding(string $accountId): void
     {
         $this->exclusive('revokeAccountBinding', function () use ($accountId): void {
@@ -650,19 +663,49 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         });
     }
 
-    /** @throws RateLimiterException when no admission runtime is configured */
+    /**
+     * Read the current durable binding epoch for `$accountId` (0 when never revoked; DEC-048).
+     *
+     * `RateLimiterEngine` always implements `AdmissionBindingEpochInterface`; interface presence does not
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
+     */
     public function bindingEpoch(string $accountId): int
     {
         return $this->exclusive('bindingEpoch', fn(): int => $this->requireAdmission()->bindingEpoch($accountId));
     }
 
-    /** @throws RateLimiterException when no admission runtime is configured */
+    /**
+     * Open the fleet fence for `$budgetGroup` (bump by one) and return the new fence value.
+     *
+     * `RateLimiterEngine` always implements `AdmissionFenceControlInterface`; interface presence does not
+     * imply an admission runtime is configured or that `$budgetGroup` is opted in. Runs under exclusive
+     * request ownership (DEC-041). Backend outages (`BackendFailureException`) and native or explicit
+     * non-backend store/executor failures propagate according to the store/executor contract.
+     *
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
+     */
     public function openAdmissionFence(string $budgetGroup): int
     {
         return $this->exclusive('openAdmissionFence', fn(): int => $this->requireAdmission()->openFence($budgetGroup));
     }
 
-    /** @throws RateLimiterException when no admission runtime is configured */
+    /**
+     * Rebind the durable shared admission configuration for `$budgetGroup` to this worker's effective value (DEC-049).
+     *
+     * `RateLimiterEngine` always implements `AdmissionSharedConfigControlInterface`; interface presence does
+     * not imply an admission runtime is configured or that the store implements
+     * `SharedAdmissionConfigStoreInterface`. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow),
+     *                              or `AdmissionConfigurationException` (a `RateLimiterException` subclass) when the store
+     *                              does not implement `SharedAdmissionConfigStoreInterface`.
+     */
     public function rebindAdmissionSharedConfig(string $budgetGroup): void
     {
         $this->exclusive('rebindAdmissionSharedConfig', function () use ($budgetGroup): void {
@@ -687,7 +730,8 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     /**
      * Settle an explicit permit-bearing outcome of a healthy opted policy (DEC-048 D6, DEC-050 D7): always routed
      * through permit verification and atomic claim even if the fleet fence has since closed, so a valid outstanding
-     * permit settles once within D/G while an old, invalid, or foreign permit never scores in S0.
+     * permit settles once before its deadline `D` (30 s), while `G` (600 s) retains the record for late/duplicate/conflict
+     * classification (not settlement), and an old, invalid, or foreign permit never scores in S0.
      */
     private function settleAdmissionOutcome(
         AdmissionRuntime $admission,
