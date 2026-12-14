@@ -153,8 +153,9 @@ if (
     throw new RuntimeException('Unexpected weighted consume outcome.');
 }
 
-// 3. Builder-composed Operational Read (DEC-012 / DEC-032): uses `OperationalReadOnlyStoreInterface::peekBudgetAt()`
-//    on `RedisFullCapabilityStore` so inspection never mutates persisted state (repeated reads also confirm stability).
+// 3. Builder-composed Operational Read (DEC-012 / DEC-032): uses `CallerTimeOperationalReadOnlyStoreInterface::peekBudgetAt()`
+//    (the caller-time mirror of `OperationalReadOnlyStoreInterface::peekBudget()`) on `RedisFullCapabilityStore`
+//    so inspection never mutates persisted state (repeated reads also confirm stability).
 $reader = $builder->buildOperationalReader();
 $ordinarySnapshot = $reader->readSimpleThrottle('checkout_attempts', $ordinarySubject);
 $ordinarySnapshotRepeat = $reader->readSimpleThrottle('checkout_attempts', $ordinarySubject);

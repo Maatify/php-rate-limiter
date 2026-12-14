@@ -161,7 +161,9 @@ if (
     || $advancedK3 === null
     || $advancedK4 === null
     || ! $defaultScoreSnapshot->backendHealthy
+    || $defaultScoreSnapshot->backendHealthy !== $advancedScoreSnapshot->backendHealthy
     || $defaultScoreSnapshot->policyName !== 'otp_protection'
+    || $defaultScoreSnapshot->policyName !== $advancedScoreSnapshot->policyName
     || $defaultK4->effectiveScore <= 0
     || $defaultK4->effectiveScore !== $repeatK4->effectiveScore
     || $defaultK4->effectiveScore !== $advancedK4->effectiveScore
