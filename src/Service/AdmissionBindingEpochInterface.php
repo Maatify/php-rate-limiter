@@ -15,7 +15,10 @@ interface AdmissionBindingEpochInterface
     /**
      * The account's current durable binding epoch (0 when it was never revoked).
      *
-     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured, `$accountId` is invalid, or the store rejects the operation
+     * Backend outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow)
      */
     public function bindingEpoch(string $accountId): int;
 }

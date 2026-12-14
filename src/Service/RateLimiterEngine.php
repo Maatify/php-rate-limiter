@@ -62,8 +62,9 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      * @param ?AdmissionRuntime $admission Optional internal admission runtime. Constructed by
      *                                     `RateLimiterBuilder::build()` when a registered policy declares
      *                                     `PolicyCapabilityEnum::ADMISSION_RESERVATION` (and `null` otherwise);
-     *                                     a policy declaring the admission capability is rejected at registration
-     *                                     only when this collaborator is absent (`null`).
+     *                                     a non-null collaborator is required (alongside policy and
+     *                                     admission-capability validation at registration) for any policy
+     *                                     declaring the admission capability.
      */
     public function __construct(
         private readonly DeviceIdentityResolverInterface $deviceResolver,
@@ -649,9 +650,11 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      * Revoke prior admission credentials for `$accountId` by bumping its durable binding epoch (DEC-048).
      *
      * `RateLimiterEngine` always implements `AdmissionBindingControlInterface`; interface presence does not
-     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041).
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
      *
-     * @throws RateLimiterException when no admission runtime is configured, `$accountId` is invalid, or the store rejects the operation.
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
      */
     public function revokeAccountBinding(string $accountId): void
     {
@@ -664,9 +667,11 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      * Read the current durable binding epoch for `$accountId` (0 when never revoked; DEC-048).
      *
      * `RateLimiterEngine` always implements `AdmissionBindingEpochInterface`; interface presence does not
-     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041).
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
      *
-     * @throws RateLimiterException when no admission runtime is configured, `$accountId` is invalid, or the store rejects the operation.
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
      */
     public function bindingEpoch(string $accountId): int
     {
@@ -678,9 +683,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      *
      * `RateLimiterEngine` always implements `AdmissionFenceControlInterface`; interface presence does not
      * imply an admission runtime is configured or that `$budgetGroup` is opted in. Runs under exclusive
-     * request ownership (DEC-041).
+     * request ownership (DEC-041). Backend outages (`BackendFailureException`) and native or explicit
+     * non-backend store/executor failures propagate according to the store/executor contract.
      *
-     * @throws RateLimiterException when no admission runtime is configured, `$budgetGroup` is invalid, or the store rejects the operation.
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
      */
     public function openAdmissionFence(string $budgetGroup): int
     {
@@ -692,10 +698,13 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      *
      * `RateLimiterEngine` always implements `AdmissionSharedConfigControlInterface`; interface presence does
      * not imply an admission runtime is configured or that the store implements
-     * `SharedAdmissionConfigStoreInterface`. Runs under exclusive request ownership (DEC-041).
+     * `SharedAdmissionConfigStoreInterface`. Runs under exclusive request ownership (DEC-041). Backend
+     * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
      *
-     * @throws RateLimiterException when no admission runtime is configured, the store does not implement
-     *                              `SharedAdmissionConfigStoreInterface`, or `$budgetGroup` is invalid.
+     * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow),
+     *                              or `AdmissionConfigurationException` (a `RateLimiterException` subclass) when the store
+     *                              does not implement `SharedAdmissionConfigStoreInterface`.
      */
     public function rebindAdmissionSharedConfig(string $budgetGroup): void
     {

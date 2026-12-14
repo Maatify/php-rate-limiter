@@ -19,7 +19,10 @@ interface AdmissionSharedConfigControlInterface
     /**
      * Register this worker's effective configuration for `$budgetGroup` as the shared one, replacing the registered value.
      *
-     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured, the store does not implement `SharedAdmissionConfigStoreInterface`, or `$budgetGroup` is invalid
+     * Backend outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow), or `AdmissionConfigurationException` (a `RateLimiterException` subclass) when the store does not implement `SharedAdmissionConfigStoreInterface`
      */
     public function rebindAdmissionSharedConfig(string $budgetGroup): void;
 }

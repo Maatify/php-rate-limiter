@@ -494,14 +494,20 @@ interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
 }
 ```
 
-The base path, when `previousKeySecret` is absent, uses only the existing
-`CorrelationStoreInterface` methods. Their concrete implementation owns atomic
-initialization and fixed TTL behavior; later mutations must not refresh a window.
-
-When `previousKeySecret` is configured for a Login or OTP pre-check, the store
-MUST implement `CorrelationRotationStoreInterface`. A missing capability is an
-explicit failure through the normal engine failure semantics; current-only fallback
-and silent reset are forbidden.
+For the Production Default composition (`RateLimiterBuilder::build()`), the
+correlation store must implement `BoundedCorrelationStoreInterface`
+unconditionally (and `BoundedCorrelationRotationStoreInterface` whenever a
+previous generation is reachable, plus `BoundedCorrelationSnapshotStoreInterface`
+/ `BoundedCorrelationSnapshotRotationStoreInterface` for `DISTRIBUTED_ACCOUNT`
+policies; see `RATE_LIMITER_PACKAGE_REFERENCE.md` §Build-time capability
+preflight). On the Advanced Path (`EvaluationPipeline`), processing preflight
+enforces `BoundedCorrelationStoreInterface` whenever a request carries a
+subject/IPv6 key, `BoundedCorrelationRotationStoreInterface` when a previous
+generation is active on such a request, and the corresponding snapshot capability
+for distributed-account pre-checks; a missing capability fails explicitly with
+`RateLimiterException` before the first store access rather than silently falling
+back to current-only state. The base `CorrelationStoreInterface` methods alone
+do not satisfy bounded correlation or rotation enforcement.
 
 The rotation operation writes only the current generation. It reads the previous
 set or WATCH state without changing its members or TTL. For distinct spray state,
@@ -985,9 +991,9 @@ set) and `b` (bucket); one logical key never changes family. All 12 logical scop
 | --- | --- | --- |
 | `c` counter | sorted set | windowed counter elements (member = derived opaque `permitRecordId` `a1.permit.<64hex>`, `DEC-033`/`DEC-048`) scored by member expiration timestamp (`now + ttl`); active count is `ZCOUNT (now +inf)`; a refusal writes nothing and never prunes; an admitted write prunes expired entries (`score <= now`), adds the permit record ID with score `now + ttl`, and refreshes `EXPIRE` to `ttl`; a refund (`ZREM permitRecordId`) removes the member if present and leaves TTL untouched. The key carries no window tag (`:w` / `:d`), enforcing a continuous sliding window. |
 | `d` device members | sorted set | member scored by its expiry (caller time + member lifetime); a member is live when its score is above the caller's `now`; the key is pruned only by an admitted write to the current set, and `EXPIRE` is refreshed only by that write |
-| `s` set | sorted set | accounts of the net-failure set (U, `ufail`) or the cross-account proven failure set (P, `pfail`, DEC-033), member = opaque keyed failing-subject member scored by expiry (`now + W`, where W = 600 s); active count is `ZCOUNT (now +inf)`; a refusal writes nothing and never prunes; a failure outcome prunes expired entries, adds the member with score `now + W`, and refreshes `EXPIRE` to `W`. On the low-level `OUTCOME` primitive, a success removes the member (`ZREM`); `AdmissionRuntime` selects scopes per lane and sends `ufail` on `U` success (removing the member) while **never** sending `pfail` (D8) on `P` success, so recorded D8 failures are never reduced by a success. Enforces a continuous sliding window with no window tag (`:w`). |
+| `s` set | sorted set | accounts of the net-failure set (U, `ufail`) or the cross-account proven failure set (P, `pfail`, DEC-033), member = opaque keyed failing-subject member scored by expiry (`now + W`, where W = 600 s); active count is `ZCOUNT (now +inf)`; a refusal writes nothing and never prunes; a failure outcome prunes expired entries, adds the member with score `now + W`, and refreshes `EXPIRE` to `W` (and, when `settlesOnExpiry` is enabled on that scope, removes any pending entry from `p`). On the low-level `OUTCOME` / `CLAIM_WITH_OUTCOME` primitive, a success removes the member from `s` (`ZREM`) unless `settlesOnExpiry` and `successKeepsSettled` are both `true`; `AdmissionRuntime` uses default `settlesOnExpiry = false` and selects scopes per lane, sending `ufail` on `U` success (removing the member) while **never** sending `pfail` (D8) on `P` success, so recorded D8 failures are never reduced by a success. Enforces a continuous sliding window with no window tag (`:w`). |
 | `b` bucket | hash `credit`, `last` | credit-seconds, refilled 1 per second of caller time up to `C x T`; absent means full; `EXPIRE` is the time to full, so an expired bucket and an absent bucket are the same state. |
-| `p` pending (5-b2.1; **explicit low-level `SET_SIZE` `settlesOnExpiry` opt-in only — distinct from the `DEC-049` `ppend` counter; `AdmissionRuntime` uses default tombstone semantics and builds no settling scope, so default runtime traffic neither writes nor reads `p`**) | sorted set | pending members of a settling `SET_SIZE` failure set with the same logical key: on an admitted permit-bearing reservation with `settlesOnExpiry`, expired pending entries are pruned, the member is written with earliest-deadline retention (`ZADD LT`) scored by its permit `deadline`, and key lifetime is `max(1, deadline - now + ttl)` (set or extended up to `deadline + W` when surviving TTL is insufficient). A pending member counts toward the set only when due inside the sliding window `(now - W, now]` (`deadline <= now` and `deadline > now - W`) and not already present in the active `s` set (deduplicated union, `DEC-033`). On a success outcome, when `successKeepsSettled` is `true` only a not-yet-due pending member (`score > now`) is removed (a due member stays settled); a reservation without a permit or a refusal never writes `p`. |
+| `p` pending (5-b2.1; **explicit low-level `SET_SIZE` `settlesOnExpiry` opt-in only — distinct from the `DEC-049` `ppend` counter; `AdmissionRuntime` uses default tombstone semantics and builds no settling scope, so default runtime traffic neither writes nor reads `p`**) | sorted set | pending members of a settling `SET_SIZE` failure set with the same logical key: on an admitted permit-bearing reservation with `settlesOnExpiry = true`, pending insertion occurs **only when the member is not already in the settled `s` set**, pruning expired `p` entries, writing with earliest-deadline retention (`ZADD LT`) scored by permit `deadline`, and preserving an existing sufficient TTL (with a surviving non-expired entry) or setting/extending physical lifetime `max(1, deadline - now + ttl)` (up to `deadline + W`). A pending member counts toward the set only when due inside the sliding window `(now - W, now]` (`deadline <= now` and `deadline > now - W`) and not already present in the active `s` set (deduplicated union, `DEC-033`). On an explicit failure outcome with `settlesOnExpiry = true`, the member is settled into `s` and removed from `p` (`ZREM`). On a success outcome with `settlesOnExpiry = true`, a not-yet-due pending member (`score > now`) is cancelled (`ZREM` on `p`) **independently of `successKeepsSettled`** (a due member is never removed from `p`), while `successKeepsSettled` controls only whether the settled failure member in `s` is kept (`true`) or removed (`false`); a reservation without a permit or a refusal never writes `p`. |
 | permit | hash `state`, `lane`, `subject`, `operation`, `deadline`, `grace`, `outcome` | created by the admitting reservation in the same script under `:adm:a1:permit:{sha256(permitRecordId)}`, lifetime `deadline + grace - now`; `subject` stores the 64-hex keyed `permitContextCommitment` (`ctx`, `DEC-048` D6 — never raw account/subject/IP/credential); `ISSUED` then `CLAIMED`; the runtime verifies the v2 permit and `ctx` before claiming and applying the admission outcome atomically |
 | cfg (`DEC-049`, superseding `DEC-038`) | string | the registered effective pending-permit limit of a budget group (`off` or a positive integer), keyed solely by `admissionStateSecret` under one durable key with **no `previousKey`** and **no TTL**, written by the first accepted reservation and by explicit `rebindAdmissionSharedConfig()`; survives arbitrary outer key-secret rotations without intermediate reservations; every reservation compares its worker's value with it before any gate or write |
 | fence (`DEC-048` D3–D4) | string | canonical non-negative integer **with no TTL** under `:adm:a1:fence:{sha256(key)}` (outer-keyed, current else previous; overflow checked before write) |
@@ -998,9 +1004,11 @@ current and previous values; the device-member gate counts the live members of b
 member of either as existing; **on `RESERVE`, a previous-generation key is strictly read-only** (never
 written on admit or refuse, never pruned, never refreshed). Ordinary proof counters (`pacct`, `pacctd`,
 `pproof`, `pproofd`) likewise never remove members from a previous-generation key. The sole explicit
-outcome exception is the `DEC-049` proven pending-permit counter (`ppend`): on either outcome (success or
-failure), `AdmissionRuntime` includes a separate target counter scope for a distinct previous-derived
-`ppend` key so `OUTCOME` / `CLAIM_WITH_OUTCOME` can release a pre-rotation pending slot via `ZREM`. A
+outcome exception is the `DEC-049` proven pending-permit counter (`ppend`): when a proven pending-permit
+limit is configured (`withProvenPendingPermitLimit()`), `AdmissionRuntime` includes the current `ppend`
+scope plus a separate target counter scope for the previous outer secret only when it derives a distinct
+key, so `OUTCOME` / `CLAIM_WITH_OUTCOME` can release a pre-rotation pending slot via `ZREM` on either
+outcome (when no pending-permit limit is configured, no `ppend` scope is emitted). A
 set-size or bucket scope has no previous generation in this
 contract (the store rejects one): a key-secret rotation restarts them, which is the capacity
 re-issue the rotation interval rule (at least the window) already prices. Measured on the admission

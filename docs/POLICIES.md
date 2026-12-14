@@ -610,7 +610,7 @@ lifecycle; a custom name alone is not sufficient.
 **Status: active since 2026-10-20.** `RateLimiterBuilder::build()` constructs the admission runtime,
 with the package constants of DEC-035 (`AdmissionBudgetsDTO::packageDefaults()`), when a registered policy declares the capability. No Host
 input sets those package constants; the **only** Host-configurable admission bound is the optional proven-lane pending-permit limit (`RateLimiterBuilder::withProvenPendingPermitLimit()`, `DEC-049`). No default preset declares it: `login_protection`, `otp_protection` and
-`api_heavy_protection` keep today's behaviour. The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently.
+`api_heavy_protection` keep today's behaviour. The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently.
 
 * **The official opt-in variant: `LoginProtectionAdmissionPolicy` (Login only).** It is
   `LoginProtectionPolicy` with the same name `login_protection`, the same values, thresholds,
@@ -642,8 +642,11 @@ input sets those package constants; the **only** Host-configurable admission bou
   non-opted S0 path (no reservation, no permit), whereas an explicit permit-bearing outcome of a healthy
   opted policy still routes through permit verification and atomic claim (`DEC-050`). The library claims
   each valid permit at most once (preventing duplicate scoring via `CLAIM_WITH_OUTCOME`), while the atomic
-  permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-051`; an
-  interruption after claim can leave unscored or partial score state and a duplicate does not replay it).
+  permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-051`): on a
+  `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves no score saved (while a
+  lost commit reply leaves an unknown outcome), whereas on separately composed or direct/non-atomic stores
+  an interruption during scoring can leave partial score effects; in either case a duplicate does not
+  replay scoring.
   The library cannot recover an outcome that never arrives: an admission without an outcome is a tombstone
   and changes no bound, and a Host that drops outcomes runs those attempts with the bounds of a `pre` Host
   only. The library does not compensate for it (`USAGE_GUIDE.md`).

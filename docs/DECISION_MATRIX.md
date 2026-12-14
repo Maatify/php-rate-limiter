@@ -1121,7 +1121,7 @@ Active since 2026-10-20 for the policies that opt in: the official variant
 `LoginProtectionAdmissionPolicy` (name `login_protection`, budget group `login`) chosen explicitly by
 the Host, and custom policies that declare the capability. No default preset opts in. The builder
 constructs the admission runtime with the package constants (`AdmissionBudgetsDTO::packageDefaults()`, DEC-035) when a registered policy
-declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit()` as the single optional Host-configured bound (`DEC-049`). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently. For such a policy, while its fleet fence is open, the evaluation order of
+declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit()` as the single optional Host-configured bound (`DEC-049`). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently. For such a policy, while its fleet fence is open, the evaluation order of
 §1 gains one stage:
 
 1. identity resolution, then the **lane** (a verified v2 credential selects the proven lane `P`, anything
@@ -1135,9 +1135,11 @@ declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit(
 4. outcomes (constructed with the permit via `new RateLimitCommand(..., permit: $permit)`) atomically
    claim the permit before deadline `D = 30 s` (`G = 600 s` retention is for late/duplicate/conflict
    classification, not settlement; `DEC-050`), and on `accepted` proceed to the separate score pipeline
-   (claim completion is independent of later score-save completion per `DEC-036`/`DEC-051`; an
-   interruption after claim can leave unscored or partial score state, and a duplicate does not replay
-   it). On `U` a failure enters the source's net failure set and a success leaves it and refunds the
+   (claim completion is independent of later score-save completion per `DEC-036`/`DEC-051`: on a
+   `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves no score saved while a
+   lost commit reply leaves an unknown outcome, whereas on separately composed or direct/non-atomic stores
+   an interruption during scoring can leave partial score effects; in either case a duplicate does not
+   replay scoring). On `U` a failure enters the source's net failure set and a success leaves it and refunds the
    account bucket; on `P` a success refunds the proof counters, a failure enters the cross-account
    failure set (D8, which a success never reduces), and either outcome releases the proven pending-permit
    slot when configured (`DEC-049`). An outcome without an `accepted` claim scores nothing. An

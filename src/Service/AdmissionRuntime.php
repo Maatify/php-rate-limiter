@@ -447,9 +447,10 @@ final class AdmissionRuntime implements OwnedResources
     /**
      * The scopes an accepted outcome applies with its own kind. U: the net failure set (a failure adds the subject,
      * a success removes it) and, on a success, the bucket refund. P: on a success the refund of the four proof
-     * counters, plus on either outcome (success or failure) the `ppend` pending-permit release scopes (including a
-     * distinct previous-derived key when applicable per DEC-049); a failure refunds no proof counter (its D8 entry is
-     * `crossAccountFailure()`, which is never sent on success).
+     * counters, plus—only when a proven pending-permit limit is configured (`provenPendingPermitCap !== null`,
+     * DEC-049)—on either outcome (success or failure) the `ppend` pending-permit release scopes (the current key,
+     * plus a second target scope for the previous outer secret only when it derives a distinct key); a failure
+     * refunds no proof counter (its D8 entry is `crossAccountFailure()`, which is never sent on success).
      *
      * @param array{id: string, lane: AdmissionLaneEnum, t0: int, j: ?string, ctx: string} $payload
      * @return list<AdmissionScopeDTO>

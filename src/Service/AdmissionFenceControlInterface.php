@@ -22,7 +22,10 @@ interface AdmissionFenceControlInterface
     /**
      * Open the fence of `$budgetGroup` (raise its value by one) and return the new value.
      *
-     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured, `$budgetGroup` is invalid, or the store rejects the operation
+     * Backend outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
+     * according to the store/executor contract.
+     *
+     * @throws \Maatify\RateLimiter\Exception\RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow)
      */
     public function openAdmissionFence(string $budgetGroup): int;
 }
