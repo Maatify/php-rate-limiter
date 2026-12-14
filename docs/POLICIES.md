@@ -643,10 +643,11 @@ input sets those package constants; the **only** Host-configurable admission bou
   opted policy still routes through permit verification and atomic claim (`DEC-050`). The library claims
   each valid permit at most once (preventing duplicate scoring via `CLAIM_WITH_OUTCOME`), while the atomic
   permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-051`): on a
-  `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves no score saved (while a
-  lost commit reply leaves an unknown outcome), whereas on separately composed or direct/non-atomic stores
-  an interruption during scoring can leave partial score effects; in either case a duplicate does not
-  replay scoring.
+  `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves none of that save's held
+  score writes saved (while a lost commit reply leaves an unknown outcome and no rollback is promised for
+  runtime Redis errors after writes begin; see `FAILURE_SEMANTICS.md` §4.5), whereas on separately composed
+  or direct/non-atomic stores an interruption during scoring can leave partial score effects; in either case
+  a duplicate does not replay scoring.
   The library cannot recover an outcome that never arrives: an admission without an outcome is a tombstone
   and changes no bound, and a Host that drops outcomes runs those attempts with the bounds of a `pre` Host
   only. The library does not compensate for it (`USAGE_GUIDE.md`).

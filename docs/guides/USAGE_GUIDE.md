@@ -572,9 +572,8 @@ Outputs and duties:
        Workers of the current version holding another value fail with `AdmissionConfigurationException` and are replaced in the roll.
     3. **Wait** until every permit issued before the pause has been claimed or has expired: the last ends by `T_pause + 30 s`
        (add the clock skew between your workers). You can rely on the clock: once a permit is past its deadline, no new
-       accepted settlement can occur (it returns `permit_late` if unclaimed within grace, `permit_duplicate` /
-       `permit_conflict` if already claimed within grace, or `permit_unknown` once past `deadline + grace`) and applies
-       nothing, so it neither holds nor frees a slot. The permits issued during "no limit" have ended when
+       accepted settlement can occur (following the runtime validation and store claim precedence documented above) and it
+       applies nothing, so it neither holds nor frees a slot. The permits issued during "no limit" have ended when
        `T_pause + 30 s` (plus skew) has passed or every one of them has been claimed.
     4. **Rebind**: from one worker that already carries the agreed value and has an admission runtime configured (backed by a `SharedAdmissionConfigStoreInterface` store), call `rebindAdmissionSharedConfig($budgetGroup)`
        (`instanceof AdmissionSharedConfigControlInterface`; note that `CompositeRateLimiterRuntime` and `RateLimiterEngine` always implement this interface, so `instanceof` checks interface shape only and does not prove that an admission runtime is configured — calling it without a configured admission runtime raises `RateLimiterException`, and calling it on a store without `SharedAdmissionConfigStoreInterface` raises `AdmissionConfigurationException`). Deploy the new value to every worker of the group first.

@@ -1136,10 +1136,11 @@ declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit(
    claim the permit before deadline `D = 30 s` (`G = 600 s` retention is for late/duplicate/conflict
    classification, not settlement; `DEC-050`), and on `accepted` proceed to the separate score pipeline
    (claim completion is independent of later score-save completion per `DEC-036`/`DEC-051`: on a
-   `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves no score saved while a
-   lost commit reply leaves an unknown outcome, whereas on separately composed or direct/non-atomic stores
-   an interruption during scoring can leave partial score effects; in either case a duplicate does not
-   replay scoring). On `U` a failure enters the source's net failure set and a success leaves it and refunds the
+   `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves none of that save's
+   held score writes saved while a lost commit reply leaves an unknown outcome and no rollback is promised
+   for runtime Redis errors after writes begin — see `FAILURE_SEMANTICS.md` §4.5 — whereas on separately
+   composed or direct/non-atomic stores an interruption during scoring can leave partial score effects; in
+   either case a duplicate does not replay scoring). On `U` a failure enters the source's net failure set and a success leaves it and refunds the
    account bucket; on `P` a success refunds the proof counters, a failure enters the cross-account
    failure set (D8, which a success never reduces), and either outcome releases the proven pending-permit
    slot when configured (`DEC-049`). An outcome without an `accepted` claim scores nothing. An
