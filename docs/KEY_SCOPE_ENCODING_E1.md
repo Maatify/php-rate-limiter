@@ -65,12 +65,13 @@ u32be(n) = pack('N', n)                                   (4 bytes, big-endian, 
 - `pack('N', strlen)` is the primitive KEY_STRATEGY §4.7 already locks for simple fixed-window keys, so E1 does not
   introduce a second length convention.
 - **Length bound.** `u32be` represents `0 … 2^32 − 1` only, and `pack('N', n)` silently reduces a larger `n` modulo `2^32`,
-  which would let two different fields share a prefix. `KeyPreimageFraming::encodeTuple()` therefore **refuses** any count
-  or field whose byte length exceeds `0xFFFFFFFF` with a `RateLimiterException` raised **before** `pack()` on that count or
-  field, before any HMAC and before any store command; it never truncates, clamps or hashes the field instead. The bound is
-  reachable only on 64-bit PHP (a 32-bit `strlen` cannot exceed `2^31 − 1`, so the check never fires there) and the check is
-  performed on both widths so one rule holds everywhere. The refusal is part of the contract; a smaller practical cap on
-  `env`/`accountId` is not proposed here and would be a separate Owner decision.
+  which would let two different fields share a prefix. `KeyPreimageFraming::encodeTuple()` therefore **refuses** any field
+  count exceeding `0xFFFFFFFF` or any field whose byte length (`strlen`) exceeds `0xFFFFFFFF`, raising
+  `RateLimiterException` **before** `pack()` on that count or field, before any HMAC and before any store command; it never
+  truncates, clamps or hashes the field instead. The bound is reachable only on 64-bit PHP (a 32-bit `strlen` cannot exceed
+  `2^31 − 1`, so the check never fires there) and the check is performed on both widths so one rule holds everywhere. The
+  refusal is part of the contract; a smaller practical cap on `env`/`accountId` is not proposed here and would be a separate
+  Owner decision.
 - The encoding is **injective** on tuples of byte strings **within the bound above**: `MAGIC` and `N` are constants for a
   purpose, and each field is read as exactly the number of bytes its length prefix states, so no content (`:`, NUL,
   multibyte, empty) can move a boundary. Two different `(purpose, policy, env, account[, material])` tuples therefore never
@@ -85,8 +86,10 @@ u32be(n) = pack('N', n)                                   (4 bytes, big-endian, 
 throws `RateLimiterException` if `$material` violates the purpose's shape; an absent input is never encoded as an empty
 field or placeholder:
 
-- **caller omission**: when `account` or `material` is absent, the callers (`EvaluationPipeline`,
-  `RateLimitOperationalReader`) omit calling `derive()` and produce *no key* (`null`);
+- **caller omission**: when a required identity input for that purpose is absent (`account` for any E1 purpose, or
+  `material` for a material-bearing purpose), the callers (`EvaluationPipeline`, `RateLimitOperationalReader`) omit calling
+  `derive()` and produce *no key* (`null`); material-free purposes (such as `k4`/`k4p`) omit the material field and derive a
+  key whenever `account` is present;
 - a variant that exists only in some situations is a **different purpose token** (`k4p` versus `k4`), never a flag
   field. This keeps the proven-lane (`P`) families distinct from the unproven ones, as DEC-026 requires.
 

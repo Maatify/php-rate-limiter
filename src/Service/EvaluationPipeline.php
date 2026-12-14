@@ -287,8 +287,9 @@ class EvaluationPipeline
      * committed together only over a complete trusted read set, and the evaluation is repeated from a fresh read
      * after a verified conflict within the store's retry bound (DEC-051, superseding DEC-037); pre-commit rejection
      * or conflict exhaustion leaves held writes unsaved, while a lost commit reply leaves an unknown outcome.
-     * Any other store—or a separately composed correlation store—keeps sequential writes, and independent admission
-     * outcome settlement remains outside this held save. A lane given for a policy without the admission capability is
+     * Any other store—or a separately composed correlation store—has no joint held save opened by the pipeline
+     * itself: each store retains its own write or save semantics (including any outer held context already open on
+     * that store), and independent admission outcome settlement remains outside this held save. A lane given for a policy without the admission capability is
      * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
      * `RateLimitConcurrencyException` is thrown with held writes unsaved; the engine answers it with its concurrency block.
      *
@@ -319,8 +320,9 @@ class EvaluationPipeline
             $this->assertLaneAllowed($policy, $lane);
             // When the store supports RequestAtomicStoreInterface and is also the correlation store,
             // overlaid writes of the evaluation are held back and saved together over a complete trusted
-            // read set, repeating after verified conflicts within the store's bound (DEC-051). Other or
-            // separately composed stores keep sequential writes.
+            // read set, repeating after verified conflicts within the store's bound (DEC-051). Otherwise
+            // the pipeline opens no joint held save across separate stores; each store retains its own
+            // write or save semantics (including any outer held context already open on that store).
             if ($this->store instanceof RequestAtomicStoreInterface && $this->correlationStore === $this->store) {
                 return $this->store->transactRequest(
                     fn(): RateLimitResultDTO => $this->evaluate($policy, $context, $request, $device, $lane),

@@ -308,7 +308,8 @@ deviceFp_previous = HMAC(rawIdentity, previousFingerprintSecret)
 Distinct configured secret strings can still be HMAC-equivalent (for example NUL-padded short
 keys or a >64-byte key versus its SHA-256 digest, producing the same hash without a
 cryptographic collision), in which case existing alias handling applies; conversely, equal
-secrets still produce distinct hashes whenever the normalized raw identity differs. The Host
+secrets can still yield distinct identities when the normalized raw identity differs under the
+existing HMAC-SHA256 cryptographic assumptions (not as an unconditional guarantee). The Host
 owns supplying genuinely distinct secrets for rotation, and for distinct effective secrets
 `deviceFp_current != deviceFp_previous` in general. This section fixes the **identity-layer
 contract** that keeps historical enforcement readable across that rotation.

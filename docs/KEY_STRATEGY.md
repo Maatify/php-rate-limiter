@@ -263,7 +263,7 @@ For Redis-persisted logical rate-limit, budget, correlation, and admission keys/
 * Key rotation MUST be supported where the family contract defines a Previous generation (durable admission `cfg` and `epoch` keys are keyed solely by `admissionStateSecret` without a `previousKey`, §4.8)
 * Hash output MUST NOT be reversible
 
-Physical Redis storage wrappers (`maatify:rate-limiter:{e1|v1}:{sha256(namespace)}:{family}:{sha256(logical)}`) apply `sha256` over the already keyed logical identity (and `circuit`/`probe` keys hash the policy name). Separately, in-process degraded fallback (`LocalFallbackLimiter`) is process-local memory rather than Redis storage and uses its own policy-namespaced in-memory counters (`DEC-011`, not HMAC and not `environmentScope`-isolated).
+Physical Redis storage wrappers (`maatify:rate-limiter:{e1|v1}:{sha256(namespace)}:{family}:{sha256(logical)}`) hash the supplied logical string with `sha256`: for package-derived distributed identities that logical string is already HMAC-keyed (and `circuit`/`probe` keys hash the policy name), whereas direct Host store calls pass arbitrary logical strings (key grammar is not proof of derivation origin, though Hosts remain obligated not to pass raw identifiers). Separately, in-process degraded fallback (`LocalFallbackLimiter`) is process-local memory rather than Redis storage and uses its own policy-namespaced in-memory counters (`DEC-011`, not HMAC and not `environmentScope`-isolated).
 
 Correlation members MUST also use a domain-separated keyed HMAC derived from the package key secret. Raw correlation subjects, account identifiers, usernames, and email addresses MUST NOT cross the `CorrelationStoreInterface` member boundary.
 
