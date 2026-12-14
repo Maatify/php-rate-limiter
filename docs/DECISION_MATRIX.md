@@ -405,8 +405,9 @@ distinct from inferring no earlier store write or known commit outcome after a r
 failure under DEC-015/DEC-051).
 
 The third `SOFT_BLOCK` remains a `SOFT_BLOCK`; recording it MUST NOT turn that same
-request into `HARD_BLOCK`. A request whose final decision is `ALLOW` or `HARD_BLOCK`
-records no Anti-Equilibrium soft event.
+request into `HARD_BLOCK`. When the normal pipeline final decision before later failure
+handling is `ALLOW` or `HARD_BLOCK`, `recordSoftBlock()` is not invoked (without implying
+a universal no-persistence guarantee after a runtime failure under DEC-015/DEC-051).
 
 Therefore, Anti-Equilibrium has two distinct operations (both gated on a present account
 and non-null `BudgetConfig` in normal pipeline evaluation):
@@ -451,7 +452,10 @@ is never read, written, or escalated, even if events are stored under the same p
 With a single write there is no two-key partial publication; an operational exception
 around that one write keeps the existing store semantics (DEC-015).
 
-Escalation (§2.5.1) reads both watchers on `recordFailure`: three prior account events add
+Escalation (§2.5.1) on an eligible `recordFailure` (present account and non-null
+`BudgetConfig`) reads the account watcher and, when the device watcher is also eligible
+(non-`API_OVERUSE`, K5 thresholds defined, non-ephemeral request, and durable device
+fingerprint), reads the device watcher: three prior account events add
 `HARD_BLOCK (Account)` L2 on K4 as before; three prior device events add `HARD_BLOCK` L2 on
 that account + device (K5) only. Both watchers follow outer-secret rotation (current is
 writable, previous is read-only); the device watcher also follows the previous fingerprint
@@ -719,23 +723,27 @@ that macro signal. Macro scopes never create RateLimitStore score or block state
 
 ### 5.2 Distributed Account Attack (Device Rotation)
 
-| Rule                               | Condition                                  | Decision                      |
-| ---------------------------------- | ------------------------------------------ | ----------------------------- |
-| Account accessed from many devices | `distinct(DeviceFP) ≥ 4 within 10 minutes` | HARD_BLOCK (each involved K5) |
+| Rule                               | Condition                                  | Candidate (subject to §5.2.1 lane/publication rules) |
+| ---------------------------------- | ------------------------------------------ | ---------------------------------------------------- |
+| Account accessed from many devices | `distinct(DeviceFP) ≥ 4 within 10 minutes` | `HARD_BLOCK` L2 candidate for eligible involved K5s  |
 
 **IMPORTANT:**
 
 * The AccountID MUST NOT be hard-blocked immediately by this rule.
-* Only the **involved devices for that account** are blocked (apply blocks on each **K5**).
-* Account-wide blocking requires **repeated occurrences** (see 5.2.1).
+* On the first or second qualifying occurrence, the candidate targets only the eligible
+  **involved devices for that account** (K5 persistence entries per §5.2.1).
+* Account-wide K4 escalation requires **repeated occurrences** (see the operational contract
+  in §5.2.1 for lane eligibility and publication boundaries).
 
 #### 5.2.1 Repeated Occurrence (Account Escalation Gate)
 
-If the condition in 5.2 occurs **≥ 3 times within 24 hours** for the same `AccountID`, then:
+When the condition in §5.2 qualifies with retained occurrence `count >= 3` within 24 hours
+for the same `AccountID`, the distributed-account candidate upgrades to **`HARD_BLOCK`
+(Account, K4) at minimum level L4** (subject to the operational contract, lane filtering,
+and publication boundaries below).
 
-* Apply **HARD_BLOCK (Account)** at **minimum level L4**.
-
-This is the only correlation-based path that may hard-block the account.
+This is the only correlation-based path that may produce an account-wide K4 hard-block
+candidate.
 
 Operational contract:
 
@@ -768,8 +776,9 @@ Operational contract:
   an opting-in custom policy) observes this rule on `checkOnly()` outside admission lane `P`
   when an account, a fingerprint, and real K4/K5 keys are present. On admission lane `U`, the
   bounded observations are retained, but `finalizeDecision()` applies `deviceScopedOnly()`
-  filtering and drops purely account-scoped candidates, so no K5/K4 block is published and no
-  K4 L4 is returned on lane `U`. On `lane === null` (non-admission policies and closed-fence
+  filtering and drops purely account-scoped candidates, so this distributed-account
+  candidate does **not** publish K5/K4 blocks or return K4 L4 on lane `U` (other eligible
+  device-scoped candidates on lane `U` remain governed by §12). On `lane === null` (non-admission policies and closed-fence
   permit-less requests, retained S0 posture), the candidate participates in normal
   aggregation and eligible publication; producing a candidate is distinct from guaranteed
   persistent save (DEC-029 deferral/drop, DEC-051 overlay commit, no cross-store atomicity).

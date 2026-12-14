@@ -456,7 +456,9 @@ K4 at L4 for 1800 seconds (a subsequent eligible pre-check after an earlier 1800
 expires can again produce an L4 candidate while the 86400-second window retains count 3;
 distinct from active-block fail-fast and never timer-triggered). On admission lane `U`, the
 bounded observations are retained, but `finalizeDecision()` filters out purely account-scoped
-candidates (so no K5/K4 block is published and no K4 L4 is returned on `U`); on `lane === null`
+candidates (so this distributed-account candidate does not publish K5/K4 blocks or return K4
+L4 on `U`; other eligible device-scoped candidates on `U` remain governed by
+`DECISION_MATRIX.md` §12); on `lane === null`
 (retained S0 posture), the candidate participates in normal aggregation and eligible publication
 (distinct from guaranteed persistent save under DEC-029/DEC-051).
 <code>API_OVERUSE</code>, admission lane `P`, and requests missing account, fingerprint, or real

@@ -609,9 +609,11 @@ real current/previous enforcement keys (including lane-bearing K5 instance-id ma
 applicable), checks applicable active blocks first during normal pipeline evaluation, removes
 only K3/K5 scoring writes for the overflow request, continues K4/flood handling where
 applicable, and retains bounded churn detection when collective correlation applies. An
-overflow request may receive the active flood decision, but it cannot persist new K5 score or
-block state. It does not create per-request keys, a synthetic overflow key/TTL, or durable
-overflow identities.
+overflow request may receive the active flood decision, omits normal K3/K5 score writes,
+and adds no separate current-device K5 entry in the distributed-account candidate (distinct
+from eligible publication of already-retained snapshot K5 members on
+`occurrenceSnapshot.added === true`, §4.3.6). It does not create per-request keys, a
+synthetic overflow key/TTL, or durable overflow identities.
 
 **Time authority (#153 phase 2, DEC-016 application note).** Bounded, distinct,
 watch, and bridge state record a logical `expiresAt` equal to the caller's time
