@@ -241,6 +241,31 @@ final class HardBlockCycleStoreContractTest extends TestCase
         self::assertSame(0, $state->activePauseUntil);
     }
 
+    public function testReadPauseStateUnionsDisjointAdjacentAndOverlappingCurrentAndPreviousIntervals(): void
+    {
+        $this->store->blockWithCycleTracking('previous', null, 2, 1, 1000, 1, 1, 100, 86400);
+        $this->store->blockWithCycleTracking('previous', null, 2, 1, 1100, 1, 1, 50, 86400);
+        $this->store->blockWithCycleTracking('previous', null, 2, 1, 1200, 1, 1, 60, 86400);
+        $this->store->blockWithCycleTracking('current', null, 2, 1, 1120, 1, 1, 100, 86400);
+        $this->store->blockWithCycleTracking('current', null, 2, 1, 1300, 1, 1, 50, 86400);
+
+        $active = $this->store->readDecayPauseState('current', 'previous', 1000, 1320);
+        self::assertSame(280, $active->elapsedPausedSeconds);
+        self::assertSame(1350, $active->activePauseUntil);
+
+        $zeroWindow = $this->store->readDecayPauseState('current', 'previous', 1320, 1320);
+        self::assertSame(0, $zeroWindow->elapsedPausedSeconds);
+        self::assertSame(1350, $zeroWindow->activePauseUntil);
+
+        $withinRetention = $this->store->readDecayPauseState('current', 'previous', 1000, 1350 + 86399);
+        self::assertSame(50, $withinRetention->elapsedPausedSeconds);
+        self::assertSame(0, $withinRetention->activePauseUntil);
+
+        $atRetentionCutoff = $this->store->readDecayPauseState('current', 'previous', 1000, 1350 + 86400);
+        self::assertSame(0, $atRetentionCutoff->elapsedPausedSeconds);
+        self::assertSame(0, $atRetentionCutoff->activePauseUntil);
+    }
+
     private function block(string $key, int $now, int $duration): \Maatify\RateLimiter\DTO\HardBlockCycleResultDTO
     {
         $this->setNow($now);
