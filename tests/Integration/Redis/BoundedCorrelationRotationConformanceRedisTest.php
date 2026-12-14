@@ -382,4 +382,70 @@ final class BoundedCorrelationRotationConformanceRedisTest extends TestCase
         self::assertSame(1, $this->admin->execute(['SCARD', $this->raw('distinct', 'expired-cur')]));
         self::assertSame(['fresh-alias'], $this->admin->execute(['SMEMBERS', $this->raw('distinct', 'expired-cur')]));
     }
+
+    /**
+     * D70 (F365-R1-01): when Previous is absent or logically expired, the rotation
+     * wrapper executes its ordinary-state Current path where `$previousMember` bytes
+     * already present in Current are an unrelated ordinary member, not a rotated alias.
+     */
+    #[DataProvider('clientShapes')]
+    public function testRotationWrapperPreservesOrdinaryStateWhenPreviousIsAbsentOrExpired(string $shape): void
+    {
+        $store = $this->storeForShape($shape);
+
+        // Case 1: Previous is absent; Current holds bytes equal to $previousMember, cap=2.
+        $store->addDistinctBoundedWithSnapshotAt('ord-cur', 'previous-bytes', 600, 2, self::NOW_SECONDS);
+
+        $added = $store->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds(
+            'ord-cur',
+            'ord-bridge',
+            'absent-prev',
+            'current-bytes',
+            'previous-bytes',
+            600,
+            2,
+            self::NOW_MS,
+        );
+        self::assertSame(2, $added->count);
+        self::assertTrue($added->accepted);
+        self::assertTrue($added->added);
+        self::assertSame(['current-bytes', 'previous-bytes'], $added->members);
+        self::assertSame(self::NOW_SECONDS + 600, $added->expiresAt);
+
+        $known = $store->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds(
+            'ord-cur',
+            'ord-bridge',
+            'absent-prev',
+            'current-bytes',
+            'previous-bytes',
+            600,
+            2,
+            self::NOW_MS,
+        );
+        self::assertSame(2, $known->count);
+        self::assertTrue($known->accepted);
+        self::assertFalse($known->added);
+        self::assertSame(['current-bytes', 'previous-bytes'], $known->members);
+
+        // Case 2: Previous is logically expired (TTL=50 at now=1000, queried at now=1100);
+        // Current is full at cap=1 holding bytes equal to $previousMember.
+        $store->addDistinctBoundedWithSnapshotAt('exp-prev', 'old-prev', 50, 1, self::NOW_SECONDS);
+        $store->addDistinctBoundedWithSnapshotAt('exp-cur', 'previous-bytes', 600, 1, self::NOW_SECONDS);
+
+        $rejected = $store->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds(
+            'exp-cur',
+            'exp-bridge',
+            'exp-prev',
+            'current-bytes',
+            'previous-bytes',
+            600,
+            1,
+            '1100000',
+        );
+        self::assertSame(1, $rejected->count);
+        self::assertFalse($rejected->accepted);
+        self::assertFalse($rejected->added);
+        self::assertSame(['previous-bytes'], $rejected->members);
+        self::assertSame(self::NOW_SECONDS + 600, $rejected->expiresAt);
+    }
 }
