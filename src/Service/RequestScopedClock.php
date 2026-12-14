@@ -12,8 +12,11 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  * One reading of the Host clock per runtime call (#153 phase 2, LT-P2-05).
  *
  * While `holding()` runs, every `now()` returns the single value read when it
- * started, so every timestamp a request stores or compares is the same
- * instant. Outside `holding()` it delegates to the Host clock unchanged.
+ * started, so every caller-time operation inside that call uses the same
+ * logical instant (stores without caller-time capability keep their own
+ * backend clock, and physical Redis key lifetimes remain on the Redis clock).
+ * Outside `holding()` (including operational readers and direct callers),
+ * `now()` delegates to the Host clock directly on each call.
  *
  * @internal Built by RateLimiterBuilder; not a public extension point.
  */

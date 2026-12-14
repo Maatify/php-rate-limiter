@@ -208,7 +208,7 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
 - `scripts/ci/run-phpunit-32bit.sh --group php32` (job `php-32bit`) now also runs the K4, K4P and rotation regressions through the
   public Builder on an actual 32-bit PHP and an isolated Redis.
 
-### Fixed (#217) — Request retry budget on 32-bit PHP (DEC-037)
+### Fixed (#217) — Request retry budget on 32-bit PHP (DEC-037; subsequently superseded by DEC-051 for request-save/incomplete-overlay semantics)
 - `RedisFullCapabilityStore::transactRequest()` saved the first-conflict monotonic sample as `(int) hrtime(true)` and subtracted it from a
   later uncast sample. Where `PHP_INT_SIZE` is 4, `hrtime(true)` is a float of about 7 × 10^14 ns after eight days of uptime and the cast
   wraps it (measured: `-1152606418` for `693610295893806`), so the elapsed time was meaningless: the budget looked spent at once (retries
@@ -224,7 +224,7 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
 - No behaviour change: every numeric budget and the permit timing (`D` 30 s, `G` 600 s) are unchanged, and the PHP token stream of the changed source files is identical. References to DEC-025 and DEC-028 as the current authority in the package reference, the usage guide, `POLICIES.md`, `DECISION_MATRIX.md`, `KEY_STRATEGY.md`, `DEVICE_FINGERPRINT.md`, `README.md` and the source comments now name DEC-034 and DEC-035; historical records, investigations and changelog entries keep their historical references. The current documents state that the replay figures are measured trade-offs, not production guarantees.
 
 ### Documentation (#221) — Public store contracts
-- `RequestAtomicStoreInterface::transactRequest()` now states the DEC-037 contract at the interface: held-back writes, an all-or-none save over unchanged read state, a repeatable evaluation run again after a conflict, a bounded recalculation that ends in `RateLimitConcurrencyException` with nothing saved, an error over current state thrown unchanged, and an error over changed state that an implementation may retry. A `BackendFailureException` leaves nothing saved when raised before the save is applied, but raised while awaiting the save's reply the save may have been applied in full (unknown outcome, never partial). The 32-evaluation, 16 ms and `requestRetryBudgetMilliseconds` limits are documented as those of `RedisFullCapabilityStore`.
+- `RequestAtomicStoreInterface::transactRequest()` now states the DEC-037 contract at the interface (historical at #221; subsequently superseded by DEC-051 for complete-read-set / incomplete-overlay semantics): held-back writes, an all-or-none save over unchanged read state, a repeatable evaluation run again after a conflict, a bounded recalculation that ends in `RateLimitConcurrencyException` with nothing saved, an error over current state thrown unchanged, and an error over changed state that an implementation may retry. A `BackendFailureException` leaves nothing saved when raised before the save is applied, but raised while awaiting the save's reply the save may have been applied in full (unknown outcome, never partial). The 32-evaluation, 16 ms and `requestRetryBudgetMilliseconds` limits are documented as those of `RedisFullCapabilityStore`.
 - DEC-039's rationale for separately named decimal-millisecond methods no longer conflates an implementation widening its own parameter (allowed by PHP) with widening the published interface (which breaks existing int-only implementations). The decision is unchanged.
 - The six decimal-millisecond methods reference the contracts they extend and document the validation failure raised before any backend command; the package reference lists them with their input domain, together with `RequestAtomicStoreInterface`, the nine caller-time mirrors, the shared admission configuration types and `KnownDeviceAccountAllowancePolicyInterface`.
 - The admission store methods (`reserveAdmission`, `applyAdmissionOutcome`, the binding epoch pair, `claimAdmissionPermit`, `claimAdmissionPermitWithOutcome`) and `AdmissionPermitClaimEnum` document their semantics. No behaviour change.
@@ -525,7 +525,8 @@ Historical opt-in implementation/acceptance remains recorded under DEC-044 and K
   example (4 against 6 at t = 500), and `docs/POLICIES.md` API Heavy Decay Rules.
 - Retry-After on K2 (API Heavy): a request refused by a score-derived `SOFT_BLOCK` is still scored on K2, so `retryAfter` grows
   by 180 seconds per refused request with no cap (1,980 at the eleventh refusal, measured in #181) (intended behavior, #98,
-  #183). `docs/guides/USAGE_GUIDE.md` Retry-After Semantics and `docs/POLICIES.md` API Heavy; the other score keys and policies
+  #183; current-contract context: the #181 measurement stands as recorded, while current native `Retry-After` arithmetic
+  saturates at `PHP_INT_MAX` rather than overflowing, see `DecayCalculator` and `docs/POLICIES.md`). `docs/guides/USAGE_GUIDE.md` Retry-After Semantics and `docs/POLICIES.md` API Heavy; the other score keys and policies
   were not measured.
 - Threat-model limits: new `docs/DECISION_MATRIX.md` §10.1 (collective harm behind NAT under DEC-027; trusted sessions on several
   accounts, TMUA 36 and TMSd 2 in 200 without admission, TMSd 40 in 200 declared with admission; what is not protected)

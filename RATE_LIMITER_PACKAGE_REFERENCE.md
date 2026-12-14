@@ -164,7 +164,7 @@ The following inventory describes the current public runtime types. Test and sup
 | `Maatify\RateLimiter\Repository\CallerTimeDecimalMillisecondsCorrelationRotationStoreInterface`, `CallerTimeDecimalMillisecondsBoundedCorrelationRotationStoreInterface`, `CallerTimeDecimalMillisecondsBoundedCorrelationSnapshotRotationStoreInterface`, `CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface` | Optional additive decimal-millisecond mirrors of the caller-time interfaces with the same names minus `DecimalMilliseconds`; six `…AtMilliseconds` methods (DEC-039, #215) take `string $nowMilliseconds` where a native `int` cannot hold a current epoch value (`PHP_INT_SIZE` 4). Input domain: `0` or digits without a leading zero, at most `9007199254740991`; a negative, non-canonical or larger value is rejected with `RateLimiterException` before any backend command. A store with only the native-integer interface is called as before when the value fits and rejected before the call when it does not; a store with neither keeps its own clock. Migration steps: [Usage Guide](docs/guides/USAGE_GUIDE.md). |
 | `Maatify\RateLimiter\Repository\RequestAtomicStoreInterface` | Additive capability that makes all evaluation writes of a request a single atomic save (`transactRequest()`, DEC-051), except the independent admission operation below where used. The interface owns the guarantees: every evaluation write held back (except where noted), read-your-held-writes, all-or-none save of held writes only over a complete provable unchanged read set, a repeatable `$evaluate` that is run again after a verified conflict in trusted held state, a bounded recalculation that ends in `RateLimitConcurrencyException` with none of the held writes saved, no held save after a thrown error, an error over current state thrown unchanged without a retry, a `BackendFailureException` that is not retried (raised while awaiting the save's reply it can follow a complete held save: unknown outcome, never partial), and a nested call that joins the open request only from the owner's execution context while no Host crossing is open (any other call is refused with `OverlappingRequestException`, DEC-041). Where used, independent admission permit claim and outcome settlement (`AtomicAdmissionPermitStoreInterface::claimAdmissionPermitWithOutcome()`, DEC-036 / DEC-051 item 9) executes directly as its own atomic operation, may commit during evaluation, is not rolled back on rejection, conflict, or exhaustion, and is not repeated on re-evaluation (see [Failure Semantics §4.5](docs/FAILURE_SEMANTICS.md#45-admission-reservation-policies-dec-015-dec-024-dec-033)). The attempt and time limits (32 evaluations, pause up to 16 ms, `requestRetryBudgetMilliseconds` default 500 ms) belong to `RedisFullCapabilityStore`. A store that does not implement it keeps sequential writes. |
 | `Maatify\RateLimiter\Repository\Redis\RedisCommandExecutorInterface` | Raw Redis command boundary supplied by the Host/client bridge for the optional official Redis store. |
-| `Maatify\RateLimiter\Contract\FailureSignalEmitterInterface` | Failure and circuit-breaker signal delivery boundary. |
+| `Maatify\RateLimiter\Contract\FailureSignalEmitterInterface` | Host-owned, non-reentrant sink for failure/circuit transition signals (no delivery/persistence/rollback guarantee; distinct from result metadata; see `docs/FAILURE_SEMANTICS.md` §5.2–§5.3). |
 | `Maatify\RateLimiter\Service\DeviceIdentityResolverInterface` | Device identity resolution boundary. |
 | `Maatify\RateLimiter\Service\RateLimitOperationalReaderInterface` | Read-only point-in-time operational state query boundary (Advanced Path). |
 | `Maatify\RateLimiter\Service\SimpleRateLimitOperationalReaderInterface` | Read-only point-in-time inspection of persisted simple fixed-window state (DEC-012); not a second enforcement operation. |
@@ -1126,14 +1126,16 @@ Rules are defined in `docs/FAILURE_SEMANTICS.md`.
 ---
 
 ## 7. Privacy-by-Design Commitments
-The package is designed to support security without tracking:
-- No raw headers persisted
-- No raw fingerprint components stored
-- Only hashed, keyed identifiers persisted
+The package is designed to support security without tracking, scoped by state family:
+- No raw headers persisted in Redis storage
+- No raw fingerprint components stored in Redis storage
+- Redis rate-limit, budget, correlation, and admission keys/members persist keyed/hashed identifiers rather than raw account IDs or subjects (durable admission control keys `cfg`, `fence`, and `epoch` carry no TTL, while permits expire at `deadline + grace`; see `docs/KEY_STRATEGY.md` §4.8 and §9)
+- In-process degraded fallback (`LocalFallbackLimiter`, `DEC-011`) keeps temporary in-memory counters (not persisted to Redis, namespaced by policy name rather than `environmentScope`)
+- `RateLimitContextDTO::jsonSerialize()` emits the raw Host-supplied context inputs verbatim and is not a safe logging or redaction contract
 - Fingerprints are probabilistic and versioned
-- No cross-context or cross-module tracking
+- No cross-context or cross-module tracking across Redis key families
 
-See `docs/DEVICE_FINGERPRINT.md` for full rules.
+See `docs/DEVICE_FINGERPRINT.md` and `docs/KEY_STRATEGY.md` §9 for full rules.
 
 ---
 

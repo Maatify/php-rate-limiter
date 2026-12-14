@@ -283,11 +283,14 @@ class EvaluationPipeline
      * instance id when the device carries one.
      *
      * When the store implements `RequestAtomicStoreInterface` and is also the correlation store (`requestStore()`),
-     * the whole evaluation runs through `transactRequest()`: every write is held back and saved together, or not at
-     * all, and the evaluation is repeated from a fresh read when another request changed state it read (DEC-037).
-     * Any other store keeps the sequential writes. A lane given for a policy without the admission capability is
+     * the evaluation runs through `transactRequest()`: overlaid store writes of the attempt are held back and
+     * committed together only over a complete trusted read set, and the evaluation is repeated from a fresh read
+     * after a verified conflict within the store's retry bound (DEC-051, superseding DEC-037); pre-commit rejection
+     * or conflict exhaustion leaves held writes unsaved, while a lost commit reply leaves an unknown outcome.
+     * Any other store—or a separately composed correlation store—keeps sequential writes, and independent admission
+     * outcome settlement remains outside this held save. A lane given for a policy without the admission capability is
      * refused with `RateLimiterException` before any store access. When the store's recalculation bound is reached,
-     * `RateLimitConcurrencyException` is thrown with nothing saved; the engine answers it with its concurrency block.
+     * `RateLimitConcurrencyException` is thrown with held writes unsaved; the engine answers it with its concurrency block.
      *
      * @throws RateLimiterException When inputs/capabilities are invalid, when
      *     account-budget epoch evaluation (`BudgetTracker::isExceeded()`, which
@@ -314,10 +317,10 @@ class EvaluationPipeline
             $this->policyValues = [];
             $this->assertProcessingCapabilities($policy, $context, $request, $device, $lane);
             $this->assertLaneAllowed($policy, $lane);
-            // One request is one save: a store that can hold every write back until
-            // the decision is final saves them together, or not at all. The
-            // evaluation repeats from a fresh read when another request changed
-            // any state it read. Other stores keep the sequential writes.
+            // When the store supports RequestAtomicStoreInterface and is also the correlation store,
+            // overlaid writes of the evaluation are held back and saved together over a complete trusted
+            // read set, repeating after verified conflicts within the store's bound (DEC-051). Other or
+            // separately composed stores keep sequential writes.
             if ($this->store instanceof RequestAtomicStoreInterface && $this->correlationStore === $this->store) {
                 return $this->store->transactRequest(
                     fn(): RateLimitResultDTO => $this->evaluate($policy, $context, $request, $device, $lane),
@@ -934,6 +937,9 @@ class EvaluationPipeline
     }
 
     /**
+     * Build the distributed-account device observation; its member is the opaque K5
+     * enforcement reference stored in the snapshot and later eligible for direct blocking.
+     *
      * @param array<string, string|null> $keysV2
      * @param array<string, string|null> $keysV1
      */
@@ -1278,6 +1284,9 @@ class EvaluationPipeline
         );
     }
 
+    /**
+     * Build an outer-only IPv6 adaptive-hierarchy observation carrying its optional previous-generation tuple.
+     */
     private function buildAdaptiveHierarchyObservation(
         string $policyName,
         int $cidr,
@@ -1612,6 +1621,10 @@ class EvaluationPipeline
         );
     }
 
+    /**
+     * Record a fingerprint-churn observation: uses the grouped non-rotating Redis plan when no previous
+     * key is present, and falls back to sequential/rotating correlation operations otherwise.
+     */
     private function observeChurn(
         BoundedCorrelationObservationDTO $observation,
         string $currentWatchKey,
@@ -1914,7 +1927,12 @@ class EvaluationPipeline
         );
     }
 
-    /** @param non-empty-list<BoundedCorrelationObservationDTO> $observations */
+    /**
+     * Observe credential-spray scopes: uses a repeatable grouped Redis commit when no scope rotates,
+     * and separate per-scope observations when rotating or on other stores.
+     *
+     * @param non-empty-list<BoundedCorrelationObservationDTO> $observations
+     */
     private function observeCredentialSprayScopes(array $observations): bool
     {
         $store = $this->correlationStore;
@@ -2429,6 +2447,9 @@ class EvaluationPipeline
     }
 
     /**
+     * Aggregate block candidates by selecting the strictest winning decision class and
+     * taking the maximum level and longest retryAfter independently across that class.
+     *
      * @param list<array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}> $candidates
      * @return array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}|null
      */
@@ -2473,12 +2494,16 @@ class EvaluationPipeline
      *
      * DEC-029: the K4 punishment publication behind the DEC-007 generation
      * fence makes at most PUBLICATION_ATTEMPTS calls and reads the coherent
-     * snapshot between calls (so at most one read fewer than calls). It never
-     * throws RateLimitConcurrencyException: by then the request's K4 mutation
-     * and K5 increment are committed, so the failure must not be reported as
-     * "nothing recorded". A publication that is still not applied is reported
-     * per key in the return value and the block is left to the first later
-     * publisher that succeeds; no committed write is rolled back.
+     * snapshot between calls (so at most one read fewer than calls). For
+     * publication conflicts it never throws `RateLimitConcurrencyException`:
+     * on sequential stores the request's K4 mutation and K5 increment are
+     * already committed (and inside `transactRequest()` they are held in the
+     * same overlay attempt under DEC-051), so a publication conflict must not
+     * be reported as "nothing recorded". Actual persistence, malformed-state,
+     * or backend failures still propagate. A publication that is still not
+     * applied after conflict attempts is reported per key in the return value
+     * and the block is left to the first later publisher that succeeds; no
+     * committed write is rolled back.
      *
      * - PUBLICATION_DEFERRED: the budget is exhausted, or no snapshot is
      *   readable. The caller keeps the decision it computed from the state
@@ -2674,6 +2699,10 @@ class EvaluationPipeline
     }
 
     /**
+     * Finalize the pipeline decision: applies advisory/lane candidate filtering, evaluates the
+     * budget gate and persistence eligibility, persists winning blocks, and handles DEC-029
+     * publication-deferral annotations or dropped-K4 recomputation before returning the DTO.
+     *
      * @param array<string, string|null> $keysV2
      * @param array<string, string|null> $keysV1
      * @param list<array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}> $candidates
@@ -3292,9 +3321,10 @@ class EvaluationPipeline
      * #185 F-185-08 (DEC-030): one score write of K1, K2, K3 or K5. Without a decay credit (`$netChange >= $delta`) the
      * write is the additive `increment()`, correct under any interleaving. A write that carries a decay credit is fenced
      * by the snapshot it was computed from (`incrementIfSnapshot()`); on a miss the score is read again and the decay
-     * computed again, at most three attempts in all as on the K4 path. When the attempts are exhausted the request adds
-     * its own delta alone: no update is lost and no exception or block follows, the only cost being this write's decay
-     * credit (DEC-029 P1 forbids an exception after K4/K5 commit).
+     * computed again, at most three attempts in all as on the K4 path. When snapshot-miss attempts are exhausted the
+     * request adds its own delta alone: no update is lost and no `RateLimitConcurrencyException` or block follows from
+     * the snapshot miss (DEC-029 P1 forbids a concurrency-conflict exception after K4/K5 commit; actual storage,
+     * overflow, or malformed-state errors still propagate), the only cost being this write's decay credit.
      */
     private function writeScore(string $key, string $keyType, ?string $previousKey, ?PipelineScoreDTO $snapshot, int $delta, int $netChange): int
     {

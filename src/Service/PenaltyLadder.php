@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Service;
 
 /**
- * Provides the fixed retry duration associated with each block level.
+ * Provides the fixed block-level penalty duration (L1–L6) in seconds.
+ *
+ * This ladder supplies fixed penalty durations for block levels only; it is distinct
+ * from decay-derived `Retry-After` calculations ({@see DecayCalculator}) and does not
+ * decide runtime failure mode (`FAIL_CLOSED` vs `FAIL_OPEN`).
  */
 class PenaltyLadder
 {
@@ -17,9 +21,10 @@ class PenaltyLadder
     public const L6_DURATION = 86400;
 
     /**
-     * Return the duration in seconds for a block level.
+     * Return the fixed penalty duration in seconds for a block level.
      *
-     * Values outside L1-L6 use the maximum duration as the fail-closed default.
+     * Values outside L1–L6 return the maximum tier duration (`L6_DURATION`) as the
+     * conservative upper-tier default.
      */
     public static function getDuration(int $level): int
     {

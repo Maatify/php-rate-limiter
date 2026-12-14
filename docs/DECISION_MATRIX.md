@@ -1106,8 +1106,11 @@ invalidates older evidence. Generation conflicts on the K4 score mutation retry 
 most three times; exhaustion, before any K4 or K5 write of the request, is an
 explicit transient HARD failure with `RateLimitConcurrencyException` provenance
 (unchanged). The publication of the L2+ block makes at most four calls and three
-reads and never throws after the request's K4 and K5 writes (DEC-029): when it is
-still not applied the decision of the written state is returned with the cause
+reads and never throws `RateLimitConcurrencyException` for publication conflicts
+after the request's K4 and K5 writes (DEC-029; actual persistence, malformed-state,
+or backend failures still propagate, and held-save request commits remain governed
+by DEC-051): when a publication conflict is still not resolved after the bounded
+attempts, the decision of the written/overlaid state is returned with the cause
 `k4_publication_deferred` and the block is left to the next successful publisher.
 
 ---

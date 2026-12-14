@@ -255,11 +255,15 @@ Normalization MUST be deterministic and versioned.
 
 ### 4.2 Hashing
 
-* Keys MUST be hashed using a keyed hash (HMAC)
-* Plain hashes are forbidden
+For Redis-persisted logical rate-limit, budget, correlation, and admission keys/members:
+
+* Logical keys MUST be derived using a keyed hash (HMAC) under server-side secrets
+* Plain unkeyed hashes are forbidden for those logical identities
 * HMAC secrets MUST be server-side only
-* Key rotation MUST be supported
+* Key rotation MUST be supported where the family contract defines a Previous generation (durable admission `cfg` and `epoch` keys are keyed solely by `admissionStateSecret` without a `previousKey`, §4.8)
 * Hash output MUST NOT be reversible
+
+Physical Redis storage wrappers (`maatify:rate-limiter:{e1|v1}:{sha256(namespace)}:{family}:{sha256(logical)}`) apply `sha256` over the already keyed logical identity (and `circuit`/`probe` keys hash the policy name). Separately, in-process degraded fallback (`LocalFallbackLimiter`) is process-local memory rather than Redis storage and uses its own policy-namespaced in-memory counters (`DEC-011`, not HMAC and not `environmentScope`-isolated).
 
 Correlation members MUST also use a domain-separated keyed HMAC derived from the package key secret. Raw correlation subjects, account identifiers, usernames, and email addresses MUST NOT cross the `CorrelationStoreInterface` member boundary.
 
@@ -696,14 +700,18 @@ is always strictly greater than the `$now` it was activated relative to.
 
 ### 4.4 Namespacing & Scoping
 
-All keys MUST include:
+Score, budget, correlation, and simple fixed-window Redis keys include their family-appropriate scope components:
 
 * Action / policy identifier
-* Algorithm & version
+* Algorithm / purpose & version
 * Environment scope
-* Module scope (`rate_limiter`)
+* Module / domain scope (`rate_limiter` or family domain label)
 
-This prevents cross-action and cross-module leakage.
+This prevents cross-action and cross-module leakage across those Redis families. Distinct state families follow their own documented scope authorities rather than one uniform template:
+
+* **Circuit breaker & probe keys (`circuit`, `probe`)**: keyed by policy name within the store namespace.
+* **Admission layer (`adm:a1:*`, §4.8)**: scoped by cohort, `environmentScope`, and `admissionTrustDomain` (with account-wide durable `binding_epoch`, durable `cfg` per budget group, and durable `fence`, all with no TTL, plus bounded permits expiring at `deadline + grace`).
+* **Process-local fallback (`LocalFallbackLimiter`, `DEC-011`)**: in-memory only, namespaced by `policyName` alone (shared across `environmentScope` within one PHP process).
 
 The removed colon-joined account and non-account derivations joined these fields with `:`. Under sole-E1 (`DEC-046`) and canonical non-account `f1` (`DEC-047`), each field is length-prefixed with checked `u32be` bounds (`0..4294967295`), so a field boundary can never move; policy names, environment scopes, and semantic inputs are opaque byte strings. The physical key of an E1 account-bearing key is `maatify:rate-limiter:e1:{sha256(namespace)}:{family}:{sha256(E1 key)}`; non-account `f1` and simple fixed-window keys keep `maatify:rate-limiter:v1:…`. The layout is carried by the typed view `E1KeyspaceStoreInterface::e1Keyspace()` of the same store, never inferred from the shape of a string. Neither E1 nor `f1` reads legacy colon-joined state. Existing-traffic transfer, mixed workers and live rollback are unsupported; no active-block preservation is claimed for that transfer.
 
@@ -1175,12 +1183,13 @@ Violations invalidate the security model.
 
 ## 9. Privacy Guarantees
 
-The key strategy ensures:
+Scoped by state family, the key strategy ensures:
 
-* No raw identifiers are stored
-* No cross-context tracking
-* Keys expire naturally via TTL and decay
-* Fingerprints are **risk signals, not identities**
+* **Redis rate-limit, budget, correlation, and admission keys/members**: no raw account IDs, emails, usernames, IPs, or raw fingerprint components are persisted as Redis keys or correlation members (admission permits store keyed `ctx` commitments, §4.8).
+* **No cross-context tracking** across distinct Redis key families and secrets.
+* **Bounded lifetimes per family**: score, block, budget, correlation, and simple fixed-window keys expire via TTL and/or logical decay, and admission permits expire at `deadline + grace`; **durable admission control records (`cfg`, `fence`, `epoch`, §4.8) intentionally carry no TTL** and do not expire naturally.
+* **Process-local fallback (`LocalFallbackLimiter`, `DEC-011`)**: lives strictly in process memory during degraded fallback windows (not persisted to Redis), using policy-namespaced in-memory counters keyed by IP prefix, account ID, or `md5(ipPrefix:normalizedUa)` rather than HMAC.
+* **Fingerprints are risk signals, not identities.**
 
 Rules:
 

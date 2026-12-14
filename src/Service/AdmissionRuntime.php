@@ -100,8 +100,9 @@ final class AdmissionRuntime implements OwnedResources
     }
 
     /**
-     * Run one request of an opted policy (lane, evaluation and reservation) as one atomic save when the store offers it
-     * (DEC-037); other stores run it as it is.
+     * Run one request of an opted policy (lane, evaluation, and reservation) through `$this->store->transactRequest()`
+     * when `$this->store` implements `RequestAtomicStoreInterface` (DEC-051, superseding DEC-037); stores without that
+     * capability—and any separately composed stores outside `$this->store`—keep their sequential writes.
      *
      * @template T
      * @param callable(): T $request

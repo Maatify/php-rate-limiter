@@ -297,16 +297,20 @@ Current identity-layer shape:
 * `DeviceIdentityDTO` carries `fingerprintHash` and the nullable `previousFingerprintHash`
   (additive last field; `null` when no previous hasher is configured).
 
-When the Fingerprint HMAC secret is rotated, the same normalized raw identity produces two
-distinct hashes:
+When the Fingerprint HMAC secret is rotated to a distinct previous secret, the same normalized
+raw identity produces two distinct hashes under the PRF and collision-resistance assumptions of
+HMAC-SHA256 (not as an unconditional guarantee for equal/aliased secrets; if both generations
+are configured with the same secret bytes, both hashes are identical and existing alias handling
+applies):
 
 ```
 deviceFp_current  = HMAC(rawIdentity, currentFingerprintSecret)
 deviceFp_previous = HMAC(rawIdentity, previousFingerprintSecret)
 ```
 
-and therefore `deviceFp_current != deviceFp_previous` in general. This section fixes the
-**identity-layer contract** that keeps historical enforcement readable across that rotation.
+and therefore `deviceFp_current != deviceFp_previous` in general for distinct secrets. This
+section fixes the **identity-layer contract** that keeps historical enforcement readable across
+that rotation.
 
 `fingerprintHash` is the **current-generation** fingerprint component;
 `previousFingerprintHash` is the **previous-generation** fingerprint component. The outer key
