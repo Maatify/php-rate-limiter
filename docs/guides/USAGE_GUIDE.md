@@ -498,7 +498,7 @@ fingerprint-only, and both-rotated inputs never form Cartesian generation pairs.
 | Accept a one-shot post-punishment re-entry claim marker (before Host-owned handoff) | <code>RateLimiterRuntimeInterface::claimPostPunishmentReentry()</code> | [Post-punishment re-entry](#walkthrough-post-punishment-re-entry) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Record a failed login or OTP attempt | <code>RateLimitCommand::recordFailure()</code> | [Failure recording](#walkthrough-failure-recording) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Record a successful operation | <code>RateLimitCommand::recordSuccess()</code> | [Success recording](#walkthrough-success-recording) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
-| Use a policy preset | Default <code>RateLimiterBuilder</code> policy registry | [Policy selection](#walkthrough-policy-selection) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
+| Select a policy preset or register a custom policy | Default <code>RateLimiterBuilder</code> policy registry + <code>RateLimiterBuilder::withPolicy()</code> | [Policy selection](#walkthrough-policy-selection) | [basic-rate-limit.php](../../examples/basic-rate-limit.php) |
 | Observe infrastructure failures | <code>FailureSignalEmitterInterface</code> + <code>RateLimitResultDTO::failureMode</code> | [Failure boundary](#walkthrough-failure-boundary) | [infrastructure-failure.php](../../examples/infrastructure-failure.php) |
 | Inspect current operational rate-limit state (Production Default Read Path) | <code>RateLimiterBuilder::buildOperationalReader()</code> + <code>CompositeRateLimitOperationalReaderInterface::readScorePolicy()</code> | [Operational read](#walkthrough-operational-read) | [operational-read.php](../../examples/operational-read.php) |
 | Inspect current operational rate-limit state (Advanced Path) | <code>RateLimitOperationalReaderInterface::read()</code> | [Operational read](#walkthrough-operational-read) | [operational-read.php](../../examples/operational-read.php) |
@@ -518,7 +518,7 @@ Non-opted consumers require none of these Admission parameters. `RateLimiterBuil
 The admission budgets and permit timing (`D`, `G`) are package constants (`DEC-033`, `DEC-034`, `DEC-035`), with **one** optional Host-configured bound: `RateLimiterBuilder::withProvenPendingPermitLimit()` (`DEC-049`). Under DEC-033, windowed counters and
 failure sets use sliding sorted sets scored by expiration. Short windows run for W (600 s) and
 daily windows for Day (86400 s). Only a Host that calls `checkOnly` and then records every outcome
-(`pre+out`) may opt in (DEC-023). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently. See [examples/admission-hardening.php](../../examples/admission-hardening.php) for the complete runnable end-to-end consumer walkthrough.
+(`pre+out`) may opt in (DEC-023). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently. See [examples/admission-hardening.php](../../examples/admission-hardening.php) for the runnable consumer walkthrough (offline codec/config mode by default, plus deliberate disposable-only live Redis mode via `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`; never run live mode against a production or shared Redis instance).
 
 Inputs (all optional on `RateLimitContextDTO`; ignored by every policy that did not opt in):
 
@@ -725,12 +725,12 @@ Use the policy that matches the protected operation. The package keeps the decis
 
 ## Walkthrough: Policy Selection
 
-    Input → Protected operation category: login, OTP/step-up, or API-heavy
-          → Public Call → Select one of the builder's default policy names
+    Input → Protected operation category: login, OTP/step-up, API-heavy, or custom domain
+          → Public Call → Select one of the builder's default policy names or register a custom policy via RateLimiterBuilder::withPolicy()
           → Result → The command's policy name selects the configured policy at evaluation time
           → Boundary → Host maps the result to the operation's own response contract
 
-The builder registers `login_protection`, `otp_protection`, and `api_heavy_protection` automatically. Use `withPolicy()` before `build()` to replace a same-name policy or add a differently named policy. The policy presets are production runtime classes. Do not invent policy behavior from test fixtures.
+The builder registers `login_protection`, `otp_protection`, and `api_heavy_protection` automatically. Use `withPolicy()` before `build()` to replace a same-name policy or add a differently named policy (demonstrated together in [examples/basic-rate-limit.php](../../examples/basic-rate-limit.php)). The policy presets are production runtime classes. Do not invent policy behavior from test fixtures.
 
 Reusable behavior is selected by typed capability opt-in, not by policy name. A
 custom policy can implement `PolicyCapabilityProviderInterface` and return
@@ -860,26 +860,37 @@ writes begin per DEC-051 — or direct non-held emission where `enterOpen()`
 signals before `saveState()`, without promising global cluster-wide
 exactly-once delivery).
 
-## Runnable Example
+## Runnable Examples
 
-Run the complete in-memory assembly from the repository root after installing dependencies:
+Install dependencies from the repository root first:
 
     composer install --no-interaction --prefer-dist --no-progress
-    php examples/basic-rate-limit.php
 
-[basic-rate-limit.php](../../examples/basic-rate-limit.php) uses the production autoloader, production runtime classes, and only public contracts. Its in-memory adapters are example scaffolding; replace them with the host's real atomic persistence and observability implementations.
+### Offline synthetic examples (no Redis or Docker required)
 
-[infrastructure-failure.php](../../examples/infrastructure-failure.php) deterministically
-throws from a host-side storage adapter and prints the resulting failure mode and
-emitted signal. It demonstrates the current failure boundary without changing the
-runtime implementation.
+    php examples/admission-hardening.php
+    php examples/infrastructure-failure.php
 
-[admission-hardening.php](../../examples/admission-hardening.php) demonstrates the
-complete Admission-Reservation consumer flow (`DEC-048`, `DEC-049`, `DEC-050`): unified
-`RateLimiterConfig` + `AdmissionCredentialCodec::fromConfig($config)` setup, fence opening,
-`checkOnly` + permit-bound outcome, v2 credential issuance via `bindingEpoch()`, account
-revocation surviving independent outer and binding key rotations, and establishing a fresh
-isolated scope upon persistence loss.
+- [admission-hardening.php](../../examples/admission-hardening.php) (default offline mode) exercises `RateLimiterConfig` validation, `AdmissionCredentialCodec::fromConfig($config)` minting/verification, independent `bindingKeySecret` rotation, and isolated trust-domain/state-secret verification without touching Redis.
+- [infrastructure-failure.php](../../examples/infrastructure-failure.php) uses intentionally narrow deterministic fault-injection scaffolding (not a production storage adapter) to prove `FAIL_CLOSED` handling, `CB_OPENED` signal emission, and bounded `DEGRADED_MODE` fallback deterministically.
+
+### Live official-Redis examples (disposable Redis only)
+
+The official-composition examples require PHP `ext-redis` and Docker, and run against a repository-managed disposable Redis container via `scripts/ci/run-with-redis-service.sh` (which starts an isolated container, exports `REDIS_INTEGRATION_HOST`/`REDIS_INTEGRATION_PORT`, and tears down the container and its volumes on exit). **Never point live example commands at a production or shared Redis instance**; per-run random key prefixes only isolate keys inside the disposable container and do not imply expiry or cleanup of durable state (`bindingEpoch`, `pcfg`).
+
+    bash scripts/ci/run-with-redis-service.sh php examples/basic-rate-limit.php
+    bash scripts/ci/run-with-redis-service.sh php examples/simple-fixed-window.php
+    bash scripts/ci/run-with-redis-service.sh php examples/operational-read.php
+    bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live
+
+- [basic-rate-limit.php](../../examples/basic-rate-limit.php) uses `RateLimiterBuilder::fromFullCapabilityStore()` + `RedisFullCapabilityStore` to demonstrate `login_protection`, `otp_protection` with one-shot `claimPostPunishmentReentry()` and replay rejection, `api_heavy_protection`, and custom policy registration via `withPolicy()`, emitting only explicit safe summary fields (no raw `metadata` or opaque IDs).
+- [simple-fixed-window.php](../../examples/simple-fixed-window.php) demonstrates ordinary and weighted `consume()` (DEC-013), normal quota denial vs backend failure, and Builder-composed `readSimpleThrottle()` (DEC-012 / DEC-032).
+- [operational-read.php](../../examples/operational-read.php) seeds state through the normal supported Builder runtime and demonstrates parity between the Production Default Read Path (`RateLimiterBuilder::buildOperationalReader()`) and the Advanced Path (`RateLimitOperationalReader`).
+- [admission-hardening.php](../../examples/admission-hardening.php) (`--live` mode; fail-closed if prerequisites are absent, never silently downgrades to offline) executes the full live Admission-Reservation flow (`DEC-048`, `DEC-049`, `DEC-050`): fence opening, `checkOnly` + permit-bound settlement, authoritative `bindingEpoch()` reading (assuming independent Host authentication/authorization before credential issuance or re-issuance), account revocation surviving outer `keySecret` rotation, and lane-P vs exhausted lane-U verification.
+
+To run the full offline + live example suite together (matching CI):
+
+    bash scripts/ci/run-examples.sh
 
 ## Operational Read / Reporting Boundary
 

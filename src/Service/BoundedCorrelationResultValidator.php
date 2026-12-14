@@ -14,7 +14,13 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 final class BoundedCorrelationResultValidator
 {
     /**
+     * Validate a bounded count result before a correlation decision consumes it.
+     *
+     * Enforces `$maxDistinct >= 1`, `1 <= $result->count <= $maxDistinct`, and
+     * `$result->count === $maxDistinct` whenever `$result->accepted` is `false`.
+     *
      * @return int The validated effective logical distinct count.
+     * @throws RateLimiterException When `$maxDistinct` is non-positive or the store result violates bounded-distinct invariants.
      */
     public static function count(BoundedDistinctResultDTO $result, int $maxDistinct): int
     {
@@ -31,9 +37,20 @@ final class BoundedCorrelationResultValidator
     /**
      * Validate a bounded snapshot before a decision consumes its capability.
      *
-     * The optional member arguments let callers enforce the duplicate contract
-     * without making the validator aware of a particular correlation purpose.
-     * A rotation-aware caller supplies both current and previous representations.
+     * Enforces positive `$maxDistinct`/`$ttlSeconds`, list-indexed unique non-empty
+     * string `$members` matching `$count` (`1 <= $count <= $maxDistinct`), fixed
+     * expiry bounds (`$now < $expiresAt <= $now + $ttlSeconds`), consistent
+     * `$accepted`/`$added` pairing (`$added` requires `$accepted`; rejection
+     * requires `$count === $maxDistinct` and `!$added`), and logical member
+     * representation rules when `$currentMember`/`$previousMember` are supplied
+     * (rejected snapshots represent neither; added snapshots represent
+     * `$currentMember` and not a distinct `$previousMember`; known duplicates
+     * represent exactly one logical representation).
+     *
+     * Invalid store responses raise `RateLimiterException` rather than being
+     * silently accepted as valid capacity or membership observations.
+     *
+     * @throws RateLimiterException When arguments are non-positive or the snapshot violates any bounded-distinct or logical-membership invariant.
      */
     public static function snapshot(
         BoundedDistinctSnapshotDTO $result,

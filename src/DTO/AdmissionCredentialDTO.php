@@ -9,12 +9,28 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 /**
  * Claims of an admission credential (DEC-048 D5): the proof that a requester holds an account-bound credential for
  * one explicit account (`$account`, the revocation identity), one correlation subject (`$subject`), a set of budget
- * groups and one client instance. The Host decides when to issue one and with which lifetime; the package only
- * encodes and verifies the claims.
+ * groups and one client instance.
+ *
+ * The Host decides when to issue a credential (after independent authentication/authorization) and chooses its
+ * lifetime (`$expiresAt`, `$boundAt`) and `$epoch`; the package only encodes and verifies the claims.
+ * Constructor validation enforces non-blank string fields, at least one non-blank budget group, and non-negative
+ * Unix timestamps/epoch (DEC-017); it does not enforce ordering between `$boundAt` and `$expiresAt` or UTF-8
+ * encoding (valid UTF-8 is a caller precondition for {@see \Maatify\RateLimiter\Service\AdmissionCredentialCodec::encode()}).
  */
 final readonly class AdmissionCredentialDTO
 {
-    /** @param list<string> $budgetGroups */
+    /**
+     * @param string $account Non-blank explicit revocation account identity.
+     * @param string $subject Non-blank correlation subject identity.
+     * @param list<string> $budgetGroups Non-empty list of non-blank budget group identifiers.
+     * @param string $instance Non-blank client instance identifier.
+     * @param string $jti Non-blank unique credential identifier.
+     * @param int $expiresAt Non-negative Unix timestamp (seconds) at which the credential expires (`now >= expiresAt` is expired).
+     * @param int $boundAt Non-negative Unix timestamp (seconds) at which the credential was bound/issued.
+     * @param int $epoch Non-negative account binding epoch at issuance; verified for exact equality against the current durable epoch.
+     * @param ?string $keyId Optional key identifier populated on decode/verification; ignored by `encode()`, which always stamps the codec's active key id.
+     * @throws RateLimiterException When any required string/group is blank, `$budgetGroups` is empty, or `$expiresAt`/`$boundAt`/`$epoch` is negative.
+     */
     public function __construct(
         public string $account,
         public string $subject,

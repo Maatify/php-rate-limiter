@@ -101,7 +101,14 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
 
     /**
      * Read one simple throttle policy's persisted fixed-window state for the
-     * given subject without mutating it.
+     * given subject.
+     *
+     * When backed by an `OperationalReadOnlyStoreInterface` (required on the
+     * Builder path under DEC-032), reads use `peekBudget()` / `peekBudgetAt()`
+     * and never mutate persisted state; on a directly constructed Advanced Path
+     * reader whose store lacks `OperationalReadOnlyStoreInterface`, the legacy
+     * fallback invokes `getBudget()` / `getBudgetAt()`, which may clean up
+     * expired entries.
      *
      * Resolution order: Current always wins when its epoch is active;
      * Previous is used only when Current has no active epoch and a previous
@@ -109,8 +116,9 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
      * an absent Previous never creates Current.
      *
      * @throws RateLimiterException When the policy is unregistered, the
-     *     subject is blank, or the persisted effective reset boundary is not
-     *     representable as a PHP integer. The reader remains read-only; this
+     *     subject is blank, the persisted effective reset boundary is not
+     *     representable as a PHP integer, a consumed timestamp is negative
+     *     (DEC-017), or ownership/provider refusal occurs (DEC-041). This
      *     contract failure is not converted to an enforcement result.
      */
     public function read(string $policyName, string $subject): SimpleRateLimitOperationalSnapshotDTO

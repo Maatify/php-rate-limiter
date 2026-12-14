@@ -10,13 +10,22 @@ declare(strict_types=1);
  *   1. Provisioning a stable random >= 32-byte `admissionStateSecret` once outside source code.
  *   2. Fail-fast validation of incomplete Admission configuration before any backend command.
  *   3. Unified `RateLimiterConfig` + `AdmissionCredentialCodec::fromConfig($config)` setup.
- *   4. Minting, verifying, and rotating `bindingKeySecret` independently of `admissionStateSecret`.
- *   5. Re-establishing a fresh isolated `admissionTrustDomain` + new `admissionStateSecret` if persistent
- *      store continuity is ever lost (never reusing the prior state secret).
- *   6. When `REDIS_INTEGRATION_HOST` and `REDIS_INTEGRATION_PORT` are set (e.g. via
- *      `scripts/ci/run-with-redis-service.sh`), executes the full live `RedisFullCapabilityStore` runtime:
- *      opening the fleet fence, `checkOnly` + permit-bound outcome, reading `bindingEpoch()`, revoking an
- *      account (`revokeAccountBinding`), surviving an outer `keySecret` rotation, and verifying accept/refuse.
+ *   4. Offline synthetic credential minting, verifying, and rotating `bindingKeySecret` independently
+ *      of `admissionStateSecret`.
+ *   5. Synthetic trust-domain + state-secret isolation demonstration (never reusing the prior state secret).
+ *   6. Deliberate disposable-only live mode (`--live` and/or `REDIS_INTEGRATION_HOST` + `REDIS_INTEGRATION_PORT`,
+ *      supported ONLY via `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`):
+ *      executes the full live `RedisFullCapabilityStore` runtime against an isolated disposable Redis instance
+ *      whose teardown (`docker compose down --volumes`) removes all state. Never run live mode against a
+ *      production or shared Redis instance; a per-run random prefix isolates keys within the disposable instance
+ *      only and does NOT imply automatic expiry or cleanup of durable state (`bindingEpoch`, `pcfg`).
+ *
+ * Host responsibilities demonstrated explicitly:
+ *   - Independent Host authentication and authorization are REQUIRED before minting or re-issuing any
+ *     admission credential; successful permit settlement or reading `bindingEpoch()` is NOT authorization.
+ *   - In production, the Host's `CallableRedisCommandExecutor` is responsible for classifying backend
+ *     transport/Redis errors into `BackendFailureException` (DEC-015/DEC-018).
+ *   - Opaque credentials and permits are never printed in diagnostic output (SECURITY.md).
  *
  * No custom/in-memory store adapter is implemented here; `RedisFullCapabilityStore` is the official store.
  */
@@ -119,26 +128,39 @@ $output = [
     'legacyVerdictInFreshIsolatedScope' => $legacyVerdictInFreshScope->value,
 ];
 
-// 6. Explicit live official Redis composition when Redis connection env vars are provided (fail-closed if incomplete).
+// 6. Explicit disposable-only live official Redis composition (fail-closed; never silently downgrades to offline).
+//    Supported invocation: `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`
+$liveRequested = isset($argv) && in_array('--live', $argv, true);
 $redisHost = getenv('REDIS_INTEGRATION_HOST');
 $redisPort = getenv('REDIS_INTEGRATION_PORT');
-if ($redisHost !== false || $redisPort !== false) {
-    if (! is_string($redisHost) || $redisHost === '' || ! is_string($redisPort) || ! ctype_digit($redisPort)) {
-        throw new RuntimeException('Live mode requires both REDIS_INTEGRATION_HOST and numeric REDIS_INTEGRATION_PORT.');
+if ($liveRequested || $redisHost !== false || $redisPort !== false) {
+    if (
+        ! is_string($redisHost)
+        || $redisHost === ''
+        || ! is_string($redisPort)
+        || preg_match('/^[1-9][0-9]*$/', $redisPort) !== 1
+        || (int) $redisPort > 65535
+    ) {
+        throw new RuntimeException(
+            'Live mode requires both REDIS_INTEGRATION_HOST and numeric REDIS_INTEGRATION_PORT (1..65535) '
+            . 'pointing to a disposable Redis instance (use scripts/ci/run-with-redis-service.sh).',
+        );
     }
     if (! extension_loaded('redis')) {
         throw new RuntimeException('Live mode requires the PHP redis extension.');
     }
     $redis = new Redis();
     if (! $redis->connect($redisHost, (int) $redisPort, 2.0)) {
-        throw new RuntimeException('Failed to connect to Redis.');
+        throw new RuntimeException('Failed to connect to disposable Redis.');
     }
+    // Host executor boundary: in production, classify backend transport/Redis errors into BackendFailureException (DEC-015/DEC-018).
     $executor = new CallableRedisCommandExecutor(static function (array $command) use ($redis): mixed {
         /** @var string $cmd */
         $cmd = (string) $command[0];
         return $redis->rawCommand($cmd, ...array_slice($command, 1));
     });
-    // Per-run isolated namespace matching the per-run random admissionStateSecret.
+    // Per-run prefix isolates keys inside the disposable Redis container only; durable admission state
+    // (`bindingEpoch`, `pcfg`) has no automatic TTL and is removed by disposable container teardown.
     $store = new RedisFullCapabilityStore($executor, 'example-admission-hardening-' . bin2hex(random_bytes(8)));
     $signals = new class implements FailureSignalEmitterInterface {
         public function emit(FailureSignalDTO $signal): void {}
@@ -170,7 +192,8 @@ if ($redisHost !== false || $redisPort !== false) {
         throw new RuntimeException('Expected clean initial settlement.');
     }
 
-    // Only AFTER host verification and clean outcome settlement: read authoritative bindingEpoch and mint live epoch-0 credential.
+    // Independent Host authentication & authorization are REQUIRED before minting any credential:
+    // clean permit settlement and `bindingEpoch()` reads are NOT authorization.
     $liveEpoch0 = $runtimeV1->bindingEpoch($accountId);
     if ($liveEpoch0 !== 0) {
         throw new RuntimeException('Expected authoritative binding epoch 0 before revocation.');
@@ -186,7 +209,7 @@ if ($redisHost !== false || $redisPort !== false) {
         epoch: $liveEpoch0,
     ));
 
-    // Revoke account binding (epoch 0 -> 1) and re-issue to eligible device using authoritative bindingEpoch.
+    // Revoke account binding (epoch 0 -> 1); re-issuance likewise assumes independent Host re-authentication/authorization.
     $runtimeV1->revokeAccountBinding($accountId);
     $epoch1 = $runtimeV1->bindingEpoch($accountId);
     if ($epoch1 !== 1) {

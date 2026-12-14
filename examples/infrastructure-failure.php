@@ -10,6 +10,7 @@ use Maatify\RateLimiter\DTO\BudgetStateDTO;
 use Maatify\RateLimiter\DTO\CircuitBreakerStateDTO;
 use Maatify\RateLimiter\DTO\FailureSignalDTO;
 use Maatify\RateLimiter\DTO\RateLimitContextDTO;
+use Maatify\RateLimiter\DTO\RateLimitResultDTO;
 use Maatify\RateLimiter\DTO\RateLimitStateDTO;
 use Maatify\RateLimiter\Exception\BackendFailureException;
 use Maatify\RateLimiter\Repository\CircuitBreakerProbeStoreInterface;
@@ -20,12 +21,41 @@ use Maatify\RateLimiter\Service\EvaluationPipeline;
 use Maatify\RateLimiter\Service\FailureModeResolver;
 use Maatify\RateLimiter\Service\FingerprintHasher;
 use Maatify\RateLimiter\Service\RateLimiterEngine;
-use Maatify\SharedCommon\Infrastructure\SystemClock;
+use Maatify\SharedCommon\Contracts\ClockInterface;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 /**
- * Host-side adapter that deterministically simulates an unavailable backend.
+ * Intentionally narrow deterministic fault-injection scaffolding for offline
+ * infrastructure-failure demonstration ONLY (DEC-011, DEC-015).
+ *
+ * NOT a production storage adapter: every store method throws
+ * `BackendFailureException` to prove circuit-breaker opening, typed signal
+ * emission, and bounded `DEGRADED_MODE` fallback deterministically without
+ * requiring a broken external Redis server.
+ */
+final class InfrastructureFailureDeterministicClock implements ClockInterface
+{
+    private DateTimeImmutable $current;
+
+    public function __construct()
+    {
+        $this->current = new DateTimeImmutable('2026-01-01T00:00:00+00:00');
+    }
+
+    public function now(): DateTimeImmutable
+    {
+        return $this->current;
+    }
+
+    public function getTimezone(): DateTimeZone
+    {
+        return $this->current->getTimezone();
+    }
+}
+
+/**
+ * Narrow deterministic fault-injection stub (NOT a production adapter).
  */
 final class InfrastructureFailureRateLimitStore implements \Maatify\RateLimiter\Repository\HardBlockCycleStoreInterface, \Maatify\RateLimiter\Repository\E1KeyspaceStoreInterface, \Maatify\RateLimiter\Repository\PunishmentLifecycleStoreInterface, \Maatify\RateLimiter\Repository\SnapshotFencedScoreStoreInterface, \Maatify\RateLimiter\Repository\ScoreReplaceStoreInterface
 {
@@ -241,7 +271,7 @@ final class InfrastructureFailureSignalEmitter implements FailureSignalEmitterIn
     }
 }
 
-$clock = new SystemClock(new DateTimeZone('UTC'));
+$clock = new InfrastructureFailureDeterministicClock();
 $rateLimitStore = new InfrastructureFailureRateLimitStore();
 $correlationStore = new InfrastructureFailureCorrelationStore();
 $signalEmitter = new InfrastructureFailureSignalEmitter();
@@ -268,19 +298,39 @@ $limiter = new RateLimiterEngine(
 
 $context = new RateLimitContextDTO(
     ip: '203.0.113.20',
-    ua: 'Mozilla/5.0 Chrome/123',
+    ua: 'Mozilla/5.0 Chrome/126',
     accountId: 'account-123',
 );
 
+$attempts = [];
 for ($attempt = 1; $attempt <= 3; $attempt++) {
     $result = $limiter->limit($context, RateLimitCommand::checkOnly('login_protection'));
-    echo 'attempt=' . $attempt
-        . ' decision=' . $result->decision
-        . ' failureMode=' . $result->failureMode
-        . PHP_EOL;
+    $attempts[] = [
+        'attempt' => $attempt,
+        'decision' => $result->decision,
+        'failureMode' => $result->failureMode,
+    ];
 }
 
-echo 'emittedSignals=' . implode(',', array_map(
+$emittedSignals = array_map(
     static fn(FailureSignalDTO $signal): string => $signal->type,
     $signalEmitter->signals,
-)) . PHP_EOL;
+);
+
+if (
+    $attempts[0]['decision'] !== RateLimitResultDTO::DECISION_HARD_BLOCK
+    || $attempts[0]['failureMode'] !== 'FAIL_CLOSED'
+    || $attempts[1]['decision'] !== RateLimitResultDTO::DECISION_HARD_BLOCK
+    || $attempts[1]['failureMode'] !== 'FAIL_CLOSED'
+    || $attempts[2]['decision'] !== RateLimitResultDTO::DECISION_ALLOW
+    || $attempts[2]['failureMode'] !== 'DEGRADED_MODE'
+    || ! in_array('CB_OPENED', $emittedSignals, true)
+) {
+    throw new RuntimeException('Infrastructure-failure fault-injection assertions failed.');
+}
+
+echo json_encode([
+    'mode' => 'offline-deterministic-fault-injection',
+    'attempts' => $attempts,
+    'emittedSignals' => $emittedSignals,
+], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . PHP_EOL;

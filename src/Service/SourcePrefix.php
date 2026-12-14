@@ -15,6 +15,15 @@ namespace Maatify\RateLimiter\Service;
  */
 final class SourcePrefix
 {
+    /**
+     * Derive the canonical source token for `$ip` using the supported helper behavior.
+     *
+     * This is not a general-purpose IP validator or arbitrary-bit CIDR bitmask:
+     * - IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are unwrapped to their embedded IPv4 string.
+     * - Other valid IPv6 addresses are truncated to the leading `ceil($cidr / 4)` lowercase hex
+     *   nibbles (nibble-aligned; default `/64` = 16 hex chars, `/48` = 12 hex chars).
+     * - Valid IPv4 addresses and any non-IP input strings are returned unchanged as `$ip`.
+     */
     public static function of(string $ip, int $cidr = 64): string
     {
         $unwrapped = self::unwrapIpv4Mapped($ip);

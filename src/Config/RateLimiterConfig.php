@@ -39,6 +39,15 @@ final readonly class RateLimiterConfig
     /**
      * Validate and retain the active and optional previous generation inputs.
      *
+     * Outer key/fingerprint/binding secrets and `$environmentScope` reject empty or
+     * whitespace-only strings (`trim()`); `$admissionTrustDomain` and `$admissionStateSecret`
+     * preserve opaque NUL bytes as non-blank content and enforce ASCII-whitespace-only
+     * non-blank checks plus the 32-byte minimum length on `$admissionStateSecret` (DEC-048 D1).
+     * Pairing constraints (`$previousBindingKeySecret` requires `$bindingKeySecret`;
+     * `$admissionTrustDomain` and `$admissionStateSecret` must be supplied together) are
+     * enforced here, while whether admission secrets are required at runtime is validated
+     * when building or registering an admission-capable policy.
+     *
      * @param string $keySecret Active outer key-generation secret.
      * @param string $fingerprintSecret Active fingerprint-generation secret.
      * @param string $environmentScope Non-blank namespace included in derived keys.

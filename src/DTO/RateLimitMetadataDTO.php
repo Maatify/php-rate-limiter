@@ -29,9 +29,14 @@ final readonly class RateLimitMetadataDTO implements \JsonSerializable
     ) {}
 
     /**
-     * Return diagnostics in the public serialized shape. The
-     * `postPunishmentReentry` member is included only when metadata exists and
-     * is omitted entirely when the value is null.
+     * Return diagnostics in the public serialized shape for Host-side
+     * handling and diagnostics.
+     *
+     * Both conditional opaque fields—`postPunishmentReentry` (one-shot claim
+     * handoff metadata) and `permit` (signed admission permit)—are included
+     * only when non-null and omitted entirely when null. Treat both as
+     * Host-only sensitive/opaque values; do not forward raw serialized
+     * metadata to end users or external logs.
      */
     public function jsonSerialize(): mixed
     {

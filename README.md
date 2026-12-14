@@ -71,7 +71,8 @@ The production default path is one `RateLimiterConfig`, one official Redis
 Host retains ownership of the Redis client/connection lifecycle and supplies a
 command executor. See the [Usage Guide](docs/guides/USAGE_GUIDE.md) for the
 integration contract and [basic runnable example](examples/basic-rate-limit.php)
-for a complete in-memory assembly.
+for a complete official-Redis assembly (executed against a disposable Redis
+service via `scripts/ci/run-with-redis-service.sh`).
 
 ```php
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
