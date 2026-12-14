@@ -354,7 +354,7 @@ implementations:
 - <code>CorrelationStoreInterface</code>: source-compatible base contract for distinct sets and watch flags.
 - <code>BoundedCorrelationStoreInterface</code>: required additive capability for bounded device-cap, churn, dilution, and no-rotation spray observations; the Builder rejects a correlation store missing it at <code>build()</code>, unconditionally.
 - <code>BoundedCorrelationRotationStoreInterface</code>: required additive capability when a current/previous generation observation is active; it preserves previous state through a current-only bridge. The Builder rejects a correlation store missing it at <code>build()</code> whenever a previous generation is configured.
-- <code>BoundedCorrelationSnapshotStoreInterface</code>: required additive capability for Login/OTP distributed-account snapshots without a previous generation.
+- <code>BoundedCorrelationSnapshotStoreInterface</code>: required additive capability for policies declaring <code>PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT</code> (such as the official Login and OTP presets, or an opting-in custom policy) without a previous generation.
 - <code>BoundedCorrelationSnapshotRotationStoreInterface</code>: required additive capability for distributed-account snapshots when a previous generation is active. The Builder rejects a correlation store missing the applicable snapshot capability at <code>build()</code> for any policy declaring <code>PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT</code> — official or custom.
 - <code>CorrelationRotationStoreInterface</code>: additive capability for rotated WATCH state and the existing credential-spray rotation primitives.
 - <code>CircuitBreakerStoreInterface</code>: circuit-breaker state persistence.
@@ -422,30 +422,52 @@ suppresses metadata. The Redis store judges these checks at the request's time
 (the Host clock, read once per call) inside one atomic publication primitive,
 so hosts must not reproduce them with separate reads and writes.
 
-The base correlation contract keeps its existing signatures and remains sufficient
-without a previous key secret. Its concrete implementation must establish the first
-window TTL atomically and must not refresh that TTL on later writes. During key-secret
-rotation, distinct observations use <code>BoundedCorrelationRotationStoreInterface</code>.
-WATCH requires <code>CorrelationRotationStoreInterface</code> only for a distinct Previous:
-Current is writable and Previous is read-only. Byte-identical WATCH keys perform one
-ordinary increment at the same caller time, without double counting, an extra capability
-requirement in the pipeline, or refreshing an active TTL (DEC-052). DISTINCT rotation keeps
-its existing current-secret bridge and read-only Previous contract, including active aliased
-Previous sets; bridge TTL is capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps
-of 10 account members and 50 IP-scope members; spray, churn, and dilution are capped at 5,
-3, and 6. Duplicates are admitted without mutation, while new members at a cap are rejected
-without set growth. Login/OTP distributed-account checks additionally require a snapshot
-capability. Their 600-second snapshot is capped at four canonical K5 members and returns the
-complete logical member set plus fixed expiry; three members create a 30-minute WATCH, the
-second qualifying WATCH or fourth member blocks every involved K5 at L2, and the exact third
-24-hour occurrence blocks K4 at L4 for 1800 seconds. API Heavy and requests missing account,
-fingerprint, or real K4/K5 do not observe this rule. A missing capability or corrupt previous
-state fails explicitly rather than silently resetting enforcement. Store keys and members are
-opaque keyed-HMAC references; raw account, IP, correlation, and fingerprint values never cross
-the boundary. The package includes the optional official Redis full-capability store;
-other backends continue through <code>FullCapabilityStoreInterface</code> or the
-existing fine-grained interfaces. Redis remains optional and is not the core
-abstraction.
+The base <code>CorrelationStoreInterface</code> keeps its existing signatures, while bounded
+distinct observations (device-cap, churn, dilution, and no-rotation spray) require the additive
+<code>BoundedCorrelationStoreInterface</code> even without a previous key secret. Its concrete
+implementation must establish the first window TTL atomically and must not refresh that TTL on
+later writes. During key-secret rotation, distinct observations use
+<code>BoundedCorrelationRotationStoreInterface</code>. WATCH requires
+<code>CorrelationRotationStoreInterface</code> only for a distinct Previous: Current is writable
+and Previous is read-only. Byte-identical WATCH keys perform one ordinary increment at the same
+caller time, without double counting, an extra capability requirement in the pipeline, or
+refreshing an active TTL (DEC-052). DISTINCT rotation keeps its existing current-secret bridge
+and read-only Previous contract (at distinct physical keys, observing a Previous member causes
+no logical growth or Previous-TTL refresh while permitted Current carry-forward may populate
+Current within the cap; active aliased Previous sets remain strictly read-only); bridge TTL is
+capped by the previous remaining TTL. Bounded device-cap windows are 900 seconds with caps of
+10 members per account+IP scope (optional, derived in `EvaluationPipeline` from K4 and K1
+anchors when an account is present) and 50 IP-scope members (observed on non-`P`-lane
+requests with a fingerprint); spray, churn, and dilution are capped at 5, 3, and 6.
+Without rotation, duplicates are admitted without mutation or TTL refresh, while new members at
+a cap are rejected without set growth. Policies declaring
+<code>PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT</code> (such as the official Login and OTP
+presets, or an opting-in custom policy) additionally require a snapshot capability on
+<code>checkOnly()</code> outside admission lane `P`. Their 600-second snapshot is capped at four
+canonical K5 members and returns the complete logical member set plus fixed expiry; three
+members create a 30-minute WATCH, and the second qualifying WATCH or fourth member qualifies
+the window into an account-scoped candidate (`occurrenceSnapshot.added === true` for a new
+retained occurrence includes all involved snapshot K5s plus any absent current non-ephemeral K5
+at L2; `added === false`—whether a repeated same-window qualification or a new occurrence
+rejected because the 3-member set is full—preserves historical K5 TTLs and includes only the
+current non-ephemeral K5), and whenever the retained 24-hour occurrence count reaches
+<code>count &gt;= 3</code> (never at 1 or 2), the candidate upgrades to <code>HARD_BLOCK</code>
+K4 at L4 for 1800 seconds (a subsequent eligible pre-check after an earlier 1800-second block
+expires can again produce an L4 candidate while the 86400-second window retains count 3;
+distinct from active-block fail-fast and never timer-triggered). On admission lane `U`, the
+bounded observations are retained, but `finalizeDecision()` filters out purely account-scoped
+candidates (so this distributed-account candidate does not publish K5/K4 blocks or return K4
+L4 on `U`; other eligible device-scoped candidates on `U` remain governed by
+`DECISION_MATRIX.md` §12); on `lane === null`
+(retained S0 posture), the candidate participates in normal aggregation and eligible publication
+(distinct from guaranteed persistent save under DEC-029/DEC-051).
+<code>API_OVERUSE</code>, admission lane `P`, and requests missing account, fingerprint, or real
+K4/K5 do not observe this rule. A missing capability or corrupt previous state fails explicitly
+rather than silently resetting enforcement. Store keys and members are opaque keyed-HMAC
+references; raw account, IP, correlation, and fingerprint values never cross the boundary. The
+package includes the optional official Redis full-capability store; other backends continue
+through <code>FullCapabilityStoreInterface</code> or the existing fine-grained interfaces. Redis
+remains optional and is not the core abstraction.
 
 The snapshot operation is part of the pre-check lifecycle: <code>checkOnly()</code> does not
 record a success or failure, but it may update bounded distributed-correlation state. A later
@@ -722,11 +744,19 @@ is a separate DEC-007 lifecycle capability; it requires K4, monotonic positive
 K4 thresholds, fail-closed semantics, and lifecycle-capable storage regardless
 of the policy's name.
 
-A custom policy's thresholds set only its score-derived decision. They do not disable the budget, the
-correlation rules or the fixed anti-equilibrium gate (three prior `SOFT_BLOCK` events within six hours), and
-they do not give an exact number of attempts before `HARD_BLOCK`; a `checkOnly` answered with `SOFT_BLOCK`
-counts toward the gate. See [Policies §6](../POLICIES.md#changing-thresholds-and-what-they-do-not-control)
-and the worked example in [Policies, Anti-Equilibrium Gate](../POLICIES.md#anti-equilibrium-gate).
+A custom policy's thresholds set only its score-derived decision. For eligible policies (those
+defining a non-null `BudgetConfig`, which authentication-related capabilities require; budgetless
+base policies are supported and do not read or record either Anti-Equilibrium watcher), changing
+thresholds does not disable the budget, the correlation rules, or the fixed Anti-Equilibrium gate
+(three prior `SOFT_BLOCK` events within six hours), and does not give an exact number of attempts
+before `HARD_BLOCK`; an eligible `checkOnly` (non-success command with a present account and
+non-null `BudgetConfig` reaching normal pipeline finalization) answered with `SOFT_BLOCK` counts
+toward the gate, whereas budgetless policies and early/degraded/admission/fallback returns that
+never reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (which is
+distinct from inferring that no earlier store write occurred or that a commit outcome is known
+after a runtime failure under DEC-015/DEC-051). See
+[Policies §6](../POLICIES.md#changing-thresholds-and-what-they-do-not-control) and the worked
+example in [Policies, Anti-Equilibrium Gate](../POLICIES.md#anti-equilibrium-gate).
 
 Backend-failure fallback is a separate typed DEC-011 concern from normal-runtime
 capabilities, declared through `FailureFallbackConfigurationProviderInterface`.

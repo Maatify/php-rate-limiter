@@ -457,15 +457,26 @@ The bounded correlation contract is additive and preserves the unchanged
 * The current and bridge TTLs are fixed and the bridge TTL cannot exceed the remaining
   previous-generation TTL. A missing capability, invalid TTL, invalid cap, missing previous
   TTL, over-cap state, or corrupt overlap fails explicitly; there is no unbounded fallback.
-* The device-cap window is 900 seconds, with a maximum of 10 distinct account members and
-  50 distinct IP-scope members. Rejected new members do not grow the set.
+* The device-cap window is 900 seconds, with a maximum of 10 distinct members per
+  account+IP scope (anchored by K4 and K1 when an account is present) and 50 distinct
+  IP-scope members. Rejected new members do not grow the set.
 
-The pipeline constructs one real current generation and at most one previous generation.
-It performs the bounded device-cap observation once before score evaluation. Ephemeral mode
-is a routing classification: it removes K3/K5 from normal scoring writes but never creates a
-synthetic fingerprint key, does not erase active blocks, continues K4/flood handling, and
-leaves bounded churn correlation available. In ephemeral mode, per-fingerprint dilution
-state and confirmation are not created.
+The pipeline constructs one real current generation and at most one previous generation
+(using instance-id material for K5 on lane-bearing admission calls when present, §5.1).
+When a device fingerprint is present and the request is not on admission lane `P`, the
+pipeline runs `EphemeralBucket::check()` before score evaluation—a mutating bounded
+observation of the IP scope and, when an account is present, the optional account+IP
+scope (derived by the pipeline from both K4 and K1 anchors; `EphemeralBucket` itself
+consumes opaque caller-supplied scopes, using `RedisFullCapabilityStore::addDeviceCapPairAt()`
+only for non-rotating two-scope Redis calls with a caller clock, and separate bounded
+operations otherwise; omitting the account+IP scope reports `accountDeviceCount = 0`).
+Admission lane `P` and fingerprint-less requests skip device-cap observation entirely. Ephemeral mode is a routing classification
+(not an independent enforcement decision or a synthetic persistent identity): it removes
+K3/K5 from normal scoring writes while keeping real enforcement keys, never creates a
+synthetic overflow key or separate overflow TTL, does not erase applicable active blocks,
+continues K4/flood handling, and leaves bounded churn correlation available when collective
+correlation applies. In ephemeral mode, per-fingerprint dilution state and confirmation are
+not created.
 
 #### 5.1.6 Rotation-Generation Invariant (No Overlapping Generations)
 
@@ -554,7 +565,7 @@ To prevent storage exhaustion and account poisoning:
 
 * Hard caps MUST exist on:
 
-  * New fingerprints per AccountID
+  * New fingerprints per (AccountID, IP prefix) scope (anchored by K4 and K1 when an account is present)
   * New fingerprints per IP prefix
 * Caps MUST be time-windowed and bounded
 * After cap is exceeded:
@@ -562,32 +573,47 @@ To prevent storage exhaustion and account poisoning:
   * DO NOT create new fingerprint keys
 * Route attempts to an **ephemeral device bucket**
 
-#### 7.3.1 Ephemeral Bucket Properties (LOCKED)
+#### 7.3.1 Ephemeral Routing Properties (LOCKED)
 
-Ephemeral bucket MUST:
+Ephemeral routing MUST:
 
-* Have TTL ≤ 30 minutes
+* Be driven by the fixed 900-second bounded device-cap observation (10 distinct members per
+  account+IP scope anchored by K4 and K1 when an account is present, 50 per IP scope) on
+  eligible requests (a fingerprint is present and the call is not on admission lane `P`),
+  with no synthetic overflow key or separate overflow TTL
 * NOT inherit historical **penalties**
-* NOT create persistent device identities / keys
-* Continue to accumulate **K4 (Account)** scoring and budget signals
-* Escalate **correlation signals** only (bounded sets/counters)
+* NOT create persistent device identities / keys (it is a routing classification, not an
+  independent enforcement decision)
+* Continue to accumulate **K4 (Account)** scoring and budget signals where applicable
+* Escalate **correlation signals** only (bounded sets/counters) where applicable
 * Use the real current/previous generation tuple when rotation is configured
 * Reject new members atomically at the cap; a known member remains admitted
 * Never use raw account, IP, correlation, or fingerprint values at the store boundary
 
 #### 7.3.2 Critical Safety Invariants (Anti “Ephemeral Ghost”)
 
-Ephemeral bucket MUST NOT be a bypass:
+Ephemeral routing MUST NOT be a bypass:
 
-1. **Active blocks are always enforced**
-  * Pre-attempt hard-block checks (K4/K5/K3/K1) MUST run **before** deciding to route to ephemeral.
-  * If a request presents a DeviceFP that is already under active `HARD_BLOCK` (K3/K5), that block MUST apply.
+1. **Applicable active blocks are checked first in normal pipeline evaluation**
+  * During normal pipeline evaluation, pre-attempt hard-block checks on the applicable real
+    enforcement keys (`EvaluationPipeline::checkActiveBlocks()`, respecting typed policy,
+    trust, and lane exclusions: `API_OVERUSE` checks K1/K2/K3 only, `TRUSTED_AUTHENTICATION`
+    skips K1 for trusted sessions, and admission lane `P` skips collective K1/K2/K3) MUST run
+    **before** deciding to route to ephemeral mode.
+  * If a request presents a DeviceFP (or lane-bearing K5 material) that is already under an
+    applicable active `HARD_BLOCK` (K3/K5), that block MUST apply.
+  * This invariant governs normal pipeline evaluation; degraded/fail-closed/guard paths in
+    `RateLimiterEngine` may short-circuit before normal store reads when the backend is
+    unavailable rather than promising shared-store block reads during an outage.
 
-2. **Ephemeral routing cannot “erase” a block**
-  * Ephemeral mode may avoid creating new keys, but MUST still consult existing active block state.
+2. **Ephemeral routing cannot “erase” an applicable block**
+  * Ephemeral mode avoids creating new K3/K5 score writes, but MUST still respect existing
+    applicable active block state in normal pipeline evaluation.
 
 3. **Ephemeral routing is scoped**
-  * Ephemeral applies per (IP_PREFIX, AccountID) context; it MUST NOT become a global “unknown device” bucket.
+  * Ephemeral routing applies to the current request's evaluation context (and its bounded
+    per-IP / optional per-account cap observations); it MUST NOT become a global synthetic
+    “unknown device” key or identity.
 
 ---
 
@@ -608,7 +634,8 @@ Device fingerprints accelerate suspicion; they do not define guilt.
 Device fingerprints are used to construct:
 
 * `IP_PREFIX + DeviceFP` (K3)
-* `AccountID + DeviceFP` (K5)
+* `AccountID + DeviceFP` (K5; on lane-bearing admission calls, K5 uses the device's
+  client-instance id material when present, falling back to `DeviceFP`, §5.1 / DEC-026)
 
 Rules:
 

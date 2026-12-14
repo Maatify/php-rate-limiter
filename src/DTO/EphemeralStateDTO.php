@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\DTO;
 
 /**
- * Reports whether a bounded device-cap observation rejected a new logical member.
+ * Routing classification returned by a mutating bounded device-cap observation.
+ *
+ * This DTO reports whether a new logical member was rejected at a device cap
+ * so the pipeline can route the request into ephemeral mode; it is not an
+ * independent enforcement decision and does not create a persistent identity.
  */
 final readonly class EphemeralStateDTO implements \JsonSerializable
 {
     /**
      * @param bool $isEphemeral Whether the request is routed through ephemeral mode.
-     * @param int $accountDeviceCount Distinct devices seen for the account/IP scope.
-     * @param int $ipDeviceCount Distinct devices seen for the IP scope.
+     * @param int $accountDeviceCount Bounded logical distinct device count for the optional account/IP scope, or `0` when that observation was omitted.
+     * @param int $ipDeviceCount Bounded logical distinct device count for the IP scope.
      */
     public function __construct(
         public bool $isEphemeral,

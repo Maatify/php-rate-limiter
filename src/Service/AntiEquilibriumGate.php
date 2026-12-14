@@ -8,7 +8,13 @@ use Maatify\RateLimiter\Repository\CorrelationStoreInterface;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
 /**
- * Tracks repeated soft blocks and escalates persistent account-level patterns.
+ * Tracks repeated `SOFT_BLOCK` events over a fixed 6-hour (`21600` s) window
+ * against a fixed threshold of `3` for an opaque caller-derived watcher key.
+ *
+ * Scope derivation (account watcher vs. K5-only device watcher), policy/budget
+ * eligibility, admission-lane rules, and enforcement decisions are owned by
+ * {@see EvaluationPipeline}; this service only increments and reads the opaque
+ * watcher keys supplied to it.
  */
 class AntiEquilibriumGate implements OwnedResources
 {

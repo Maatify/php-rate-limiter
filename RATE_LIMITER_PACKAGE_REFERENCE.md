@@ -480,7 +480,7 @@ eligible operational availability/transport/command failures into
 `BackendFailureException`; malformed state and invalid input retain their
 explicit package exception contracts.
 
-`RateLimiterEngine` selects the policy by the command's policy name. `EvaluationPipeline` resolves active blocks, identity-derived keys, scoring, correlation, budgets, decay, and final aggregation. Credential-spray and distributed-account correlation are observed during Login/OTP authentication pre-checks only; the later failure/success command does not observe the same lifecycle a second time. The distributed-account path uses a 600-second, four-member snapshot of canonical K5 keys, a 30-minute N-1 watch, and a 24-hour three-occurrence account gate. API Heavy and requests without the required account/device/K4/K5 inputs do not observe it. The integration boundaries provide the stateful primitives; the result is returned to the Host, which decides how to enforce it at its own transport or application boundary.
+`RateLimiterEngine` selects the policy by the command's policy name. `EvaluationPipeline` resolves applicable active blocks, identity-derived keys, scoring, correlation, budgets, decay, and final aggregation. Credential-spray (`PolicyCapabilityEnum::CREDENTIAL_SPRAY`, when collective correlation applies, i.e. `lane === null`) and distributed-account (`PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`, outside admission lane `P`) correlation are selected by typed policy capability—official Login and OTP presets are examples, not sole capability owners—and are observed during `checkOnly()` pre-checks only; the later failure/success command does not observe the same lifecycle a second time. The distributed-account path uses a 600-second, four-member bounded snapshot of canonical K5 keys, a 30-minute N-1 watch, and a 24-hour three-occurrence account gate to form an account-scoped candidate: `occurrenceSnapshot.added === true` (new retained occurrence) includes all snapshot K5s plus any absent current non-ephemeral K5 at L2, whereas `added === false` (repeated same-window qualification or new occurrence rejected at cap 3) preserves historical K5 TTLs and includes only the current non-ephemeral K5; retained occurrence `count >= 3` (never 1 or 2, never timer-triggered) upgrades the candidate to `HARD_BLOCK` K4 L4 (1800 s). On admission lane `U`, the bounded observations are retained but `finalizeDecision()` filters out purely account-scoped candidates (so this distributed-account candidate publishes no K5/K4 block and returns no K4 L4 on `U`; other eligible device-scoped candidates on `U` remain governed by `docs/DECISION_MATRIX.md` §12); on `lane === null` (retained S0 posture), the candidate participates in normal aggregation and eligible publication (distinct from guaranteed persistent save under DEC-029/DEC-051). `API_OVERUSE`, admission lane `P`, and requests without the required account/device/K4/K5 inputs do not observe it. The integration boundaries provide the stateful primitives; the result is returned to the Host, which decides how to enforce it at its own transport or application boundary.
 
 `HardBlockCycleStoreInterface::blockWithCycleTracking()` is required for the
 first persisted L2+ block. It atomically persists the Current block, classifies
@@ -653,16 +653,22 @@ promise for other Redis errors. DEC-051 replaces DEC-037 for this contract witho
 
 ## 3. Architectural Principles (Non-Negotiable)
 
-### 3.1 Multi-Signal Decisions (No Single-Signal Security)
-Decisions MUST never rely on a single signal (e.g., IP-only).
-The package combines:
+### 3.1 Multi-Signal Decisions (Scoped Single-Signal Boundaries)
+Multi-signal evaluation is the default model; source identity is never proven by IP alone
+and never triggers account-wide K4 punishment. The package combines:
 - IP scope
 - User-Agent
 - Device Fingerprint (confidence-aware)
 - Account Identifier
 - Correlation patterns
 
-This reduces false positives and improves detection of distributed attacks.
+This reduces false positives and improves detection of distributed attacks. Typed policy,
+trust, and admission-lane contracts (DEC-008, DEC-050, DEC-022) govern where shared-scope
+K1 enforcement applies: `API_OVERUSE` enforces K1 authoritatively (`docs/DECISION_MATRIX.md`
+§4.1), untrusted `CREDENTIAL_SPRAY` enforces K1 `HARD_BLOCK` under the retained S0 posture
+(`docs/DECISION_MATRIX.md` §5.1, §10.1), trusted sessions under `TRUSTED_AUTHENTICATION`
+treat K1 as advisory only, and admission lane `U` bounds unproven sources with non-persisted
+capacity `SOFT_BLOCK`s while lane `P` excludes collective K1/K2/K3 enforcement.
 
 ### 3.2 Device Awareness is Mandatory
 Device signals are foundational to fairness and attack detection:
@@ -683,15 +689,22 @@ Additionally, the design MUST include:
 
 Ladder, decay modifiers, budgets, and gates are locked in `docs/DECISION_MATRIX.md`.
 
-The anti-equilibrium gate is fixed: three prior actually-issued `SOFT_BLOCK` events within six hours
-escalate the next eligible `recordFailure` (the third event itself stays `SOFT_BLOCK`), and a `checkOnly`
-whose final decision is `SOFT_BLOCK` records an event like any non-success command. The account
-watcher and the K5-only device watcher are separate (DEC-026). Policy thresholds are one source of
-decisions: changing them does not disable the gate, the budget or the correlation rules, and does not
-give an exact attempt count before `HARD_BLOCK`. Details, the worked example and the customization
-guidance: [`docs/POLICIES.md`](docs/POLICIES.md#anti-equilibrium-gate) and
-[`docs/POLICIES.md` §6](docs/POLICIES.md#changing-thresholds-and-what-they-do-not-control); the
-canonical contract is `docs/DECISION_MATRIX.md` §2.5.
+The anti-equilibrium gate parameters are fixed: three prior actually-issued `SOFT_BLOCK` events
+within six hours escalate the next eligible `recordFailure` (the third event itself stays
+`SOFT_BLOCK`), and an eligible `checkOnly` whose normal pipeline final decision is `SOFT_BLOCK`
+records an event like any non-success command. Applicability is distinct from those fixed
+parameters: reading and recording require a present account and a non-null policy `BudgetConfig`
+(budgetless base policies are supported and do not read or record either watcher, while
+authentication-related capabilities retain their mandatory budget configuration at registration;
+early/degraded/admission/fallback returns that do not reach the pipeline's watcher-recording
+step do not invoke `recordSoftBlock()`, which is distinct from inferring no earlier store write
+or known commit outcome after a runtime failure under DEC-015/DEC-051). The account watcher and
+the K5-only device watcher are separate (DEC-026). Policy thresholds are one source of
+decisions: changing them does not disable the gate, the budget or the correlation rules for
+eligible policies, and does not give an exact attempt count before `HARD_BLOCK`. Details, the
+worked example and the customization guidance: [`docs/POLICIES.md`](docs/POLICIES.md#anti-equilibrium-gate)
+and [`docs/POLICIES.md` §6](docs/POLICIES.md#changing-thresholds-and-what-they-do-not-control);
+the canonical contract is `docs/DECISION_MATRIX.md` §2.5.
 
 Score-threshold `retryAfter` is the package-owned time until the current score
 decays below the threshold that ends the current decision class. `SOFT_BLOCK`
@@ -727,7 +740,10 @@ Device-related key creation MUST be capped and aggregated as defined in:
 - `docs/KEY_STRATEGY.md`
 - `docs/DEVICE_FINGERPRINT.md`
 
-Ephemeral routing must protect storage **without** bypassing active blocks.
+Ephemeral routing is a routing classification (not an independent enforcement decision or
+synthetic persistent identity/TTL) driven by the 900-second bounded device-cap observation on
+eligible non-`P`-lane requests with a fingerprint; it protects storage **without** bypassing
+applicable active-block checks on real enforcement keys during normal pipeline evaluation.
 
 ### 3.6 Explicit Failure Behavior (No Silent Bypass, No Kill-Switch)
 Failure behavior MUST be explicit, observable, and bounded.
@@ -749,8 +765,14 @@ It is an **aggregation candidate only**:
 - An active budget MUST NOT short-circuit the pipeline before the stronger decision is evaluated.
 - The locked aggregation rule stays `HARD_BLOCK > SOFT_BLOCK > ALLOW`.
 - An active budget MUST NOT hide a `K4`/`K5`/Correlation `HARD_BLOCK`.
-- Decision class wins before level or duration; level, duration, `retryAfter`, and
-  persistence are resolved only among candidates in the winning class.
+- Decision class wins before level or duration; `blockLevel`, duration, and `retryAfter`
+  are resolved only among candidates in the winning class. Ordinary block publication persists
+  winning-class candidates only, with two scope-specific exceptions in `finalizeDecision()`:
+  `API_OVERUSE` policies persist all scope-specific candidates across classes, and
+  `trusted_advisory:*` candidates are persisted separately regardless of the final decision
+  (including `ALLOW`). Returning a decision is distinct from guaranteed cross-store save
+  (DEC-029 bounded K4 publication deferral/recomputation, DEC-051 single-store overlay commit
+  boundaries, and no cross-store atomicity across separately composed stores).
 - A budget `SOFT_BLOCK` MUST NOT upgrade or contribute properties to a winning
   `HARD_BLOCK`, directly or indirectly.
 - On `recordFailure`, Anti-Equilibrium reads only soft events from prior requests before
@@ -947,36 +969,49 @@ runtime dependency.
 - Drivers must be interchangeable without changing Engine logic
 - Drivers provide the atomic, no-extension primitives required by budget owner-safety (§4.8)
 
-For credential-spray key rotation, `CorrelationRotationStoreInterface` is an additive
-capability over the unchanged `CorrelationStoreInterface`. The no-rotation path needs
-only the base contract. The rotation primitives are atomic inside the concrete store:
-they write the current generation, read the previous generation without modifying its
-members or TTL, and use `previous cardinality + bridge cardinality` for the active
-spray window. A current-only fallback is forbidden; a missing capability remains an
-explicit capability/contract exception, and malformed or corrupt previous state remains
-an explicit package/state exception. Neither enters score-runtime circuit or bounded
-fallback semantics; only an explicitly typed operational backend failure enters that
-DEC-015 score failure path. The bridge is
-current-secret-only, fixed-TTL, and capped by the previous remaining TTL. The core
-package provides an optional Redis implementation through its command-executor
-boundary; Redis remains optional and the physical key layout is internal rather
-than a consumer contract.
-
-Bounded device-cap, churn, dilution, and spray distinct state uses the additive
-`BoundedCorrelationStoreInterface`; a current/previous observation requires
-`BoundedCorrelationRotationStoreInterface`. Distributed-account device windows additionally
-require `BoundedCorrelationSnapshotStoreInterface`, or
+For rotated WATCH state and the legacy credential-spray rotation primitives,
+`CorrelationRotationStoreInterface` is an additive capability over the unchanged
+`CorrelationStoreInterface` (byte-identical WATCH keys delegate to one ordinary WATCH
+increment without requiring the rotation interface, DEC-052). Bounded distinct observations—
+device-cap, churn, dilution, and no-rotation credential spray—require the additive
+`BoundedCorrelationStoreInterface` even without a previous generation (base
+`CorrelationStoreInterface` alone is not sufficient for bounded distinct state); a
+current/previous distinct observation requires `BoundedCorrelationRotationStoreInterface`.
+Distributed-account device windows (for policies declaring
+`PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`) additionally require
+`BoundedCorrelationSnapshotStoreInterface`, or
 `BoundedCorrelationSnapshotRotationStoreInterface` when a previous generation is active.
-The snapshot returns `count`, `accepted`, `added`, complete logical `members`, and fixed
-`expiresAt`; duplicates are accepted without being added, while new members at the cap are
-rejected without set growth. The pipeline validates malformed snapshots fail-closed before
-using the members as direct K5 enforcement keys. The distributed window is 600 seconds with
-a cap of four; its occurrence state is account-only, 86400 seconds, and capped at three.
-Rotation writes current state only, reads previous state without mutation, and uses a bridge
-whose TTL cannot exceed the remaining previous TTL. Corrupt or over-cap state and missing
-capabilities fail explicitly. All keys and members are opaque purpose/version/environment-
-separated HMAC references; raw account, IP, correlation, and fingerprint values do not cross
-the store boundary.
+
+The rotation primitives are atomic inside the concrete store: they write only current-generation
+state, read the previous generation without modifying its members or TTL, and use
+`previous cardinality + bridge cardinality` for active rotated windows. Without rotation, a
+duplicate is accepted without mutation or TTL refresh; with rotation at distinct physical keys,
+a member already known in Previous produces no logical growth or Previous-TTL refresh while
+permitted Current carry-forward may populate Current within the logical cap, whereas an active
+aliased Previous set stays strictly read-only (Unit 20 / D69–D70). A current-only fallback is
+forbidden; a missing capability remains an explicit capability/contract exception, and malformed
+or corrupt previous state remains an explicit package/state exception. Neither enters
+score-runtime circuit or bounded fallback semantics; only an explicitly typed operational
+backend failure enters that DEC-015 score failure path. The bridge is current-secret-only,
+fixed-TTL, and capped by the previous remaining TTL. The core package provides an optional Redis
+implementation through its command-executor boundary; Redis remains optional and the physical
+key layout is internal rather than a consumer contract.
+
+The distributed-account snapshot returns `count`, `accepted`, `added`, complete logical
+`members`, and fixed `expiresAt`; duplicates are accepted without being added, while new
+members at the cap are rejected without set growth. The pipeline validates malformed snapshots
+fail-closed (`BoundedCorrelationResultValidator`) before using the members as direct K5
+enforcement keys. The distributed window is 600 seconds with a cap of four; its occurrence
+state is account-only, 86400 seconds, and capped at three (`added === true` includes all
+snapshot K5s plus any absent current non-ephemeral K5 at L2; `added === false`—whether from a
+repeated same-window qualification or a new occurrence rejected at cap 3—preserves historical
+K5 TTLs and includes only the current non-ephemeral K5; retained occurrence `count >= 3`
+upgrades the candidate to `HARD_BLOCK` K4 L4; on admission lane `U` observations are retained
+but the purely account-scoped candidate is filtered out before publication, while `lane === null`
+follows normal aggregation and eligible publication boundaries). Corrupt or over-cap state and
+missing capabilities fail explicitly.
+All keys and members are opaque purpose/version/environment-separated HMAC references; raw
+account, IP, correlation, and fingerprint values do not cross the store boundary.
 
 ### 4.8 Budget Owner-Safety — Storage Boundaries
 

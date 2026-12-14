@@ -276,8 +276,18 @@ class EvaluationPipeline
     /**
      * Evaluate a command and return the winning allow or block decision.
      *
-     * Normal candidates are aggregated before budget enforcement, and only
-     * winning candidates are persisted as blocks.
+     * Normal candidates are aggregated by decision class before budget enforcement,
+     * and `blockLevel`/`retryAfter` are resolved only among candidates in the
+     * winning class (budget `SOFT_BLOCK` never contributes to `HARD_BLOCK` and
+     * never uses hard-block persistence). Ordinary block publication persists
+     * winning-class candidates only, with two scope-specific exceptions in
+     * `finalizeDecision()`: `API_OVERUSE` policies persist all scope-specific
+     * candidates across classes (`$persistAllCandidates = true`), and
+     * `trusted_advisory:*` candidates are persisted separately regardless of the
+     * final decision (including `ALLOW`). Returning a decision does not by itself
+     * prove persistent save across stores (DEC-029 bounded K4 publication
+     * deferral/drop, DEC-051 overlay commit boundaries, and no cross-store
+     * atomicity across separately composed stores).
      *
      * The optional admission lane is a call parameter, never object state.
      * `null` is today's behaviour, byte for byte, and ignores any instance id
@@ -2499,7 +2509,10 @@ class EvaluationPipeline
     }
 
     /**
-     * Persists the blocks of the winning candidates.
+     * Persists candidate blocks for the winning decision class, or for all passed
+     * candidates when `$persistAllCandidates` is `true` (`API_OVERUSE` scope-specific
+     * persistence) or `$winningClass` is `null` (`trusted_advisory:*` persistence,
+     * including when the final decision is `ALLOW`).
      *
      * DEC-029: the K4 punishment publication behind the DEC-007 generation
      * fence makes at most PUBLICATION_ATTEMPTS calls and reads the coherent
@@ -2521,11 +2534,11 @@ class EvaluationPipeline
      *   longer carries a K4 block. The caller recomputes its decision without
      *   the K4 contribution.
      *
-     * Remaining winning blocks are attempted for persistence (written directly
-     * on sequential stores, or staged in the overlay for final commit inside
-     * `transactRequest()` under DEC-051); actual persistence, malformed-state,
-     * or backend errors still propagate, distinct from DEC-029 bounded K4
-     * publication conflicts. The K4 mutation exhaustion
+     * Remaining eligible blocks in the selected candidate set are attempted for
+     * persistence (written directly on sequential stores, or staged in the overlay
+     * for final commit inside `transactRequest()` under DEC-051); actual persistence,
+     * malformed-state, or backend errors still propagate, distinct from DEC-029
+     * bounded K4 publication conflicts. The K4 mutation exhaustion
      * (`RateLimitConcurrencyException` before any K4 or K5 write) is not here.
      *
      * @param list<array{decision: string, level: int, retryAfter: int, source: string, persistence: list<array{key: string, previousKey: ?string, level: int, duration: int, retryAfter: int}>, scopes: list<string>}> $candidates
