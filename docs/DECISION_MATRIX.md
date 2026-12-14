@@ -95,14 +95,17 @@ Evaluation order is **strict and non-negotiable**:
 5. On failure, process **all** score, correlation, and eligible budget updates
    (`recordFailure` MUST continue even while `BudgetActive`).
 6. Apply the OTP **Recovery Collision Guard** if the exact transition qualifies.
-7. On `recordFailure`, evaluate Anti-Equilibrium escalation using **only** soft-block
-   events recorded by prior requests, per source scope (§2.5.3). If at least 3 prior
+7. On `recordFailure`, when the request carries an account and the policy defines a
+   non-null `BudgetConfig` (budgetless base policies do not read or record either
+   watcher), evaluate Anti-Equilibrium escalation using **only** soft-block events
+   recorded by prior requests, per source scope (§2.5.3). If at least 3 prior
    actually-issued account-scoped `SOFT_BLOCK` events exist within 6 hours, add an
-   Anti-Equilibrium `HARD_BLOCK(Account)` candidate (K4) at minimum L2. If at least 3
-   prior actually-issued device-scoped (K5-only) `SOFT_BLOCK` events exist within 6 hours
-   for the same account and device, add an Anti-Equilibrium `HARD_BLOCK` candidate on that
-   account + device (K5) at minimum L2. Device-scoped events never count as account
-   evidence. The current request MUST NOT count toward either prerequisite.
+   Anti-Equilibrium `HARD_BLOCK(Account)` candidate (K4) at minimum L2. If the device
+   watcher is also eligible (§2.5.3) and at least 3 prior actually-issued device-scoped
+   (K5-only) `SOFT_BLOCK` events exist within 6 hours for the same account and device,
+   add an Anti-Equilibrium `HARD_BLOCK` candidate on that account + device (K5) at
+   minimum L2. Device-scoped events never count as account evidence. The current
+   request MUST NOT count toward either prerequisite.
 8. Resolve the normal, Recovery Guard, and Anti-Equilibrium candidate class.
    If any `HARD_BLOCK` candidate exists, the budget `SOFT_BLOCK` is ineligible and
    budget cooldown MUST NOT be acquired.
@@ -116,8 +119,12 @@ Evaluation order is **strict and non-negotiable**:
 
    Then resolve the highest level and longest duration **only among candidates in the
    winning class**.
-11. After final aggregation, if and only if the final issued decision is `SOFT_BLOCK`,
-    record exactly one Anti-Equilibrium soft event for future requests. A current
+11. After final aggregation, if and only if the request is a non-success command with
+    a present account and a non-null `BudgetConfig` whose normal pipeline final
+    decision is `SOFT_BLOCK`, record exactly one Anti-Equilibrium soft event (on the
+    eligible device watcher or the account watcher per §2.5.3) for future requests.
+    Budgetless policies, `ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback
+    returns that do not reach normal pipeline finalization record nothing. A current
     request MUST NOT record a soft event and then read that same event to become hard.
 
 **The budget is a decision candidate, not a fail-fast gate.** An active budget MUST NOT
@@ -129,14 +136,21 @@ short-circuit stages 4–6. Normative budget behavior is defined in §2.4, §2.5
 
 ### 2.1 Pre-Attempt Hard Block Check
 
-| Condition                      | Key | Decision   |
-| ------------------------------ | --- | ---------- |
-| Active block on account        | K4  | HARD_BLOCK |
-| Active block on account+device | K5  | HARD_BLOCK |
-| Active block on device         | K3  | HARD_BLOCK |
-| Active block on IP / IP prefix | K1  | HARD_BLOCK |
+During normal pipeline evaluation (`EvaluationPipeline::checkActiveBlocks()`), active
+hard blocks on the applicable real keys are checked before scoring or ephemeral routing:
 
-**Invariant:** Safety-valves (ephemeral routing, degraded mode, etc.) MUST NOT bypass this step.
+| Condition                      | Key | Decision   | Applicability |
+| ------------------------------ | --- | ---------- | ------------- |
+| Active block on account        | K4  | HARD_BLOCK | Skipped on `API_OVERUSE` |
+| Active block on account+device | K5  | HARD_BLOCK | Skipped on `API_OVERUSE` |
+| Active block on device         | K3  | HARD_BLOCK | Skipped on admission lane `P` |
+| Active block on IP / IP prefix | K1  | HARD_BLOCK | Skipped for trusted sessions under `TRUSTED_AUTHENTICATION` and on admission lane `P` |
+
+**Invariant:** Within normal pipeline evaluation, ephemeral routing MUST NOT bypass
+applicable active-block checks (`DEVICE_FINGERPRINT.md` §7.3.2). Early/degraded/guard
+paths in `RateLimiterEngine` (circuit-open fail-closed/fallback, re-entry guard, or
+admission gate refusals) may short-circuit before normal pipeline store reads rather than
+promising shared-store block reads during an outage.
 
 ---
 
@@ -354,10 +368,12 @@ To prevent mathematically planned “low-and-slow” equilibrium:
 
 #### 2.5.1 Read / Escalation
 
-On the current `recordFailure`, and **before budget cooldown acquisition**, read only
-Anti-Equilibrium soft events from **prior requests** for the same `AccountID` and the same
-policy flow. Only account-scoped events are recorded there; device-scoped events have their
-own watcher and escalation (§2.5.3).
+On the current `recordFailure`, when the request carries an account and the policy defines
+a non-null `BudgetConfig` (budgetless base policies do not read or record either watcher),
+and **before budget cooldown acquisition**, read only Anti-Equilibrium soft events from
+**prior requests** for the same `AccountID` and the same policy flow. Only account-scoped
+events are recorded there; device-scoped events have their own watcher and escalation
+(§2.5.3).
 
 If **≥ 3 actually-issued `SOFT_BLOCK` events within 6 hours** exist in that prior
 history:
@@ -373,9 +389,12 @@ cannot be bypassed by a budget soft. Login and OTP histories are independent.
 
 #### 2.5.2 Write / Record
 
-After final aggregation, if and only if the final issued decision is `SOFT_BLOCK`,
-record exactly one Anti-Equilibrium event, on the watcher selected by its source scope
-(§2.5.3). This event affects future requests only.
+After final aggregation, if and only if the request is a non-success command with a
+present account and a non-null `BudgetConfig` whose normal pipeline final decision is
+`SOFT_BLOCK`, record exactly one Anti-Equilibrium event, on the watcher selected by its
+source scope (§2.5.3). This event affects future requests only. Budgetless policies,
+`ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback returns record no
+Anti-Equilibrium soft event.
 
 The third `SOFT_BLOCK` remains a `SOFT_BLOCK`; recording it MUST NOT turn that same
 request into `HARD_BLOCK`. A request whose final decision is `ALLOW` or `HARD_BLOCK`
@@ -702,10 +721,17 @@ Operational contract:
 * A qualifying device snapshot contributes exactly one account-only occurrence member derived
   from that snapshot's fixed expiry. The occurrence window is 86400 seconds and is capped at
   three members; rejected overflow does not create a fourth member.
-* Exactly the third occurrence adds HARD_BLOCK K4 at L4 for 1800 seconds. There is no K4
-  escalation at occurrence N-1.
-* Login and OTP `checkOnly()` are the only observation path. API Heavy, missing account or
-  fingerprint, and missing real K4/K5 do not observe this rule or require its capability.
+* When the retained occurrence count reaches `count >= 3` (never at occurrence 1 or 2, i.e.,
+  `N-1`), a qualifying observation adds `HARD_BLOCK` K4 at L4 for 1800 seconds. Because the
+  fixed 86400-second occurrence window retains `count = 3` at its cap, a subsequent eligible
+  pre-check evaluation after the initial 1800-second K4 block expires can again produce
+  `HARD_BLOCK` K4 at L4 (distinct from active-block fail-fast while the block is still live,
+  and never an automatic timer-triggered decision).
+* Any policy declaring `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as the official
+  Login and OTP presets, or an opting-in custom policy) observes this rule on `checkOnly()`
+  outside admission lane `P` when an account, a fingerprint, and real K4/K5 keys are present.
+  `API_OVERUSE`, admission lane `P`, missing account or fingerprint, and missing real K4/K5
+  do not observe this rule or require its capability.
 * During rotation, the previous device set is read-only, new logical members belong to the
   current generation and bridge, and the bridge expiry is bounded by the previous expiry.
   Outer-only, fingerprint-only, and both-rotated inputs use one coordinated pair; no
@@ -916,7 +942,7 @@ HARD_BLOCK > SOFT_BLOCK > ALLOW
 * First select the winning decision class. A `HARD_BLOCK` from normal scoring,
   anti-equilibrium, recovery, or correlation always wins over a budget `SOFT_BLOCK`.
 * Lower-ranked candidates MUST NOT contribute `blockLevel`, duration, `retryAfter`,
-  persistence, or any other decision property to the winning class.
+  or any other winning-class decision property to the winning class.
 
 If multiple blocks apply:
 
@@ -925,7 +951,28 @@ If multiple blocks apply:
   `retryAfter` applicable to that class.
 
 Therefore, a budget `SOFT_BLOCK` can never upgrade a `HARD_BLOCK` level or duration,
-and a lower-ranked `SOFT_BLOCK` cannot affect a winning `HARD_BLOCK`'s persistence.
+never uses hard-block persistence (`RateLimitStoreInterface::block()`), and cannot affect
+a winning `HARD_BLOCK`'s persistence.
+
+**Decision aggregation vs. scope-specific block publication:**
+
+* **Ordinary publication:** `EvaluationPipeline::finalizeDecision()` persists blocks for
+  candidates in the winning decision class only.
+* **`API_OVERUSE` scope-specific publication:** for policies declaring
+  `PolicyCapabilityEnum::API_OVERUSE`, `finalizeDecision()` passes
+  `$persistAllCandidates = true` so scope-specific candidates across classes are persisted
+  for their own scopes (§4.1), while the returned `decision`, `blockLevel`, and `retryAfter`
+  still come from winning-class aggregation only.
+* **Trusted advisory publication:** `trusted_advisory:*` candidates (such as K1 spray state
+  for a trusted session under `TRUSTED_AUTHENTICATION`, §5.1) are excluded from the
+  decision candidates for the trusted caller and persisted separately regardless of the
+  final decision—including when the trusted request returns `ALLOW`—so untrusted traffic
+  remains protected.
+* **Returned decision vs. persistent save:** returning a decision does not guarantee
+  universal cross-store persistence or atomicity: K4 publication behind the DEC-007 fence
+  follows DEC-029 bounded deferral/recomputation (`k4_publication_deferred` or dropped K4),
+  single-store request-atomic saves follow DEC-051 overlay commit/conflict boundaries, and
+  separately composed stores retain their own per-store save semantics.
 
 Account safety always overrides IP convenience.
 
@@ -1040,7 +1087,13 @@ No new Anti-Equilibrium soft event recorded
 
 ## 10. Guarantees
 
-* No decision is based on a single signal
+* Multi-signal evaluation is the default model; source identity is never proven by IP alone
+  and never triggers account-wide K4 punishment, while typed policy/trust/lane contracts
+  govern where shared-scope K1 enforcement is authoritative (`API_OVERUSE` K1 L3, §4.1;
+  untrusted `CREDENTIAL_SPRAY` K1 `HARD_BLOCK` under retained S0 posture per DEC-050, §5.1
+  and §10.1), where K1 is advisory only (trusted sessions under `TRUSTED_AUTHENTICATION`),
+  and where source capacity is a non-persisted `SOFT_BLOCK` (admission lane `U` under
+  DEC-022/§12; lane `P` excludes collective K1/K2/K3)
 * Remote permanent account lockout via budget-only rules is impossible
 * Budget epochs cannot be extended (“no renewable 24h prisons”)
 * An active budget never hides a stronger score/correlation `HARD_BLOCK`
@@ -1050,9 +1103,11 @@ No new Anti-Equilibrium soft event recorded
 * Device rotation does not reset account memory
 * K4 budget / K5 micro-cap counters are never merged with `max(v1.count, v2.count)` across
   key rotation (`KEY_STRATEGY.md` §4.3.1)
-* IP-only blocking is never final (a source capacity refusal of a policy that opts into the
+* IP-only signals are never account-wide punishment and are advisory for trusted sessions
+  under `TRUSTED_AUTHENTICATION` (a source capacity refusal of a policy that opts into the
   admission reservation is a non-persisted capacity bound, not a block: §12, `KEY_STRATEGY.md` §2,
-  DEC-022)
+  DEC-022); untrusted shared-scope K1 enforcement under non-admission/retained S0 posture
+  remains bounded by §10.1 and DEC-050, and `API_OVERUSE` enforces K1 per §4.1
 * Device awareness is mandatory
 * Progressive escalation with persistence
 * Deterministic and atomic behavior

@@ -30,14 +30,23 @@ Keys are **security primitives**, not implementation details.
 
 ## 2. Core Principles (Non-Negotiable)
 
-* No single-signal key may determine a final decision
-* IP-only keys are advisory, never final
+* Multi-signal evaluation is the default model; source identity is never proven by IP alone
+  and never triggers account-wide K4 punishment
+* Shared-scope IP-only keys (K1) are governed by typed policy, trust, and admission-lane
+  contracts (DEC-008, DEC-050):
+  * For trusted sessions under `PolicyCapabilityEnum::TRUSTED_AUTHENTICATION`, K1 is
+    advisory only (K1 state remains stored for untrusted traffic, `DECISION_MATRIX.md` §5.1).
+  * For policies declaring `PolicyCapabilityEnum::API_OVERUSE`, K1 is an authoritative
+    enforced scope (`DECISION_MATRIX.md` §4.1).
+  * For untrusted traffic under non-admission policies (and closed-fence permit-less
+    requests, retained S0 posture per DEC-050), `CREDENTIAL_SPRAY` K1 `HARD_BLOCK` and
+    shared-scope K1 active blocks remain enforced (`DECISION_MATRIX.md` §5.1, §10.1).
   * Amendment under DEC-022 (2026-10-20), for a policy that opts into the admission reservation
     (DEC-024) only: the **source** (an IPv4 address or an IPv6 `/64`) may bound unproven traffic as a
     per-window **capacity** (the source capacity, the net failure cap and the cross-account
     proven-door cap of DEC-034, `DECISION_MATRIX.md` §12). It never identifies anyone, never persists,
-    never escalates and never blocks: a refusal is a non-persisted `SOFT_BLOCK`. For identity the
-    source stays advisory, as above
+    never escalates and never blocks: a refusal is a non-persisted `SOFT_BLOCK` (and lane `P`
+    excludes collective K1/K2/K3 enforcement). For identity the source stays advisory, as above
 * Device-aware keys are preferred whenever available
 * Account-scoped keys are mandatory for authentication flows
 * Keys must be deterministic and stable
@@ -90,9 +99,11 @@ scopes do not participate. These activation thresholds do not use the general
 `N-1` WATCH rule: `1/2`, `3/4`, and `7/8` are not decisions or enforcement
 states.
 
-The only participants are eligible Login/OTP `checkOnly()` credential-spray
-observations and requests with a fingerprint entering the bounded churn or
-dilution path. IPv4 never creates this hierarchy state.
+The only participants are eligible `checkOnly()` observations for policies declaring
+`PolicyCapabilityEnum::CREDENTIAL_SPRAY` (such as the official Login and OTP presets, or
+an opting-in custom policy) when collective correlation applies (`lane === null`), and
+requests with a fingerprint entering the bounded churn or dilution path when collective
+correlation applies. IPv4 never creates this hierarchy state.
 
 `/48`, `/40`, and `/32` MUST NOT be represented as K1 enforcement keys. They
 have no score, block, level, retry-after, or `PenaltyLadder` state. Spray and
@@ -566,26 +577,39 @@ interface BoundedCorrelationRotationStoreInterface
 ```
 
 `BoundedDistinctResultDTO` returns the logical distinct count and whether the observed member
-was accepted. A duplicate is accepted without mutation. A new member is accepted only when
-the logical count is below the cap; a new member at the cap is rejected without growing the
-set. The concrete operation is atomic, uses fixed TTLs without refresh, and fails on invalid
-TTL/cap, missing TTL, malformed over-cap state, or bridge overlap.
+was accepted. Without rotation, a duplicate is accepted without mutation or TTL refresh; a new
+member is accepted only when the logical count is below the cap, and a new member at the cap is
+rejected without growing the set. The concrete operation is atomic, uses fixed TTLs without
+refresh, and fails on invalid TTL/cap, missing TTL, malformed over-cap state, or bridge overlap.
 
 The rotation operation writes only current state, reads the previous set read-only, and uses
-current-secret bridge members for new logical members. The bridge TTL is capped by the
-remaining previous TTL. If current and previous physical keys alias (a fingerprint-secret rotation
-without a key-secret rotation), the aliased set is the previous set and stays read-only: a member
-known in either form (current or previous) is deduplicated without any write, and a new member is
-written to the bridge, never to the aliased set; the logical count is previous plus bridge.
-The pipeline supports only one current and one previous generation and requires the additive
-rotation capability; current-only fallback is forbidden.
+current-secret bridge members for new logical members. When current and previous physical keys
+are distinct, observing a member already known in the previous set produces no logical set
+growth and no previous-TTL refresh, while permitted Current carry-forward may write the member
+into the distinct current generation without exceeding the logical cap (Unit 20 / D69–D70).
+The bridge TTL is capped by the remaining previous TTL. If current and previous physical keys
+alias (a fingerprint-secret rotation without a key-secret rotation), the aliased set is the
+previous set and stays read-only: a member known in either form (current or previous) is
+deduplicated without any write, and a new member is written to the bridge, never to the aliased
+set; the logical count is previous plus bridge. The pipeline supports only one current and one
+previous generation and requires the additive rotation capability; current-only fallback is
+forbidden.
 
 The fixed device-cap contract is 900 seconds, maximum 10 distinct members per account scope
-and 50 per IP scope. Ephemeral overflow is routing state, not a synthetic identity: the
-pipeline keeps real current/previous enforcement keys, removes only K3/K5 scoring writes for
-the overflow request, continues K4/flood handling, and retains bounded churn detection. An
+(observed only when an account is present; omitted account observation reports
+`accountDeviceCount = 0`) and 50 per IP scope. `EvaluationPipeline` invokes this mutating
+observation only when a device fingerprint is present and the request is not on admission
+lane `P` (using `RedisFullCapabilityStore::addDeviceCapPairAt()` conditionally for non-rotating
+two-scope Redis calls with a caller clock, and separate bounded operations otherwise—not a
+universal pair-atomicity or single-physical-read guarantee). Ephemeral overflow is routing
+state (not an independent enforcement decision or a synthetic identity): the pipeline keeps
+real current/previous enforcement keys (including lane-bearing K5 instance-id material where
+applicable), checks applicable active blocks first during normal pipeline evaluation, removes
+only K3/K5 scoring writes for the overflow request, continues K4/flood handling where
+applicable, and retains bounded churn detection when collective correlation applies. An
 overflow request may receive the active flood decision, but it cannot persist new K5 score or
-block state. It does not create per-request keys or durable overflow identities.
+block state. It does not create per-request keys, a synthetic overflow key/TTL, or durable
+overflow identities.
 
 **Time authority (#153 phase 2, DEC-016 application note).** Bounded, distinct,
 watch, and bridge state record a logical `expiresAt` equal to the caller's time
@@ -599,9 +623,11 @@ deleted.
 
 #### 4.3.6 Distributed Account Attack Snapshots
 
-Login and OTP `checkOnly()` requests with an account, a device fingerprint, and real K4/K5
-keys observe a separate distributed-device window. The window is 600 seconds and admits at
-most four logical K5 members. The additive snapshot capabilities are:
+Policies declaring `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT` (such as the official Login
+and OTP presets, or an opting-in custom policy) observe a separate distributed-device window
+on `checkOnly()` outside admission lane `P` when an account, a device fingerprint, and real
+K4/K5 keys are present. The window is 600 seconds and admits at most four logical K5 members.
+The additive snapshot capabilities are:
 
 ```php
 interface BoundedCorrelationSnapshotStoreInterface extends BoundedCorrelationStoreInterface
@@ -629,21 +655,30 @@ fail-closed for malformed counts, duplicate or unknown members, inconsistent fla
 invalid expiry. Snapshot members are the canonical opaque K5 enforcement keys, so no extra
 HMAC layer or raw account, fingerprint, or IP value crosses the store boundary.
 
-Three members create a 30-minute distributed WATCH marker; the second qualifying three-
-member observation or the fourth member produces HARD_BLOCK L2 for every K5 in the complete
-snapshot. K4 is not blocked by the first occurrence. A qualifying snapshot creates one
+Three members create a 30-minute distributed WATCH marker; the second qualifying three-member
+observation or the fourth member qualifies the window. A qualifying snapshot creates one
 account-only occurrence member derived from the fixed device-window expiry in an 86400-second
-window capped at three occurrences. The exact third occurrence produces HARD_BLOCK L4 on K4
-for 1800 seconds; the first two occurrences do not.
+window capped at three occurrences. On the first qualification of a logical device window
+(`occurrenceSnapshot.added === true`), every K5 in the complete bounded snapshot is persisted
+at `HARD_BLOCK` L2 (plus the current non-ephemeral K5 if absent from the snapshot); on a later
+same-window qualification (`occurrenceSnapshot.added === false`), historical K5 TTLs are
+preserved and only the current non-ephemeral K5 is refreshed (an ephemeral request persists no
+new K5 block). K4 is not blocked at occurrence 1 or 2 (`N-1`). Whenever the retained occurrence
+count is `count >= 3`, a qualifying pre-check observation adds `HARD_BLOCK` L4 on K4 for 1800
+seconds; because the fixed 86400-second occurrence window retains `count = 3` at its cap, a
+subsequent eligible pre-check evaluation after the initial 1800-second K4 block expires can
+again produce `HARD_BLOCK` L4 on K4 (distinct from active-block fail-fast while a block is
+live, and never an automatic timer-triggered decision).
 
 Rotation reads one previous generation without changing its members or TTL. The current
 generation owns new logical members through a current-secret bridge whose TTL cannot exceed
 the previous remaining TTL. Outer-only, fingerprint-only, and both-rotated inputs use one
 coordinated current/previous pair and never probe Cartesian combinations. Fingerprint-only
 rotation has no previous occurrence namespace; occurrence continuity is account/outer-secret
-scoped. API Heavy and requests missing account, fingerprint, or real K4/K5 do not observe
-this rule and do not require the snapshot capability. Missing required capability fails
-through the package failure semantics before this observation is partially applied.
+scoped. `API_OVERUSE`, admission lane `P`, and requests missing account, fingerprint, or real
+K4/K5 do not observe this rule and do not require the snapshot capability. Missing required
+capability fails through the package failure semantics before this observation is partially
+applied.
 
 #### 4.3.7 Multiple-block-cycle Decay Pause
 
@@ -882,10 +917,14 @@ The current marker is written with the existing 3600-second TTL only; the previo
 never written or refreshed. API Heavy has no repeated-missing-fingerprint contract and MUST
 not create or read this marker.
 
-Anti-Equilibrium uses policy-scoped opaque state keys. Its threshold remains three soft events
-within the six-hour window. The effective count is the current count plus the active previous
-count, except that a null or identical previous key is not read twice. Recording a final
-`SOFT_BLOCK` increments only the current key.
+Anti-Equilibrium uses policy-scoped opaque state keys (account watcher and, where eligible
+per `DECISION_MATRIX.md` §2.5.3, K5-only device watcher). Its parameters are fixed at three
+prior `SOFT_BLOCK` events within the six-hour window, while applicability requires a present
+account and a non-null policy `BudgetConfig` (read on `recordFailure`, recorded on eligible
+non-success normal-pipeline final `SOFT_BLOCK` only; budgetless base policies do not read or
+record either watcher). The effective count is the current count plus the active previous
+count, except that a null or identical previous key is not read twice. Recording an eligible
+final `SOFT_BLOCK` increments only the selected watcher's current key.
 
 The known-device account allowance (`known_device_allowance`) is a fixed 24-hour epoch
 counter stored through the budget primitives and is not derived from any fingerprint. It
@@ -1087,7 +1126,9 @@ Secondary:
 Rules:
 
 * OTP enforcement MUST be account-centric
-* IP-only signals are advisory
+* IP-only K1 signals are advisory for trusted sessions under `TRUSTED_AUTHENTICATION`
+  (`DECISION_MATRIX.md` §5.1); untrusted `CREDENTIAL_SPRAY` K1 `HARD_BLOCK` remains enforced
+  under the retained S0 posture (DEC-050, `DECISION_MATRIX.md` §10.1)
 
 ---
 
@@ -1132,24 +1173,33 @@ Correlation relies on **relationships between keys**, not single counters.
 * Rapid churn of K3 under one K2 → device evasion
 * Same DeviceFP across many K1 prefixes → fingerprint dilution
 
-Credential spray uses as `correlationSubject` the `correlationId` when present, else the `accountId` when present, else `null`, where an identity string is present when it is `!== null && !== ''` (`"0"` is present, `""` is absence; #185, F-185-04); it uses a fixed 600-second K1 window and is observed during authentication `checkOnly()` only. With no subject (each value `null` or `""`) there is no observation. The threshold is five distinct subjects; at four subjects the same K1 scope uses the mandatory 1800-second WATCH flag, and a second qualifying observation escalates as if the threshold were met. Distinct state is capped at five and rejected new subjects do not grow the set. During outer-secret rotation, the additive bounded rotation capability preserves the previous spray window through current-only bridge members without merging differently-keyed HMAC members directly.
+Credential spray uses as `correlationSubject` the `correlationId` when present, else the `accountId` when present, else `null`, where an identity string is present when it is `!== null && !== ''` (`"0"` is present, `""` is absence; #185, F-185-04); it uses a fixed 600-second K1 window and is observed on `checkOnly()` only for policies declaring `PolicyCapabilityEnum::CREDENTIAL_SPRAY` (such as the official Login and OTP presets, or an opting-in custom policy) when collective correlation applies (`lane === null`). With no subject (each value `null` or `""`) there is no observation. The threshold is five distinct subjects; at four subjects the same K1 scope uses the mandatory 1800-second WATCH flag, and a second qualifying observation escalates as if the threshold were met. Distinct state is capped at five and rejected new subjects do not grow the set. During outer-secret rotation, the additive bounded rotation capability preserves the previous spray window through current-only bridge members without merging differently-keyed HMAC members directly.
 
 ---
 
-### 6.2 Queryability Requirement
+### 6.2 Exact Bounded Correlation Contract
 
-Correlation storage MUST support one of:
+Correlation storage MUST satisfy the exact bounded contracts enforced by the package's
+additive interfaces and `BoundedCorrelationResultValidator`:
 
-* Atomic counters with TTL, OR
-* Bounded exact sets, OR
-* Approximate distinct counting only if:
+* **Exact bounded sets (mandatory):** `BoundedCorrelationStoreInterface` (atomic membership,
+  exact logical cardinality, fixed capacity, first-write fixed TTL without refresh, exact
+  duplicate/full acceptance semantics) and `BoundedCorrelationRotationStoreInterface` when a
+  previous generation is active (read-only Previous, current-secret bridge capped by remaining
+  Previous TTL, read-only aliased Previous, and permitted Current carry-forward at distinct
+  physical keys without logical growth or Previous-TTL refresh, Unit 20 / D69–D70).
+* **Exact bounded snapshots (mandatory for `PolicyCapabilityEnum::DISTRIBUTED_ACCOUNT`):**
+  `BoundedCorrelationSnapshotStoreInterface` and
+  `BoundedCorrelationSnapshotRotationStoreInterface`, returning exact `count`, `accepted`,
+  `added`, complete unique logical `members`, and fixed `expiresAt`.
+* **Atomic fixed-TTL watch counters:** `CorrelationStoreInterface` (and
+  `CorrelationRotationStoreInterface` for distinct Previous WATCH keys; byte-identical WATCH
+  keys follow DEC-052).
 
-  * error ≤ 2%
-  * safety margin applied
-  * near-threshold detections set WATCH flags (see `DECISION_MATRIX.md` 5.0)
-  * confirmation window required for high-impact decisions
-
-If guarantees cannot be met, exact bounded sets are mandatory.
+Approximate-only distinct counters (even within a 2% error margin) and counter-only
+substitutes CANNOT satisfy these exact bounded membership, capacity, and snapshot contracts.
+Missing required capabilities or invalid bounded responses fail explicitly (see §4.3.4–§4.3.6
+and `RATE_LIMITER_PACKAGE_REFERENCE.md` §4.7).
 
 ---
 
@@ -1159,18 +1209,21 @@ The system MUST protect against adversarial key creation.
 
 Required constraints:
 
-* Cap new DeviceFP-related keys per AccountID and per IP prefix
+* Cap new DeviceFP-related keys per AccountID (optional when account is present: 10 distinct
+  members) and per IP prefix (50 distinct members) in the fixed 900-second bounded device-cap
+  window on eligible requests (fingerprint present, not admission lane `P`)
 * After caps are exceeded:
 
-  * DO NOT create additional unique keys
-  * Route to a **rate-limited ephemeral bucket**
-  * Ephemeral bucket MUST:
+  * DO NOT create additional unique K3/K5 score keys or a synthetic overflow key/TTL
+  * Route the request through **ephemeral routing mode** (classification only, not an
+    independent enforcement decision or persistent identity), which:
 
-    * have TTL ≤ 30 minutes
-    * NOT inherit historical **penalties**
-    * MUST still honor **active blocks** (see `DEVICE_FINGERPRINT.md` 7.3 and `DECISION_MATRIX.md` 2.1 invariant)
-    * escalate correlation signals only
-    * continue to accumulate K4 scoring/budget signals
+    * relies on the 900-second bounded device-cap observation (no separate overflow bucket TTL)
+    * MUST NOT inherit historical **penalties**
+    * MUST still honor applicable **active blocks** checked first during normal pipeline
+      evaluation (see `DEVICE_FINGERPRINT.md` §7.3.2 and `DECISION_MATRIX.md` §2.1)
+    * escalates correlation signals only where applicable
+    * continues to accumulate K4 scoring/budget signals where applicable
 
 All bounded correlation scopes use purpose/version/environment domain separation and keyed
 HMAC references. Raw account IDs, IP addresses, correlation subjects, and fingerprint hashes
@@ -1186,7 +1239,10 @@ This prevents storage exhaustion without providing block evasion.
 
 ## 8. Anti-Patterns (Forbidden)
 
-* IP-only blocking for authentication
+* Unqualified IP-only blocking as account identity or trusted-authentication enforcement
+  (distinct from untrusted K1 credential-spray enforcement under retained S0 posture per
+  DEC-050, authoritative K1 under `API_OVERUSE`, or non-persisted admission source capacity
+  under DEC-022)
 * Raw email/username in package-derived keys
 * Unbounded custom keys
 * Unbounded per-request random score/enforcement keys (distinct from bounded admission permit records governed by §4.8)

@@ -239,18 +239,26 @@ final decisions record no soft event.
 How to read the gate (the detailed owner is [`DECISION_MATRIX.md` §2.5](DECISION_MATRIX.md#25-anti-equilibrium-gate-deterministic);
 this section restates nothing it does not state):
 
-* **Fixed values.** Three prior events within six hours (`AntiEquilibriumGate`: window 21600 s,
-  threshold 3). The policy contract has no setting for them, and no setting disables the gate.
-* **Applicability (the source conditions).** The account watcher reads and records only when the request
-  carries an account and the policy's budget configuration is not `null`; no authentication capability is
-  checked there. It reads on `recordFailure` only (a `checkOnly` never reads it) and records on a
-  non-success command whose final decision is `SOFT_BLOCK`. The device watcher has more conditions: the same
-  account and budget configuration, a K5 level in `getScoreThresholds()`, a policy that is not
-  `API_OVERUSE`, a non-ephemeral request and a durable device fingerprint
+* **Fixed values vs. applicability.** The gate's parameters are fixed: three prior events within
+  six hours (`AntiEquilibriumGate`: window 21600 s, threshold 3). The policy contract has no
+  setting to retune them or disable the gate for eligible policies. Eligibility is separate:
+  budgetless base policies (`getBudgetConfig() === null`, permitted by `BlockPolicyInterface`)
+  do not read or record either watcher, while authentication-related capabilities retain their
+  mandatory budget configuration at registration (`RateLimiterEngine`).
+* **Applicability (the source conditions).** The account watcher reads and records only when the
+  request carries an account and the policy's budget configuration is not `null`; no
+  authentication capability is checked there. It reads on `recordFailure` only (a `checkOnly`
+  never reads it) and records on a non-success command whose normal pipeline final decision is
+  `SOFT_BLOCK` (early/degraded/admission/fallback returns that do not reach normal pipeline
+  recording do not write a watcher event). The device watcher has additional conditions: the same
+  account and non-null budget configuration, a K5 level in `getScoreThresholds()`, a policy that
+  is not `API_OVERUSE`, a non-ephemeral request, and a durable device fingerprint
   ([`DECISION_MATRIX.md` §2.5.3](DECISION_MATRIX.md#25-anti-equilibrium-gate-deterministic)).
-* **Recording includes `checkOnly`.** Any non-success command whose final issued decision is
-  `SOFT_BLOCK` records one event, so a pre-check that the Host answers with `SOFT_BLOCK` counts. An
-  `ALLOW` or `HARD_BLOCK` final decision records nothing.
+* **Recording includes eligible `checkOnly`.** Any non-success command that reaches normal
+  pipeline finalization with an account and non-null `BudgetConfig` and produces a final
+  `SOFT_BLOCK` records one event, so an eligible pre-check answered with `SOFT_BLOCK` counts.
+  An `ALLOW` or `HARD_BLOCK` final decision—or a `SOFT_BLOCK` from a budgetless policy, an
+  admission source-capacity refusal, or a fallback path—records nothing.
 * **Escalation happens later.** The recorded events affect the next eligible `recordFailure`,
   not the request that recorded the third one.
 * **Two watchers.** A `SOFT_BLOCK` with any account-scoped source (K4, budget, flood, Recovery
@@ -542,9 +550,12 @@ Custom policies MAY exist, but:
 * MUST pass validation
 * MUST include:
 
-  * Account-level protection (if auth-related)
+  * Account-level protection and a valid `BudgetConfig` when declaring authentication-related
+    capabilities (enforced at registration by `RateLimiterEngine`; budgetless base policies
+    returning `getBudgetConfig() === null` are supported by `BlockPolicyInterface`)
   * Device awareness
-  * Decay + budgets + anti-equilibrium gate
+  * Decay, plus budgets and the Anti-Equilibrium gate whenever `getBudgetConfig()` is non-null
+    (and required for authentication-related policies)
   * Explicit failure semantics
 * MUST NOT weaken defaults
 * MUST NOT introduce renewable denial-of-owner vectors
@@ -568,13 +579,18 @@ own state and are not read from the thresholds. Therefore:
   which commands were pre-checks, which were failures, the account's earlier state and its decay.
   No single formula (for example "the lower of the K4 threshold and the gate") describes the
   decision.
-* **The Anti-Equilibrium gate is fixed.** Three prior `SOFT_BLOCK` events within six hours, as stated
-  under [Anti-Equilibrium Gate](#anti-equilibrium-gate); a custom policy must include it, and the
-  contract offers no setting that disables or retunes it. A request for one is a design change for the
-  Owner, not a policy option.
+* **The Anti-Equilibrium gate parameters are fixed (distinct from eligibility).** Three prior
+  `SOFT_BLOCK` events within six hours, as stated under [Anti-Equilibrium Gate](#anti-equilibrium-gate);
+  for any policy with a non-null `BudgetConfig` (including all authentication-related policies),
+  the contract offers no setting that disables or retunes the gate. A request for one is a design
+  change for the Owner, not a policy option. A budgetless base policy (`getBudgetConfig() === null`)
+  is outside the gate's applicability and neither reads nor records either watcher.
 
-A `SOFT_BLOCK` that the Host answers to a `checkOnly` counts toward the gate exactly as one answered
-to a `recordFailure` does; see the worked example in the Anti-Equilibrium section.
+An eligible `SOFT_BLOCK` (non-success command on a policy with a non-null `BudgetConfig` and a
+present account, reaching normal pipeline finalization) answered to a `checkOnly` counts toward
+the gate exactly as one answered to a `recordFailure` does; see the worked example in the
+Anti-Equilibrium section. Budgetless policies, admission capacity refusals, and fallback returns
+do not record watcher events.
 
 ---
 

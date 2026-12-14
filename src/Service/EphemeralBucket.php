@@ -15,7 +15,15 @@ use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
 /**
- * Classifies new device-cap overflows without owning raw identity material.
+ * Observes bounded per-account and per-IP distinct-device caps and returns a
+ * routing classification without owning raw identity material.
+ *
+ * This service is mutating: each call records logical distinct members up to
+ * the fixed caps (10 per account scope, 50 per IP scope) within a fixed
+ * 900-second window. Known members are admitted without logical growth; new
+ * members at the cap are rejected without growing the set. The returned
+ * {@see EphemeralStateDTO} is a routing classification only—not an independent
+ * enforcement decision and never a synthetic persistent identity.
  */
 class EphemeralBucket implements OwnedResources
 {
@@ -36,7 +44,27 @@ class EphemeralBucket implements OwnedResources
     }
 
     /**
-     * Observe both device-cap scopes exactly once.
+     * Perform a mutating bounded device-cap observation for the IP scope and,
+     * when supplied, the optional account scope.
+     *
+     * Requires {@see BoundedCorrelationStoreInterface} (or
+     * {@see BoundedCorrelationRotationStoreInterface} when either observation
+     * carries a `previousKey`); missing capabilities or invalid bounded results
+     * throw {@see RateLimiterException}.
+     *
+     * When the store is {@see RedisFullCapabilityStore}, a caller clock is
+     * configured, `$accountObservation` is non-null, and neither observation
+     * carries a `previousKey`, both scopes are observed through
+     * {@see RedisFullCapabilityStore::addDeviceCapPairAt()} (preserving its
+     * `[$account, $source]` tuple order, shared caller time, pre-mutation
+     * validation, and bounded group-conflict retries—not a promise of a single
+     * physical read). In all other cases (other stores, rotation, null clock,
+     * or omitted account observation), the account scope (if present) and IP
+     * scope are observed as separate bounded operations with no cross-scope
+     * pair atomicity.
+     *
+     * When `$accountObservation` is `null`, the account scope is skipped and
+     * `EphemeralStateDTO::$accountDeviceCount` is reported as `0`.
      */
     public function check(
         BoundedCorrelationObservationDTO $ipObservation,
