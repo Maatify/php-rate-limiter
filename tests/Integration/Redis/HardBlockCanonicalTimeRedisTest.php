@@ -52,6 +52,15 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         return array_values(array_map(static fn(mixed $member): string => is_string($member) ? $member : '', $members));
     }
 
+    private function absoluteExpiryMilliseconds(string $family, string $logical): int
+    {
+        $expiry = $this->executor->execute(['PEXPIRETIME', $this->key($family, $logical)]);
+        self::assertIsInt($expiry);
+        self::assertGreaterThan(0, $expiry);
+
+        return $expiry;
+    }
+
     /**
      * Caller times as exact decimals. The first four are the 14-to-16-digit values where Lua's `%.14g` once wrote "1e+14"; they are above a 32-bit
      * `int` and are skipped there, per case (see `time()`). The last is a control a 32-bit caller can give (2147000000: `now + 300 + 86400` — the pause and its retention — and
@@ -114,14 +123,14 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
      */
     public static function disjointPauseUnionCases(): iterable
     {
-        yield 'D72 exact 2-interval witness at 2^53 - 1 (final union flush)' => [
+        yield 'D72 exact 2-interval witness near 2^53 - 1 (final union flush)' => [
             '9007199254568187',
             86402,
             [['9007199254654590', 1]],
             '9007199254654591',
             86403,
         ];
-        yield 'D72 3-interval witness at 2^53 - 1 (interior and final union flush)' => [
+        yield 'D72 3-interval witness near 2^53 - 1 (interior and final union flush)' => [
             '9007199254568181',
             86404,
             [['9007199254654586', 3], ['9007199254654590', 1]],
@@ -164,8 +173,8 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         $dbSizeBefore = $this->executor->execute(['DBSIZE']);
         $prevMembersBefore = $this->members('pause', 'prev');
         $currMembersBefore = $this->members('pause', 'curr');
-        $prevTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'prev')]);
-        $currTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'curr')]);
+        $prevExpiryBefore = $this->absoluteExpiryMilliseconds('pause', 'prev');
+        $currExpiryBefore = $this->absoluteExpiryMilliseconds('pause', 'curr');
 
         $state = $this->store->readDecayPauseState('curr', 'prev', $previousStart, $now);
 
@@ -174,8 +183,8 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         self::assertSame($dbSizeBefore, $this->executor->execute(['DBSIZE']));
         self::assertSame($prevMembersBefore, $this->members('pause', 'prev'));
         self::assertSame($currMembersBefore, $this->members('pause', 'curr'));
-        self::assertSame($prevTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'prev')]));
-        self::assertSame($currTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'curr')]));
+        self::assertSame($prevExpiryBefore, $this->absoluteExpiryMilliseconds('pause', 'prev'));
+        self::assertSame($currExpiryBefore, $this->absoluteExpiryMilliseconds('pause', 'curr'));
     }
 
     public function testPauseUnionPreservesOverlapAdjacencyDisjointRetentionActiveAndReadOnlySemantics(): void
@@ -200,8 +209,8 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         $dbSizeBefore = $this->executor->execute(['DBSIZE']);
         $prevMembersBefore = $this->members('pause', 'prev-u');
         $currMembersBefore = $this->members('pause', 'curr-u');
-        $prevTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'prev-u')]);
-        $currTtlBefore = $this->executor->execute(['TTL', $this->key('pause', 'curr-u')]);
+        $prevExpiryBefore = $this->absoluteExpiryMilliseconds('pause', 'prev-u');
+        $currExpiryBefore = $this->absoluteExpiryMilliseconds('pause', 'curr-u');
 
         // Union in [base, base+320): [base, base+260) (260s) + [base+300, base+320) (20s) = 280s, active until base+350.
         $activeState = $this->store->readDecayPauseState('curr-u', 'prev-u', $base, $base + 320);
@@ -223,11 +232,11 @@ final class HardBlockCanonicalTimeRedisTest extends TestCase
         self::assertSame(0, $atRetentionCutoff->elapsedPausedSeconds);
         self::assertSame(0, $atRetentionCutoff->activePauseUntil);
 
-        // Read-only invariant: no key creation, member mutation, or TTL change.
+        // Read-only invariant: no key creation, member mutation, or absolute expiry change.
         self::assertSame($dbSizeBefore, $this->executor->execute(['DBSIZE']));
         self::assertSame($prevMembersBefore, $this->members('pause', 'prev-u'));
         self::assertSame($currMembersBefore, $this->members('pause', 'curr-u'));
-        self::assertSame($prevTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'prev-u')]));
-        self::assertSame($currTtlBefore, $this->executor->execute(['TTL', $this->key('pause', 'curr-u')]));
+        self::assertSame($prevExpiryBefore, $this->absoluteExpiryMilliseconds('pause', 'prev-u'));
+        self::assertSame($currExpiryBefore, $this->absoluteExpiryMilliseconds('pause', 'curr-u'));
     }
 }
