@@ -24,7 +24,7 @@ final readonly class DeviceIdentityDTO implements \JsonSerializable
      * @param string $normalizedUa Coarse normalized user-agent representation.
      * @param bool $isDevicePreviouslyVerifiedForAccount Whether the Host proved a prior verified association between this device and the account.
      * @param ?string $previousFingerprintHash Previous-generation fingerprint hash, when configured/available.
-     * @param ?string $deviceIdHash Current-generation hash of the client instance identifier (`"id1|" + clientInstanceId` in the default resolver), when supplied. Untrusted continuity hint that never raises `$confidence` or trust flags; consumed only for K5 material on lane-bearing admission evaluation calls.
+     * @param ?string $deviceIdHash Current-generation hash of the client instance identifier (`"id1|" + clientInstanceId` in the default resolver), when supplied. Untrusted continuity hint that never raises `$confidence` or trust flags; selected as the K5 key material on lane-bearing admission calls when K5 derivation is eligible (present account and present fingerprint).
      * @param ?string $previousDeviceIdHash Previous-generation hash of the client instance identifier, when configured/available.
      */
     public function __construct(

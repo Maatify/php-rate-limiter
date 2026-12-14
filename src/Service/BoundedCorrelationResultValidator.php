@@ -37,20 +37,22 @@ final class BoundedCorrelationResultValidator
     /**
      * Validate a bounded snapshot before a decision consumes its capability.
      *
-     * Enforces positive `$maxDistinct`/`$ttlSeconds`, list-indexed unique non-empty
-     * string `$members` matching `$count` (`1 <= $count <= $maxDistinct`), fixed
-     * expiry bounds (`$now < $expiresAt <= $now + $ttlSeconds`), consistent
-     * `$accepted`/`$added` pairing (`$added` requires `$accepted`; rejection
-     * requires `$count === $maxDistinct` and `!$added`), and logical member
-     * representation rules when `$currentMember`/`$previousMember` are supplied
-     * (rejected snapshots represent neither; added snapshots represent
-     * `$currentMember` and not a distinct `$previousMember`; known duplicates
-     * represent exactly one logical representation).
+     * Enforces `$maxDistinct >= 1` and `$ttlSeconds >= 1` (not `$now > 0`; `$now = 0`
+     * is permitted when `$expiresAt` satisfies the window bounds), list-indexed unique
+     * non-empty string `$members` matching `$count` (`1 <= $count <= $maxDistinct`),
+     * fixed expiry bounds (`$now < $expiresAt <= $now + $ttlSeconds`), consistent
+     * `$accepted`/`$added` pairing (`$added` requires `$accepted`; rejection requires
+     * `$count === $maxDistinct` and `!$added`), and logical member representation
+     * checks when `$currentMember`/`$previousMember` are supplied:
+     * - rejected snapshots represent neither `$currentMember` nor `$previousMember`;
+     * - added snapshots represent `$currentMember` and not a distinct `$previousMember`;
+     * - accepted non-added snapshots (when `$currentMember !== null`) represent
+     *   `$currentMember` or `$previousMember`, and never both distinct representations.
      *
      * Invalid store responses raise `RateLimiterException` rather than being
      * silently accepted as valid capacity or membership observations.
      *
-     * @throws RateLimiterException When arguments are non-positive or the snapshot violates any bounded-distinct or logical-membership invariant.
+     * @throws RateLimiterException When `$maxDistinct < 1`, `$ttlSeconds < 1`, or the snapshot violates any bounded-distinct or logical-membership invariant.
      */
     public static function snapshot(
         BoundedDistinctSnapshotDTO $result,

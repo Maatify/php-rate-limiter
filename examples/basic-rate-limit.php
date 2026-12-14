@@ -18,9 +18,12 @@ declare(strict_types=1);
  *   - `REDIS_INTEGRATION_HOST` and numeric `REDIS_INTEGRATION_PORT` pointing to
  *     a disposable isolated Redis instance (never a production/shared Redis).
  *
- * Host executor note: in production, the Host's `CallableRedisCommandExecutor`
- * is responsible for classifying backend transport/Redis errors into
- * `BackendFailureException` (DEC-015/DEC-018).
+ * Host executor note: per `RedisCommandExecutorInterface` (DEC-015/DEC-018),
+ * a production Host executor MUST throw `BackendFailureException` only for
+ * explicitly identified operational transport/backend outages; server error
+ * replies, malformed protocol data, programming errors, and unknown throwables
+ * MUST propagate unchanged. The inline `CallableRedisCommandExecutor` below is
+ * this example's limited happy-path bridge.
  *
  * Diagnostic output note (SECURITY.md): only explicit safe summary fields are
  * printed; raw `metadata`, opaque `postPunishmentReentry` IDs, permits,
@@ -148,6 +151,9 @@ $authContext = new RateLimitContextDTO(
 );
 
 // 1. Built-in LoginProtectionPolicy lifecycle.
+//    Each outcome call below represents a separately performed Host operation:
+//    one `checkOnly` does not authorize multiple attempts, and an `ALLOW` result
+//    on `recordSuccess` records the outcome rather than authorizing the operation.
 $loginPreCheck = $limiter->limit($authContext, RateLimitCommand::checkOnly('login_protection'));
 $loginFirstFailure = $limiter->limit($authContext, RateLimitCommand::recordFailure('login_protection'));
 $loginSecondFailure = $limiter->limit($authContext, RateLimitCommand::recordFailure('login_protection'));
@@ -166,7 +172,8 @@ if (! $loginSuccess->isAllowed()) {
     throw new RuntimeException('Expected login_protection recordSuccess after soft-block expiry to allow.');
 }
 
-// 2. Built-in OtpProtectionPolicy punishment + one-shot post-punishment re-entry claim.
+// 2. Built-in OtpProtectionPolicy punishment + one-shot post-punishment re-entry claim
+//    (each `recordFailure` represents a separate failed OTP verification attempt).
 $otpFirstFailure = $limiter->limit($authContext, RateLimitCommand::recordFailure('otp_protection'));
 $otpPunishment = $limiter->limit($authContext, RateLimitCommand::recordFailure('otp_protection'));
 if (

@@ -13,18 +13,23 @@ declare(strict_types=1);
  *   4. Offline synthetic credential minting, verifying, and rotating `bindingKeySecret` independently
  *      of `admissionStateSecret`.
  *   5. Synthetic trust-domain + state-secret isolation demonstration (never reusing the prior state secret).
- *   6. Deliberate disposable-only live mode (`--live` and/or `REDIS_INTEGRATION_HOST` + `REDIS_INTEGRATION_PORT`,
- *      supported ONLY via `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`):
+ *   6. Deliberate disposable-only live mode (explicit `--live` flag plus `REDIS_INTEGRATION_HOST` and
+ *      `REDIS_INTEGRATION_PORT`, supported ONLY via
+ *      `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`):
  *      executes the full live `RedisFullCapabilityStore` runtime against an isolated disposable Redis instance
- *      whose teardown (`docker compose down --volumes`) removes all state. Never run live mode against a
- *      production or shared Redis instance; a per-run random prefix isolates keys within the disposable instance
- *      only and does NOT imply automatic expiry or cleanup of durable state (`bindingEpoch`, `pcfg`).
+ *      whose teardown (`docker compose down --volumes`) removes all state. Without `--live`, default execution
+ *      stays strictly offline with no Redis I/O even if Redis env vars are present in the ambient environment.
+ *      Never run live mode against a production or shared Redis instance; a per-run random prefix isolates keys
+ *      within the disposable instance only and does NOT imply automatic expiry or cleanup of durable state
+ *      (`bindingEpoch`, `pcfg`).
  *
  * Host responsibilities demonstrated explicitly:
  *   - Independent Host authentication and authorization are REQUIRED before minting or re-issuing any
  *     admission credential; successful permit settlement or reading `bindingEpoch()` is NOT authorization.
- *   - In production, the Host's `CallableRedisCommandExecutor` is responsible for classifying backend
- *     transport/Redis errors into `BackendFailureException` (DEC-015/DEC-018).
+ *   - Per `RedisCommandExecutorInterface` (DEC-015/DEC-018), a production Host executor MUST throw
+ *     `BackendFailureException` only for explicitly identified operational transport/backend outages; server
+ *     error replies, malformed protocol data, programming errors, and unknown throwables MUST propagate
+ *     unchanged. The inline `CallableRedisCommandExecutor` below is this example's limited happy-path bridge.
  *   - Opaque credentials and permits are never printed in diagnostic output (SECURITY.md).
  *
  * No custom/in-memory store adapter is implemented here; `RedisFullCapabilityStore` is the official store.
@@ -128,12 +133,13 @@ $output = [
     'legacyVerdictInFreshIsolatedScope' => $legacyVerdictInFreshScope->value,
 ];
 
-// 6. Explicit disposable-only live official Redis composition (fail-closed; never silently downgrades to offline).
+// 6. Explicit disposable-only live official Redis composition (requires explicit `--live`; default execution
+//    remains offline with no Redis I/O even if Redis env vars exist; fail-closed if `--live` prerequisites are missing).
 //    Supported invocation: `bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live`
 $liveRequested = isset($argv) && in_array('--live', $argv, true);
-$redisHost = getenv('REDIS_INTEGRATION_HOST');
-$redisPort = getenv('REDIS_INTEGRATION_PORT');
-if ($liveRequested || $redisHost !== false || $redisPort !== false) {
+if ($liveRequested) {
+    $redisHost = getenv('REDIS_INTEGRATION_HOST');
+    $redisPort = getenv('REDIS_INTEGRATION_PORT');
     if (
         ! is_string($redisHost)
         || $redisHost === ''
@@ -153,7 +159,9 @@ if ($liveRequested || $redisHost !== false || $redisPort !== false) {
     if (! $redis->connect($redisHost, (int) $redisPort, 2.0)) {
         throw new RuntimeException('Failed to connect to disposable Redis.');
     }
-    // Host executor boundary: in production, classify backend transport/Redis errors into BackendFailureException (DEC-015/DEC-018).
+    // Example-only limited happy-path bridge. In production, per RedisCommandExecutorInterface (DEC-015/DEC-018),
+    // classify only explicitly identified operational transport/backend outages as BackendFailureException;
+    // server error replies, malformed protocol data, programming errors, and unknown throwables must propagate unchanged.
     $executor = new CallableRedisCommandExecutor(static function (array $command) use ($redis): mixed {
         /** @var string $cmd */
         $cmd = (string) $command[0];

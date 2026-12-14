@@ -59,14 +59,17 @@ final class AdmissionKeyDeriver
     /**
      * Construct the canonical `a1` admission key and cohort deriver (DEC-048 D1/D2).
      *
-     * Validates non-blank ASCII content (NUL bytes are preserved as non-blank opaque bytes)
-     * for `$environmentScope`, `$admissionTrustDomain`, and `$admissionStateSecret`, and
-     * enforces the minimum `RateLimiterConfig::MIN_ADMISSION_STATE_SECRET_BYTES` (32 bytes)
-     * secret length before deriving the immutable 64-hex-character cohort.
+     * Validates that `$environmentScope`, `$admissionTrustDomain`, and
+     * `$admissionStateSecret` are non-blank (the blankness check strips ASCII
+     * whitespace only, preserving NUL and arbitrary non-ASCII opaque bytes; inputs
+     * are not restricted to ASCII and retained verbatim) and enforces the minimum
+     * `RateLimiterConfig::MIN_ADMISSION_STATE_SECRET_BYTES` (32 bytes) length on
+     * `$admissionStateSecret` (entropy is a Host provisioning duty, not verified
+     * here) before deriving the immutable 64-hex-character cohort.
      *
      * @param string $environmentScope Non-blank environment scope namespace.
      * @param string $admissionTrustDomain Non-blank opaque admission trust domain authority.
-     * @param string $admissionStateSecret Non-blank high-entropy admission state secret (at least 32 bytes).
+     * @param string $admissionStateSecret Non-blank opaque admission state secret (at least 32 bytes; Host-provisioned entropy).
      * @param ?\Closure(string): int $length Internal boundary seam for testing field lengths without huge allocations.
      * @param ?\Closure(list<string>): int $count Internal boundary seam for testing tuple counts without huge allocations.
      * @throws RateLimiterException When any required input is blank, `$admissionStateSecret` is shorter than 32 bytes, or cohort framing fails.

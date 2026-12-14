@@ -300,8 +300,11 @@ Current identity-layer shape:
 * `DeviceIdentityResolver` holds a current hasher plus an optional previous hasher.
 * `DeviceIdentityDTO` carries `fingerprintHash`, the nullable `previousFingerprintHash`
   (`null` when no previous hasher is configured), and the subsequent optional
-  instance-id hashes `deviceIdHash` and `previousDeviceIdHash` (both nullable;
-  `null` when no `clientInstanceId` or no previous hasher is supplied).
+  instance-id hashes `deviceIdHash` (populated whenever `clientInstanceId` is
+  present, i.e. non-null and non-empty, independently of whether a previous hasher
+  is configured; `null` when absent) and `previousDeviceIdHash` (populated only
+  when `clientInstanceId` is present and a previous hasher is configured; `null`
+  otherwise).
 
 When the Fingerprint HMAC secret is rotated, **effective derived identity**—not configured secret
 byte inequality—determines whether Current and Previous differ:

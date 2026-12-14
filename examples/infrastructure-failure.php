@@ -25,14 +25,21 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
-/**
+/*
  * Intentionally narrow deterministic fault-injection scaffolding for offline
  * infrastructure-failure demonstration ONLY (DEC-011, DEC-015).
  *
- * NOT a production storage adapter: every store method throws
- * `BackendFailureException` to prove circuit-breaker opening, typed signal
- * emission, and bounded `DEGRADED_MODE` fallback deterministically without
+ * NOT a production storage adapter: `InfrastructureFailureRateLimitStore` and
+ * `InfrastructureFailureCorrelationStore` throw `BackendFailureException` on
+ * every store operation, while `InfrastructureFailureCircuitBreakerStore`
+ * retains functioning in-memory `load()`, `save()`, and `acquireProbeLease()`
+ * behavior so `CircuitBreaker` can record failures, open deterministically,
+ * emit `CB_OPENED`, and enter bounded `DEGRADED_MODE` fallback without
  * requiring a broken external Redis server.
+ */
+
+/**
+ * Deterministic clock for repeatable timestamps in this offline example.
  */
 final class InfrastructureFailureDeterministicClock implements ClockInterface
 {

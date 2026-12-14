@@ -35,7 +35,12 @@ done < <(find examples -type f -name '*.php' -print0)
 echo '=== Offline synthetic standalone examples ==='
 for example in "${offline_examples[@]}"; do
     echo "Running offline: $example"
-    output="$(env -u REDIS_INTEGRATION_HOST -u REDIS_INTEGRATION_PORT php "$example")"
+    if [[ "$example" == 'examples/admission-hardening.php' ]]; then
+        # Prove default offline execution ignores ambient Redis env vars (no Redis I/O without --live).
+        output="$(REDIS_INTEGRATION_HOST=127.0.0.1 REDIS_INTEGRATION_PORT=1 php "$example")"
+    else
+        output="$(env -u REDIS_INTEGRATION_HOST -u REDIS_INTEGRATION_PORT php "$example")"
+    fi
     printf '%s\n' "$output"
     if [[ "$example" == 'examples/admission-hardening.php' ]] && ! grep -q '"mode": "offline-codec-and-config"' <<<"$output"; then
         echo "Expected offline mode marker from $example." >&2
@@ -46,6 +51,12 @@ for example in "${offline_examples[@]}"; do
         exit 1
     fi
 done
+
+echo 'Checking fail-closed live mode when prerequisites are missing: examples/admission-hardening.php --live'
+if env -u REDIS_INTEGRATION_HOST -u REDIS_INTEGRATION_PORT php examples/admission-hardening.php --live >/dev/null 2>&1; then
+    echo 'Expected examples/admission-hardening.php --live to fail closed without Redis prerequisites.' >&2
+    exit 1
+fi
 
 echo '=== Live disposable-Redis standalone examples ==='
 bash "$root/scripts/ci/run-with-redis-service.sh" bash -euo pipefail -c '

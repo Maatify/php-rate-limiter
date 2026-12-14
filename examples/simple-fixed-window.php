@@ -17,9 +17,16 @@ declare(strict_types=1);
  *   - `REDIS_INTEGRATION_HOST` and numeric `REDIS_INTEGRATION_PORT` pointing to
  *     a disposable isolated Redis instance (never a production/shared Redis).
  *
- * Host executor note: in production, the Host's `CallableRedisCommandExecutor`
- * is responsible for classifying backend transport/Redis errors into
- * `BackendFailureException` (DEC-015/DEC-018).
+ * Host executor note: per `RedisCommandExecutorInterface` (DEC-015/DEC-018),
+ * a production Host executor MUST throw `BackendFailureException` only for
+ * explicitly identified operational transport/backend outages; server error
+ * replies, malformed protocol data, programming errors, and unknown throwables
+ * MUST propagate unchanged. The inline `CallableRedisCommandExecutor` below is
+ * this example's limited happy-path bridge.
+ *
+ * Scope note: this example demonstrates ordinary and weighted quota denial
+ * (`failureMode === 'NORMAL'`); backend outage handling is demonstrated
+ * separately in `examples/infrastructure-failure.php`.
  */
 
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;

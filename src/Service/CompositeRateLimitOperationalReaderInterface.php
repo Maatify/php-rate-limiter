@@ -31,7 +31,8 @@ interface CompositeRateLimitOperationalReaderInterface
      * `OperationalReadOnlyStoreInterface` so reads do not mutate limiter state;
      * a directly constructed composite reader inherits the contract of the
      * underlying reader collaborator it delegates to (which may fall back to
-     * `getBlock`/`getBudget` on legacy stores). Snapshots combine independent
+     * `checkBlock`/`getBudget`, or `checkBlockAt`/`getBudgetAt` where applicable,
+     * on legacy stores). Snapshots combine independent
      * per-family reads and clock samples rather than an atomic cross-key read,
      * report `backendHealthy` independently of read success, expose persisted
      * circuit-breaker state (not process-local emergency state), and never
@@ -55,17 +56,17 @@ interface CompositeRateLimitOperationalReaderInterface
      * state for the given subject.
      *
      * Delegates to the underlying simple operational reader (non-mutating
-     * `peekBudget` under DEC-032 on the Builder path; inherits the underlying
-     * reader's store contract on direct construction). Takes independent clock
-     * and store reads rather than an atomic snapshot, and reports
-     * `backendHealthy` independently of read success.
+     * `peekBudget`/`peekBudgetAt` under DEC-032 on the Builder path; inherits
+     * the underlying reader's store contract on direct construction). Takes
+     * independent clock and store reads rather than an atomic snapshot, and
+     * reports `backendHealthy` independently of read success.
      *
      * @throws RateLimiterException When the policy name is not registered
      *     with the Builder that produced this reader, when `$subject` is blank,
      *     when the persisted reset boundary is not representable as a PHP
-     *     integer, when a timestamp is negative (DEC-017), or on
-     *     ownership/provider refusal (DEC-041). Delegated backend exceptions
-     *     propagate as thrown by the backing store.
+     *     integer, when the delegated caller-time store or clock path rejects a
+     *     negative timestamp (DEC-017), or on ownership/provider refusal (DEC-041).
+     *     Delegated backend exceptions propagate as thrown by the backing store.
      */
     public function readSimpleThrottle(
         string $policyName,

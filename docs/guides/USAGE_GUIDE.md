@@ -871,8 +871,8 @@ Install dependencies from the repository root first:
     php examples/admission-hardening.php
     php examples/infrastructure-failure.php
 
-- [admission-hardening.php](../../examples/admission-hardening.php) (default offline mode) exercises `RateLimiterConfig` validation, `AdmissionCredentialCodec::fromConfig($config)` minting/verification, independent `bindingKeySecret` rotation, and isolated trust-domain/state-secret verification without touching Redis.
-- [infrastructure-failure.php](../../examples/infrastructure-failure.php) uses intentionally narrow deterministic fault-injection scaffolding (not a production storage adapter) to prove `FAIL_CLOSED` handling, `CB_OPENED` signal emission, and bounded `DEGRADED_MODE` fallback deterministically.
+- [admission-hardening.php](../../examples/admission-hardening.php) (default offline mode; performs no Redis I/O even when Redis env vars exist) exercises `RateLimiterConfig` validation, `AdmissionCredentialCodec::fromConfig($config)` minting/verification, independent `bindingKeySecret` rotation, and isolated trust-domain/state-secret verification without touching Redis.
+- [infrastructure-failure.php](../../examples/infrastructure-failure.php) uses intentionally narrow deterministic fault-injection scaffolding (not a production storage adapter; rate-limit and correlation stubs throw `BackendFailureException` while the circuit-state fixture remains functional) to prove `FAIL_CLOSED` handling, `CB_OPENED` signal emission, and bounded `DEGRADED_MODE` fallback deterministically.
 
 ### Live official-Redis examples (disposable Redis only)
 
@@ -884,9 +884,9 @@ The official-composition examples require PHP `ext-redis` and Docker, and run ag
     bash scripts/ci/run-with-redis-service.sh php examples/admission-hardening.php --live
 
 - [basic-rate-limit.php](../../examples/basic-rate-limit.php) uses `RateLimiterBuilder::fromFullCapabilityStore()` + `RedisFullCapabilityStore` to demonstrate `login_protection`, `otp_protection` with one-shot `claimPostPunishmentReentry()` and replay rejection, `api_heavy_protection`, and custom policy registration via `withPolicy()`, emitting only explicit safe summary fields (no raw `metadata` or opaque IDs).
-- [simple-fixed-window.php](../../examples/simple-fixed-window.php) demonstrates ordinary and weighted `consume()` (DEC-013), normal quota denial vs backend failure, and Builder-composed `readSimpleThrottle()` (DEC-012 / DEC-032).
-- [operational-read.php](../../examples/operational-read.php) seeds state through the normal supported Builder runtime and demonstrates parity between the Production Default Read Path (`RateLimiterBuilder::buildOperationalReader()`) and the Advanced Path (`RateLimitOperationalReader`).
-- [admission-hardening.php](../../examples/admission-hardening.php) (`--live` mode; fail-closed if prerequisites are absent, never silently downgrades to offline) executes the full live Admission-Reservation flow (`DEC-048`, `DEC-049`, `DEC-050`): fence opening, `checkOnly` + permit-bound settlement, authoritative `bindingEpoch()` reading (assuming independent Host authentication/authorization before credential issuance or re-issuance), account revocation surviving outer `keySecret` rotation, and lane-P vs exhausted lane-U verification.
+- [simple-fixed-window.php](../../examples/simple-fixed-window.php) demonstrates ordinary and weighted `consume()` (DEC-013), normal quota denial (`failureMode = NORMAL`, not an executed backend outage), and Builder-composed `readSimpleThrottle()` (DEC-012 / DEC-032).
+- [operational-read.php](../../examples/operational-read.php) seeds state through the normal supported Builder runtime and demonstrates selected score-field parity (K3/K4 effective scores, policy name, and backend health) between the Production Default Read Path (`RateLimiterBuilder::buildOperationalReader()`) and the Advanced Path (`RateLimitOperationalReader`), alongside repeated observation stability (authoritative DEC-032 non-mutating-read storage proofs live in the Redis integration suite).
+- [admission-hardening.php](../../examples/admission-hardening.php) (explicit `--live` mode; default offline mode performs no Redis I/O even with ambient Redis env vars, and `--live` fails closed if prerequisites are absent without silent downgrade) executes the full live Admission-Reservation flow (`DEC-048`, `DEC-049`, `DEC-050`): fence opening, `checkOnly` + permit-bound settlement, authoritative `bindingEpoch()` reading (assuming independent Host authentication/authorization before credential issuance or re-issuance), account revocation surviving outer `keySecret` rotation, and lane-P vs exhausted lane-U verification.
 
 To run the full offline + live example suite together (matching CI):
 

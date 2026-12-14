@@ -117,9 +117,10 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
      *
      * @throws RateLimiterException When the policy is unregistered, the
      *     subject is blank, the persisted effective reset boundary is not
-     *     representable as a PHP integer, a consumed timestamp is negative
-     *     (DEC-017), or ownership/provider refusal occurs (DEC-041). This
-     *     contract failure is not converted to an enforcement result.
+     *     representable as a PHP integer, the delegated caller-time store path
+     *     rejects a negative timestamp (DEC-017), or ownership/provider refusal
+     *     occurs (DEC-041). This contract failure is not converted to an
+     *     enforcement result.
      */
     public function read(string $policyName, string $subject): SimpleRateLimitOperationalSnapshotDTO
     {

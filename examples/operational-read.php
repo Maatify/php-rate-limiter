@@ -18,9 +18,17 @@ declare(strict_types=1);
  *   - `REDIS_INTEGRATION_HOST` and numeric `REDIS_INTEGRATION_PORT` pointing to
  *     a disposable isolated Redis instance (never a production/shared Redis).
  *
- * Host executor note: in production, the Host's `CallableRedisCommandExecutor`
- * is responsible for classifying backend transport/Redis errors into
- * `BackendFailureException` (DEC-015/DEC-018).
+ * Host executor note: per `RedisCommandExecutorInterface` (DEC-015/DEC-018),
+ * a production Host executor MUST throw `BackendFailureException` only for
+ * explicitly identified operational transport/backend outages; server error
+ * replies, malformed protocol data, programming errors, and unknown throwables
+ * MUST propagate unchanged. The inline `CallableRedisCommandExecutor` below is
+ * this example's limited happy-path bridge.
+ *
+ * Scope note: this example compares selected effective-score fields between the
+ * Builder and Advanced readers and checks repeated observation stability; the
+ * authoritative non-mutating-read storage proofs live in the DEC-032 Redis
+ * integration tests (`OperationalReadOnlyReadsRedisTest`).
  */
 
 use Maatify\RateLimiter\Builder\RateLimiterBuilder;
@@ -183,7 +191,7 @@ $output = [
         'k3EffectiveScore' => $advancedK3->effectiveScore,
         'k4EffectiveScore' => $advancedK4->effectiveScore,
     ],
-    'builderAndAdvancedParity' => true,
+    'selectedScoreFieldsParity' => true,
 ];
 
 echo json_encode($output, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . PHP_EOL;
