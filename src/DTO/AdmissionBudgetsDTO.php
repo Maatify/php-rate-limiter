@@ -10,7 +10,9 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * The admission budgets and the permit timing the admission runtime applies (DEC-034, LT-12).
  *
  * The values the supported composition applies are the package constants of `packageDefaults()` (DEC-035): the builder
- * constructs the admission runtime with them, and no Host input sets any of them. The constructor stays open to the
+ * constructs the admission runtime with them, and no Host input sets any of those package constants; the sole
+ * Host-configurable admission bound is the optional `provenPendingPermitCap` set via
+ * `RateLimiterBuilder::withProvenPendingPermitLimit()` (DEC-049). The constructor stays open to the
  * package's own verification harness; it is not part of the supported public surface.
  *
  * `provenPendingPermitCap` (#206) bounds the permits a source holds at once on the proven lane, from the reservation until

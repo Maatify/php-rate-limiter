@@ -828,8 +828,10 @@ FAIL_CLOSED result or a normal quota decision; see `docs/SIMPLE_THROTTLING.md`.
   no new dimension, no new bound, no new tracked subject.
 * A `pre+out` attempt uses two fallback units, a `pre` attempt one; a permit claim counts as an
   outcome call.
-* The fleet fence is read on every request of an opted policy, while it is open and while it is
-  closed (current key, else previous); its outage takes the same typed path.
+* The fleet fence is read on every request of an opted policy while it is open and while it is
+  closed (current key, else previous) — **except** an explicit permit-bearing outcome of a healthy
+  opted policy, which routes directly to permit verification and atomic settlement without reading
+  the fence (`DEC-050`); an outage of a fence read takes the same typed path.
 
 ---
 

@@ -608,16 +608,18 @@ lifecycle; a custom name alone is not sufficient.
 ## 7.2 Admission-Reservation Opt-In (DEC-022, DEC-023, DEC-024, DEC-026, DEC-033, DEC-034, DEC-035)
 
 **Status: active since 2026-10-20.** `RateLimiterBuilder::build()` constructs the admission runtime,
-with the package constants of DEC-035, when a registered policy declares the capability. No Host
-input sets a budget. No default preset declares it: `login_protection`, `otp_protection` and
+with the package constants of DEC-035 (`AdmissionBudgetsDTO::packageDefaults()`), when a registered policy declares the capability. No Host
+input sets those package constants; the **only** Host-configurable admission bound is the optional proven-lane pending-permit limit (`RateLimiterBuilder::withProvenPendingPermitLimit()`, `DEC-049`). No default preset declares it: `login_protection`, `otp_protection` and
 `api_heavy_protection` keep today's behaviour. The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently.
 
 * **The official opt-in variant: `LoginProtectionAdmissionPolicy` (Login only).** It is
   `LoginProtectionPolicy` with the same name `login_protection`, the same values, thresholds,
   deltas, budget, fallback and DEC-007 lifecycle, plus the capability, the `pre+out` mode and the
   budget group `login`. A Host selects it explicitly (`withPolicy(new LoginProtectionAdmissionPolicy())`);
-  it replaces the default Login preset under the same name, so the account and device state written
-  before the switch is read on. There is no OTP variant: OTP was never measured under the admission
+  within an already-compatible homogeneous fleet on the current E1/`f1`/`a1` key formats (`DEC-046`, `DEC-047`, `DEC-048`),
+  it replaces the default Login preset under the same name so prior account and device state is read on
+  (this does not migrate incompatible pre-Stable key formats or support mixed-format workers or live rollback).
+  There is no OTP variant: OTP was never measured under the admission
   reservation. The measured costs a Host accepts with it are recorded in DEC-022 (Decision 4, at
   activation), DEC-034 and DEC-026.
 
@@ -632,17 +634,27 @@ input sets a budget. No default preset declares it: `login_protection`, `otp_pro
   (record only) are not representable. The budget group names the verifier class shared by login,
   re-authentication and password change; admission counters are keyed by it, never by the policy
   name.
-* **The `pre+out` declaration is a Host duty (DEC-023 A-2).** Every `checkOnly` of an opted policy
-  is followed by exactly one outcome that carries the admission's permit. The library binds every
-  outcome it receives to one admission (no outcome is scored twice or without its permit), but it
-  cannot recover an outcome that never arrives: an admission without an outcome changes no bound,
-  and a Host that drops outcomes runs those attempts with the bounds of a `pre` Host only. The
-  library does not compensate for it (`USAGE_GUIDE.md`).
-* **Custom policies.** Validation rejects, with a typed exception at registration: the capability
-  without the interface (and the interface without the capability), an empty budget group,
-  `API_OVERUSE` combined, `FAIL_OPEN`, a missing `BudgetConfig`, missing `ACCOUNT` / `IP_PREFIX`
-  fallback dimensions, a store without the admission capability, a missing `bindingKeySecret`,
-  missing `admissionTrustDomain` or `admissionStateSecret` (≥ 32 bytes, `DEC-048`), and an
+* **The `pre+out` declaration is a conditional Host duty (DEC-023 A-2).** Every **admitted** `checkOnly`
+  that issues a permit (healthy opted policy, open fleet fence, pre-check allowed) is followed by one
+  outcome command carrying its permit (`new RateLimitCommand(..., permit: $permit)`) before the permit's
+  deadline `D = 30 s` (`G = 600 s` retention is for late/duplicate/conflict classification, not settlement;
+  `DEC-035`, `DEC-050`). While the fleet fence is closed, `checkOnly` and permit-less outcomes follow the
+  non-opted S0 path (no reservation, no permit), whereas an explicit permit-bearing outcome of a healthy
+  opted policy still routes through permit verification and atomic claim (`DEC-050`). The library claims
+  each valid permit at most once (preventing duplicate scoring via `CLAIM_WITH_OUTCOME`), while the atomic
+  permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-051`; an
+  interruption after claim can leave unscored or partial score state and a duplicate does not replay it).
+  The library cannot recover an outcome that never arrives: an admission without an outcome is a tombstone
+  and changes no bound, and a Host that drops outcomes runs those attempts with the bounds of a `pre` Host
+  only. The library does not compensate for it (`USAGE_GUIDE.md`).
+* **Custom policies and staged validation.** `RateLimiterBuilder::build()` validates store capabilities
+  (`AdmissionReservationStoreInterface`, `AtomicAdmissionPermitStoreInterface`, and—when
+  `withProvenPendingPermitLimit()` is configured—conditionally `SharedAdmissionConfigStoreInterface` per
+  `DEC-049`) and `RateLimiterConfig` admission parameters (`bindingKeySecret`, `admissionTrustDomain`,
+  `admissionStateSecret` ≥ 32 bytes, `DEC-048`), while `RateLimiterEngine` policy registration validates
+  policy declaration and prerequisites with a typed `RateLimiterException`: the capability without the
+  interface (and the interface without the capability), an empty budget group, `API_OVERUSE` combined,
+  `FAIL_OPEN`, a missing `BudgetConfig`, missing `ACCOUNT` / `IP_PREFIX` fallback dimensions, and an
   engine with no admission runtime.
 * **Owner safety (replaces the unproven-owner caveat of §1 for opted policies).** A request is
   proven only through a verified account-bound credential; every other request, including an

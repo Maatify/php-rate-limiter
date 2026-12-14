@@ -486,19 +486,14 @@ fingerprint-only, and both-rotated inputs never form Cartesian generation pairs.
 
 ## Admission-Reservation Policies
 
-A policy that declares `ADMISSION_RESERVATION` changes what `checkOnly` means. **For every enabled
-policy, one `checkOnly` is one admission**: it reserves capacity (source, failure set, account
-bucket, or the proven-lane counters) all-or-nothing, and it is **not read-only**. A Host that
-probes with `checkOnly` before the real attempt spends one admission per probe. Policies that did
-not opt in keep today's read-only pre-check.
+A policy that declares `ADMISSION_RESERVATION` changes what `checkOnly` means **while the policy is healthy and its fleet fence is open**. Under those conditions, an allowed `checkOnly` takes one all-or-nothing admission reservation (source, failure set, account bucket, or the proven-lane counters) and returns a v2 permit; it is **not read-only** (a Host that probes with `checkOnly` before the real attempt spends one admission per allowed probe). While the fleet fence is closed, `checkOnly` and permit-less outcomes follow the non-opted path (no admission reservation, no lane, no permit issued; explicit permit-bearing outcomes of a healthy opted policy still route to permit settlement under `DEC-050`). Policies that did not opt in keep the non-opted pre-check contract: `checkOnly` evaluates without recording scoring success or failure, but authentication pre-checks may still update bounded correlation state, so it is **not globally read-only** (for non-enforcing inspection without admission or correlation writes, use Operational Read via `RateLimiterBuilder::buildOperationalReader()`, `DEC-012` / `DEC-032`).
 
 **Opting in** (`DEC-024`, `DEC-026`, `DEC-048`, `DEC-049`, `DEC-050`; `POLICIES.md` §7.2): register `LoginProtectionAdmissionPolicy`
-with `withPolicy()` (it replaces `login_protection` under the same name, so the account and device
-state written before the switch is read on), configure `bindingKeySecret`, `admissionTrustDomain` (non-blank authority identifier shared solely by workers and the Host issuer for that state), and `admissionStateSecret` (a stable random high-entropy secret of **at least 32 bytes**, generated once and stored outside source code) on `RateLimiterConfig`, construct the Host credential codec from the same config via `AdmissionCredentialCodec::fromConfig($config)`, use a
+with `withPolicy()` (within an already-compatible homogeneous fleet on the current E1/`f1`/`a1` key formats, it replaces `login_protection` under the same name so prior account and device state is read on; this does not migrate legacy pre-E1/pre-`f1`/pre-G3 state), configure `bindingKeySecret`, `admissionTrustDomain` (non-blank authority identifier shared solely by workers and the Host issuer for that state), and `admissionStateSecret` (a stable random high-entropy secret of **at least 32 bytes**, generated once and stored outside source code) on `RateLimiterConfig`, construct the Host credential codec from the same config via `AdmissionCredentialCodec::fromConfig($config)`, use a
 store implementing `AtomicAdmissionPermitStoreInterface` (provided by `RedisFullCapabilityStore`),
-and open the fleet fence once every worker runs this version ("Operating the admission fence" below).
+and open the fleet fence once every worker in the homogeneous compatible fleet runs this version ("Operating the admission fence" below).
 Non-opted consumers require none of these Admission parameters. `RateLimiterBuilder::build()` rejects any opted policy with missing `bindingKeySecret`, `admissionTrustDomain`, or `admissionStateSecret` before issuing any backend command.
-The budgets are package constants (DEC-033, DEC-034, DEC-035). Under DEC-033, windowed counters and
+The admission budgets and permit timing (`D`, `G`) are package constants (`DEC-033`, `DEC-034`, `DEC-035`), with **one** optional Host-configured bound: `RateLimiterBuilder::withProvenPendingPermitLimit()` (`DEC-049`). Under DEC-033, windowed counters and
 failure sets use sliding sorted sets scored by expiration. Short windows run for W (600 s) and
 daily windows for Day (86400 s). Only a Host that calls `checkOnly` and then records every outcome
 (`pre+out`) may opt in (DEC-023). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants, and its own traffic can measure differently. See [examples/admission-hardening.php](../../examples/admission-hardening.php) for the complete runnable end-to-end consumer walkthrough.
@@ -515,25 +510,29 @@ Inputs (all optional on `RateLimitContextDTO`; ignored by every policy that did 
 
 Outputs and duties:
 
-* An admitted `checkOnly` carries an opaque **v2** `permit` (`RateLimitMetadataDTO::$permit`, at most 512
-  characters, cryptographically bound to the trust cohort, budget group, operation, canonical source IP, account, effective subject, client instance, and credential digest under `DEC-048` D6). **The Host must send it back on the outcome command**
-  (`new RateLimitCommand(policyName: $policy, isFailure: $isFailure, isSuccess: $isSuccess, permit: $permit)`).
+* An admitted `checkOnly` (healthy opted policy, open fleet fence, pre-check allowed) carries an opaque **v2** `permit` (`RateLimitMetadataDTO::$permit`, at most 512
+  characters, cryptographically bound to the trust cohort, budget group, operation, canonical source IP, account, effective subject, client instance, and credential digest under `DEC-048` D6). **The Host must send it back on the outcome command** via the permit-bearing constructor path
+  (`new RateLimitCommand(policyName: $policy, isFailure: $isFailure, isSuccess: $isSuccess, permit: $permit)`; the static factories `RateLimitCommand::recordFailure()` and `RateLimitCommand::recordSuccess()` create permit-less commands).
   An outcome without a permit for an opted policy while the fence is open violates the Host contract and raises
   `RateLimiterException`.
 * The outcome must be sent with **the same admission context** as the pre-check: same canonical source (`IPv4` or `IPv6 /64` via `SourcePrefix`), account, effective subject, client instance, operation, budget group, and credential digest (`AdmissionKeyDeriver::permitContextCommitment()`). A mismatched commitment returns `permit_rejected` before touching the store, scores nothing, and leaves the original permit claimable once.
-* **Every admitted `checkOnly` on an opted policy is followed by an outcome command carrying its
-  permit**, using the outcome command above **before** the permit's deadline: 30 s after the
-  `checkOnly` (`D`, DEC-035). From 30 s to 630 s (`G = 600 s` retention window) the claim is `permit_late`, after that
-  `permit_unknown`; neither is scored, so a late outcome costs what a dropped one costs. This is a Host
-  duty (`DEC-023` A-2) and the library does not compensate for it: an admission whose outcome never
+* **Conditional Host duty (`DEC-023` A-2):** every `checkOnly` that is admitted with a permit (healthy opted policy, open fleet fence, pre-check allowed) must be followed by an outcome command carrying its
+  permit, using the constructor path above **before** the permit's deadline (`now < deadline`, where `deadline = t0 + D` and `D = 30 s`, `DEC-035`). `G = 600 s` is the retention window for verdict classification, not a settlement window (`DEC-050`). Store claim verdict precedence is:
+  1. missing record, invalid token/payload, or `now >= deadline + grace` (`630 s` after issuance) → `permit_unknown`;
+  2. context, lane, subject, or operation mismatch → `permit_rejected` (pre-store context-commitment mismatch also returns `permit_rejected`);
+  3. already `CLAIMED` (while `now < deadline + grace`, even if `now >= deadline`) → `permit_duplicate` (same outcome) or `permit_conflict` (opposite outcome);
+  4. unclaimed (`ISSUED`) and matching with `deadline <= now < deadline + grace` → `permit_late`;
+  5. unclaimed (`ISSUED`) and matching with `now < deadline` → `accepted`.
+  Non-`accepted` verdicts write no admission state and are never scored, so a late outcome costs what a dropped one costs. The library does not compensate for dropped outcomes: an admission whose outcome never
   arrives is a tombstone and changes no bound (the success refund never happens and the failure is
   never recorded). A Host that drops outcomes runs those attempts as a `pre` Host does, within the
   bounds of `pre` only, which are wider than those of `pre+out` for attackers that spread failures
-  over accounts; a Host that probes with extra `checkOnly` calls spends a reservation per probe that
+  over accounts; a Host that probes with extra allowed `checkOnly` calls while the fence is open spends a reservation per probe that
   no success refunds.
-* A permit is claimed once. `permit_duplicate`, `permit_conflict`, `permit_rejected`, `permit_late`
+* A permit is claimed at most once (only an eligible `accepted` claim commits admission settlement). `permit_duplicate`, `permit_conflict`, `permit_rejected`, `permit_late`
   and `permit_unknown` come back as an `ALLOW` result with `blockLevel` 0 and `scope` `permit`;
-  nothing is scored and nothing is applied. A late outcome (after the deadline) is not scored.
+  nothing is scored and nothing is applied. A late outcome (`now >= deadline` on an unclaimed permit) is not scored.
+  The atomic permit claim (`CLAIM_WITH_OUTCOME`, `DEC-036`) is an independent command separate from the subsequent score pipeline (`DEC-051`).
   If the atomic operation did not reach its write phase, an eligible retry with the same permit
   and outcome before the deadline can complete. After the admission operation completes, a
   matching retry that reaches the retained permit returns `permit_duplicate`. An interruption
@@ -573,8 +572,8 @@ Outputs and duties:
        (add the clock skew between your workers). You can rely on the clock: a permit past its deadline answers `permit_late`
        and applies nothing, so it neither holds nor frees a slot. The permits issued during "no limit" have ended when
        `T_pause + 30 s` (plus skew) has passed or every one of them has been claimed.
-    4. **Rebind**: from one worker that already carries the agreed value, call `rebindAdmissionSharedConfig($budgetGroup)`
-       (`instanceof AdmissionSharedConfigControlInterface`). Deploy the new value to every worker of the group first.
+    4. **Rebind**: from one worker that already carries the agreed value and has an admission runtime configured (backed by a `SharedAdmissionConfigStoreInterface` store), call `rebindAdmissionSharedConfig($budgetGroup)`
+       (`instanceof AdmissionSharedConfigControlInterface`; note that `CompositeRateLimiterRuntime` and `RateLimiterEngine` always implement this interface, so `instanceof` checks interface shape only and does not prove that an admission runtime is configured — calling it without a configured admission runtime or supporting store raises `RateLimiterException`). Deploy the new value to every worker of the group first.
     5. **Resume** reservations.
     * **"No limit" to an effective limit**: permits issued while there is no limit hold no slot, so step 3 is required. When steps
       1 to 3 completed before the rebind, the first reservation after the resume counts against the limit of its own
@@ -587,15 +586,16 @@ Outputs and duties:
       guarantee is made that the count is under the new limit at the resume.
     * **An effective limit to "no limit"**: disabling stops enforcing the limit. The counter is ignored, and permits reserved
       while it is off hold no slot.
-* **Password change or recovery**: call `revokeAccountBinding($accountId)` (it bumps the account's
-  epoch; every older credential stops verifying), read the new epoch with `bindingEpoch($accountId)`
+* **Password change or recovery**: on a runtime built with an opted admission policy, call `revokeAccountBinding($accountId)` (it bumps the account's
+  durable epoch; every older credential stops verifying), read the new epoch with `bindingEpoch($accountId)`
   and issue a credential to the device that performed the change. Both are reached through
-  `instanceof AdmissionBindingControlInterface` / `AdmissionBindingEpochInterface`.
+  `instanceof AdmissionBindingControlInterface` / `AdmissionBindingEpochInterface` (both interfaces are always implemented by `CompositeRateLimiterRuntime` and `RateLimiterEngine`, so `instanceof` checks interface shape only; calling either without a configured admission runtime raises `RateLimiterException`).
 * **The subject** is `correlationId` when present, else `accountId` when present, else `null`
   (presence as in Identity inputs; #185, F-185-04), and must exist whether or not the account exists,
   so that a refusal never reveals whether an account exists.
 * **Issuing credentials is the Host's job** (lifetime, renewal, who gets one). The package ships the
-  verifier and the codec, not an issuance policy.
+  credential verifier and codec (`AdmissionCredentialCodec::encode()` / `verify()`), not an issuance policy;
+  `AdmissionCredentialCodec::signPermitToken()` and `verifyPermitToken()` are package-runtime-owned permit-envelope MAC helpers, not a Host permit issuance or acceptance contract (Hosts treat permits as opaque tokens returned by `checkOnly()` and echoed back on outcome commands).
 * **Renew a credential before its absolute expiry** (for example on every verified success, a sliding
   renewal). An owner whose credential expires in the middle of a burst of typing errors falls to the
   unproven door, where the account bucket (4 takes, one take refilled every 30 minutes) can refuse the success
@@ -610,12 +610,10 @@ The fleet fence (contract M2; `KEY_STRATEGY.md` §4.6; `DEC-048` D3–D4; `DEC-0
 until every worker can reserve. While it is closed, `checkOnly` and permit-less outcomes of an opted policy run the exact path of a policy
 that did not opt in (no admission reservation, no lane, no permit issued). However, under **`DEC-050` (D7)**, an explicit **permit-bearing outcome** of a healthy opted policy is always routed through permit verification and atomic claim even after the fence closes: a valid outstanding permit settles once before its deadline `D` (`30 s`) on its recorded lane (while `G = 600 s` retains the record to classify late, duplicate, or conflicting claims), whereas an old, invalid, or foreign-context permit returns `permit_unknown` / `permit_late` / `permit_rejected` and **never** scores in S0.
 
-1. **Roll the whole fleet** to a version that contains the admission runtime. While old and new
-   workers serve the same budget group, the old workers reserve nothing, so the bound is the
-   admitted count plus every call through an old worker (`UNPROVEN` as a bound; measured by NM-7).
-2. **Open the fence once per budget group** through the composite runtime:
+1. **Activate opt-in across a homogeneous, already-compatible fleet.** This fence activation procedure applies **within a homogeneous fleet already running the current E1/`f1`/`a1` artifact and key formats** (after satisfying the pre-Stable breaking boundaries of `DEC-046`, `DEC-047`, and `DEC-048` below; mixed pre-E1/E1, pre-`f1`/`f1`, or pre-G3/post-G3 workers, live migration, and live rollback remain unsupported). Deploy the opted policy configuration to every worker serving the budget group before opening the fence. *(Historical context: the original NM-7 study measured the weaker `UNPROVEN` bound when some workers in a compatible fleet were not yet reserving before opening the fence; that measurement is preserved as historical context only and is not a supported cross-format rolling-upgrade recipe.)*
+2. **Open the fence once per budget group** through a composite runtime built with an opted admission policy:
    `if ($runtime instanceof AdmissionFenceControlInterface) { $runtime->openAdmissionFence('login'); }`.
-   It returns the fence value (at least 1 means open).
+   It returns the fence value (at least 1 means open). Note that `CompositeRateLimiterRuntime` and `RateLimiterEngine` always implement `AdmissionFenceControlInterface`: `instanceof` checks interface shape only and does not prove that an admission runtime is configured or that the budget group is opted in (calling it without a configured admission runtime raises `RateLimiterException`).
 3. **Cost.** Every request of an opted policy reads the fence from the store (unless it is an explicit permit-bearing outcome routed directly to permit settlement under `DEC-050`), also while it is closed;
    an outage of that read takes the typed backend-failure path (`FAILURE_SEMANTICS.md` §4.5).
 4. **Key-secret rotation.** The fence is read under the active outer `keySecret` and, when configured,
