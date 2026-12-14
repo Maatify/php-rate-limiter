@@ -1939,11 +1939,11 @@ if prevExists == 0 then
   local members = exists == 1 and redis.call('SMEMBERS', KEYS[1]) or {}
   if isKnown then
     table.sort(members)
-    return {#members, 1, 0, currentExpiry, unpack(members)}
+    return {#members, 1, 0, currentExpiry, 0, unpack(members)}
   end
   if count >= tonumber(ARGV[5]) then
     table.sort(members)
-    return {count, 0, 0, currentExpiry, unpack(members)}
+    return {count, 0, 0, currentExpiry, 0, unpack(members)}
   end
   if exists == 0 then
     if staleCurrent then planCorrelation('DEL', KEYS[1], KEYS[2]) end
@@ -1955,7 +1955,7 @@ if prevExists == 0 then
   local refused = executeCorrelationPlan()
   if refused then return refused end
   members[#members + 1] = ARGV[3]; table.sort(members)
-  return {#members, 1, 1, exists == 0 and newExpiry or currentExpiry, unpack(members)}
+  return {#members, 1, 1, exists == 0 and newExpiry or currentExpiry, 0, unpack(members)}
 end
 local previous = redis.call('SMEMBERS', KEYS[5]); table.sort(previous)
 -- #185 F-185-23 (LT-185-23 (b)): Current and Previous may be one key (a fingerprint-secret rotation without a key-secret
@@ -1964,8 +1964,9 @@ local previous = redis.call('SMEMBERS', KEYS[5]); table.sort(previous)
 -- set is known (under the alias both forms carry the current key secret, so the previous form can be in the bridge).
 local currentExists = redis.call('EXISTS', KEYS[1])
 local bridgeExists = redis.call('EXISTS', KEYS[3])
+local currentCard = currentExists == 1 and redis.call('SCARD', KEYS[1]) or 0
 if (currentExists == 1 and redis.call('TTL', KEYS[1]) < 0) or (bridgeExists == 1 and redis.call('TTL', KEYS[3]) < 0) then return redis.error_reply('malformed rotated bounded state') end
-if (currentExists == 1 and redis.call('SCARD', KEYS[1]) == 0) or (bridgeExists == 1 and redis.call('SCARD', KEYS[3]) == 0) then return redis.error_reply('malformed rotated bounded state') end
+if (currentExists == 1 and currentCard == 0) or (bridgeExists == 1 and redis.call('SCARD', KEYS[3]) == 0) then return redis.error_reply('malformed rotated bounded state') end
 local currentMetaExists = redis.call('EXISTS', KEYS[2])
 local bridgeMetaExists = redis.call('EXISTS', KEYS[4])
 if currentExists == 0 and currentMetaExists == 1 then return redis.error_reply('malformed current bounded metadata') end
@@ -1991,7 +1992,8 @@ if not snapshotExpiryRepresentable(prevExpiry) then return redis.error_reply('sn
 -- malformed. Both are writable state; the previous generation stays read-only. #236: it is only decided here. The stale pairs are
 -- deleted by planCurrent / ensureBridge, after every rejection below has passed, so a rejected call deletes nothing.
 local staleCurrent, staleBridge = false, false
-if currentExists == 1 and compareDecimalStrings(currentExpiry, nowStr) <= 0 then staleCurrent = true; currentExists = 0; currentExpiry = nil end
+if currentExists == 1 and compareDecimalStrings(currentExpiry, nowStr) <= 0 then staleCurrent = true; currentExists = 0; currentExpiry = nil; currentCard = 0 end
+if not alias and currentCard > tonumber(ARGV[5]) then return redis.error_reply('malformed current bounded state') end
 if bridgeExists == 1 and compareDecimalStrings(bridgeExpiry, nowStr) <= 0 then staleBridge = true; bridgeExists = 0; bridgeExpiry = nil end
 local bridge = bridgeExists == 1 and redis.call('SMEMBERS', KEYS[3]) or {}
 table.sort(bridge)
@@ -2016,7 +2018,8 @@ local function planCurrent()
     planCorrelation('HSET', KEYS[2], 'expiresAt', addDecimalStrings(nowStr, ARGV[2])); created[#created + 1] = KEYS[2]
     planCorrelationExpiry(created, 'EXPIRE', KEYS[2], ARGV[2])
     currentExists = 1
-  else
+    currentCard = 1
+  elseif currentCard < tonumber(ARGV[5]) then
     planCorrelation('SADD', KEYS[1], ARGV[3])
   end
   return true
@@ -2128,7 +2131,7 @@ elseif #members < tonumber(ARGV[5]) then
 end
 local refused = executeCorrelationPlan()
 if refused then return refused end
-return {#members, known or added and 1 or 0, added and 1 or 0, prevExpiry, unpack(members)}
+return {#members, known or added and 1 or 0, added and 1 or 0, prevExpiry, 1, unpack(members)}
 LUA;
 
     private const LEASE = self::LUA_TIME_PRELUDE . "\n" . self::DIRECT_STATE_MUTATION_PLAN . "\n" . <<<'LUA'
@@ -2896,7 +2899,7 @@ LUA;
         $this->positive($ttlSeconds, 'Correlation TTL');
         $this->positive($maxDistinct, 'Correlation capacity');
         $result = $this->eval(self::BOUNDED_SNAPSHOT, [$this->key('distinct', $key), $this->key('distinct-meta', $key)], [$ttlSeconds, $item, $maxDistinct, (string) PHP_INT_MAX, $this->callerTime($now)]);
-        return $this->snapshot($result, $item, 'bounded snapshot');
+        return $this->snapshot($result, $item, null, $maxDistinct, (string) $now, 'bounded snapshot');
     }
 
     /**
@@ -3004,10 +3007,7 @@ LUA;
         if (! is_array($read) || ! array_is_list($read) || count($read) !== 3) {
             throw new RateLimiterException('Malformed device-cap pair state response.');
         }
-        $state = $this->tuple($read[0], 8, 'device-cap pair state');
-        if (count($state) !== 8) {
-            throw new RateLimiterException('Malformed device-cap pair state response.');
-        }
+        $state = $this->exactTuple($read[0], 8, 'device-cap pair state');
         [$account, $initializeAccount] = $this->planDeviceCapObservation($read[1], $accountMember, $accountCapacity, $ttl, $now);
         [$source, $initializeSource] = $this->planDeviceCapObservation($read[2], $sourceMember, $sourceCapacity, $ttl, $now);
         return [$account, $source, [
@@ -3037,10 +3037,7 @@ LUA;
         if (! is_array($read) || ! array_is_list($read) || count($read) !== 2) {
             throw new RateLimiterException('Malformed bounded observation plan response.');
         }
-        $state = $this->tuple($read[0], 4, 'bounded observation state');
-        if (count($state) !== 4) {
-            throw new RateLimiterException('Malformed bounded observation state response.');
-        }
+        $state = $this->exactTuple($read[0], 4, 'bounded observation state');
         [$observation, $initialize] = $this->planDeviceCapObservation($read[1], $member, $capacity, $ttl, $now);
 
         return [$observation, [
@@ -3153,20 +3150,42 @@ LUA;
     /** @return array{BoundedDistinctSnapshotDTO, bool} */
     private function planDeviceCapObservation(mixed $reply, string $member, int $capacity, int $ttl, int $now): array
     {
-        $state = $this->tuple($reply, 1, 'device-cap observation');
-        $expiresAt = $state[0] === '' ? null : $this->integerValue($state[0], 'device-cap expiry');
+        if (! is_array($reply) || ! array_is_list($reply) || $reply === []) {
+            throw new RateLimiterException('Malformed device-cap observation response.');
+        }
+
+        $rawExpiry = $reply[0];
+        $expiresAt = $rawExpiry === '' ? null : $this->integerValue($rawExpiry, 'device-cap expiry');
+        if ($expiresAt !== null && $expiresAt < 0) {
+            throw new RateLimiterException('Malformed device-cap expiry.');
+        }
+
+        $rawMembers = array_slice($reply, 1);
         $initialize = $expiresAt === null || $expiresAt <= $now;
         if ($initialize) {
-            $expiresAt = $this->tryIntegerAddition($now, $ttl);
-            if ($expiresAt === null) {
+            if ($rawMembers !== []) {
+                throw new RateLimiterException('Malformed device-cap observation members.');
+            }
+            $freshExpiresAt = $this->tryIntegerAddition($now, $ttl);
+            if ($freshExpiresAt === null) {
                 throw new RateLimiterException('Device-cap expiry is not representable.');
             }
 
-            return [$this->snapshot([1, 1, 1, $expiresAt, $member], $member, 'device-cap snapshot'), true];
+            return [$this->snapshot([1, 1, 1, $freshExpiresAt, $member], $member, null, $capacity, (string) $now, 'device-cap snapshot'), true];
         }
 
-        $members = array_map('strval', array_slice($state, 1));
-        if (count($members) > $capacity) {
+        if ($rawMembers === []) {
+            throw new RateLimiterException('Malformed device-cap observation members.');
+        }
+
+        $members = [];
+        foreach ($rawMembers as $rawMember) {
+            if (! is_string($rawMember) || $rawMember === '') {
+                throw new RateLimiterException('Malformed device-cap observation members.');
+            }
+            $members[] = $rawMember;
+        }
+        if (count($members) > $capacity || count(array_unique($members, SORT_STRING)) !== count($members)) {
             throw new RateLimiterException('malformed bounded state');
         }
         $present = in_array($member, $members, true);
@@ -3178,7 +3197,7 @@ LUA;
 
         return [$this->snapshot([
             count($members), (int) ($present || $added), (int) $added, $expiresAt, ...$members,
-        ], $member, 'device-cap snapshot'), false];
+        ], $member, null, $capacity, (string) $now, 'device-cap snapshot'), false];
     }
 
     public function addDistinctAcrossRotation(string $currentKey, string $bridgeKey, string $previousKey, string $currentMember, string $previousMember, int $ttlSeconds): int
@@ -3229,8 +3248,9 @@ LUA;
         $this->positive($ttlSeconds, 'Correlation TTL');
         $this->positive($maxDistinct, 'Correlation capacity');
         $keys = [$this->key('distinct', $currentKey), $this->key('distinct-meta', $currentKey), $this->key('distinct', $bridgeKey), $this->key('distinct-meta', $bridgeKey), $this->key('distinct', $previousKey), $this->key('distinct-meta', $previousKey)];
-        $result = $this->eval(self::ROTATED_SNAPSHOT, $keys, [self::BOUNDED_SNAPSHOT, $ttlSeconds, $currentMember, $previousMember, $maxDistinct, $nowMilliseconds, (string) PHP_INT_MAX, CallerTimeMilliseconds::seconds($nowMilliseconds)]);
-        return $this->snapshot($result, $currentMember, 'rotated bounded snapshot');
+        $nowSeconds = CallerTimeMilliseconds::seconds($nowMilliseconds);
+        $result = $this->eval(self::ROTATED_SNAPSHOT, $keys, [self::BOUNDED_SNAPSHOT, $ttlSeconds, $currentMember, $previousMember, $maxDistinct, $nowMilliseconds, (string) PHP_INT_MAX, $nowSeconds]);
+        return $this->rotatedSnapshot($result, $currentMember, $previousMember, $maxDistinct, $nowSeconds, 'rotated bounded snapshot');
     }
 
     /** Increment one WATCH generation when keys are byte-identical; otherwise include read-only Previous. Reads the Host clock once. */
@@ -4786,17 +4806,98 @@ LUA;
         return $tuple;
     }
 
-    private function snapshot(mixed $value, string $item, string $label): BoundedDistinctSnapshotDTO
-    {
-        $tuple = $this->tuple($value, 4, $label);
-        $members = array_map('strval', array_slice($tuple, 4));
-        $count = $this->integerValue($tuple[0], $label . ' count');
-        $accepted = $this->integerValue($tuple[1], $label . ' accepted flag');
-        $added = $this->integerValue($tuple[2], $label . ' added flag');
-        $expiresAt = $this->integerValue($tuple[3], $label . ' expiresAt');
-        if ($count !== count($members) || ! in_array($accepted, [0, 1], true) || ! in_array($added, [0, 1], true)) {
+    /**
+     * Validate a raw `ROTATED_SNAPSHOT` Lua reply, distinguishing its ordinary-state
+     * branch (`rotated = 0`, where Previous is absent/expired and only `$currentMember`
+     * semantics apply) from its live-Previous rotated branch (`rotated = 1`).
+     */
+    private function rotatedSnapshot(
+        mixed $value,
+        string $currentMember,
+        string $previousMember,
+        int $maxDistinct,
+        string $nowSeconds,
+        string $label,
+    ): BoundedDistinctSnapshotDTO {
+        if (! is_array($value) || ! array_is_list($value) || count($value) < 6) {
+            throw new RateLimiterException('Malformed ' . $label . ' response.');
+        }
+
+        $rotated = $this->binaryFlag($value[4], $label . ' rotated flag');
+        $normalized = [$value[0], $value[1], $value[2], $value[3], ...array_slice($value, 5)];
+
+        return $this->snapshot(
+            $normalized,
+            $currentMember,
+            $rotated ? $previousMember : null,
+            $maxDistinct,
+            $nowSeconds,
+            $label,
+        );
+    }
+
+    /**
+     * Validate a raw bounded-snapshot Lua reply against the bounded correlation
+     * contract before publishing a DTO, count, or acceptance flag (DEC-018 / D70).
+     */
+    private function snapshot(
+        mixed $value,
+        string $currentMember,
+        ?string $previousMember,
+        int $maxDistinct,
+        string $nowSeconds,
+        string $label,
+    ): BoundedDistinctSnapshotDTO {
+        if (! is_array($value) || ! array_is_list($value) || count($value) < 5) {
+            throw new RateLimiterException('Malformed ' . $label . ' response.');
+        }
+
+        $count = $this->integerValue($value[0], $label . ' count');
+        $accepted = $this->binaryFlag($value[1], $label . ' accepted flag');
+        $added = $this->binaryFlag($value[2], $label . ' added flag');
+        $expiresAt = $this->integerValue($value[3], $label . ' expiresAt');
+
+        $members = [];
+        foreach (array_slice($value, 4) as $rawMember) {
+            if (! is_string($rawMember) || $rawMember === '') {
+                throw new RateLimiterException('Malformed ' . $label . ' members.');
+            }
+            $members[] = $rawMember;
+        }
+
+        if ($count < 1
+            || $count > $maxDistinct
+            || $count !== count($members)
+            || $expiresAt <= 0
+            || $this->compareDecimalStrings((string) $expiresAt, $nowSeconds) <= 0
+            || (! $accepted && ($added || $count !== $maxDistinct))) {
+            throw new RateLimiterException('Malformed ' . $label . ' response.');
+        }
+
+        if (count(array_unique($members, SORT_STRING)) !== $count) {
             throw new RateLimiterException('Malformed ' . $label . ' members.');
         }
-        return new BoundedDistinctSnapshotDTO($count, $accepted === 1, $added === 1, $members, $expiresAt);
+
+        $currentRepresented = in_array($currentMember, $members, true);
+        $previousRepresented = $previousMember !== null && in_array($previousMember, $members, true);
+        $sameLogicalMember = $previousMember !== null && $currentMember === $previousMember;
+
+        if (! $accepted && ($currentRepresented || $previousRepresented)) {
+            throw new RateLimiterException('Malformed ' . $label . ' members.');
+        }
+
+        if ($added) {
+            if (! $currentRepresented || ($previousRepresented && ! $sameLogicalMember)) {
+                throw new RateLimiterException('Malformed ' . $label . ' members.');
+            }
+        } elseif ($accepted) {
+            $representedOnce = $currentRepresented || $previousRepresented;
+            $representedTwice = $currentRepresented && $previousRepresented && ! $sameLogicalMember;
+            if (! $representedOnce || $representedTwice) {
+                throw new RateLimiterException('Malformed ' . $label . ' members.');
+            }
+        }
+
+        return new BoundedDistinctSnapshotDTO($count, $accepted, $added, $members, $expiresAt);
     }
 }

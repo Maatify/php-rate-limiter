@@ -191,4 +191,30 @@ final class BoundedCorrelationStoreContractTest extends TestCase
             self::assertSame([], $this->store->distinctItems('bridge'));
         }
     }
+
+    public function testRotationDoesNotGrowFullDistinctCurrentPastCapacityOnKnownOrNewMembers(): void
+    {
+        // Known previous member when Current is already full at cap=1.
+        $this->store->addDistinctBounded('cur1', 'other', 600, 1);
+        $this->store->addDistinctBounded('prev1', 'old', 600, 1);
+
+        $known = $this->store->addDistinctBoundedAcrossRotation('cur1', 'bridge1', 'prev1', 'new-alias', 'old', 600, 1);
+        self::assertSame(1, $known->count);
+        self::assertTrue($known->accepted);
+        self::assertSame(['other'], $this->store->distinctItems('cur1'));
+        self::assertSame([], $this->store->distinctItems('bridge1'));
+        self::assertFalse($this->store->addDistinctBounded('cur1', 'third', 600, 1)->accepted);
+
+        // New admitted member when Previous+Bridge has room (1 < cap=2) but Current is full (2 == cap=2).
+        $this->store->addDistinctBounded('cur2', 'c1', 600, 2);
+        $this->store->addDistinctBounded('cur2', 'c2', 600, 2);
+        $this->store->addDistinctBounded('prev2', 'p1', 600, 2);
+
+        $admitted = $this->store->addDistinctBoundedAcrossRotation('cur2', 'bridge2', 'prev2', 'm3', 'p3', 600, 2);
+        self::assertSame(2, $admitted->count);
+        self::assertTrue($admitted->accepted);
+        self::assertSame(['c1', 'c2'], $this->store->distinctItems('cur2'));
+        self::assertSame(['m3'], $this->store->distinctItems('bridge2'));
+        self::assertFalse($this->store->addDistinctBounded('cur2', 'c3', 600, 2)->accepted);
+    }
 }
