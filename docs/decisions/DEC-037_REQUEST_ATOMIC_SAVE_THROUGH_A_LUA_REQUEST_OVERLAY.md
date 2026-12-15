@@ -6,7 +6,7 @@
 
 ## Status
 
-`SUPERSEDED` by [DEC-051](DEC-051_REQUEST_ATOMIC_SAVE_WITH_FAIL_CLOSED_INCOMPLETE_OVERLAY_READ_SETS.md) on 2026-11-28 under [Owner-authorized F-G4-09](https://github.com/Maatify/php-rate-limiter/issues/281#issuecomment-7235113819). Historical activation: activated 2026-11-12 in [PR #205](https://github.com/Maatify/php-rate-limiter/pull/205) on the Owner’s explicit approval. The activation commit records the authorization. The [Lead accepted T-5 on `94d29c8`](https://github.com/Maatify/php-rate-limiter/pull/205#pullrequestreview-5879850196).
+`SUPERSEDED` by [DEC-050](DEC-050_REQUEST_ATOMIC_SAVE_WITH_FAIL_CLOSED_INCOMPLETE_OVERLAY_READ_SETS.md) on 2026-11-28 under [Owner-authorized F-G4-09](https://github.com/Maatify/php-rate-limiter/issues/281#issuecomment-7235113819). Historical activation: activated 2026-11-12 in [PR #205](https://github.com/Maatify/php-rate-limiter/pull/205) on the Owner’s explicit approval. The activation commit records the authorization. The [Lead accepted T-5 on `94d29c8`](https://github.com/Maatify/php-rate-limiter/pull/205#pullrequestreview-5879850196).
 
 ## Date
 
@@ -63,13 +63,13 @@ How one `EvaluationPipeline::process()` request (the whole `checkOnly` evaluatio
 
 Item 7 already states that the outcome claim is an independent atomic command, outside the request, and stays claimed when the evaluation is rejected. On `main@7014c796` that held only while the circuit was closed: during a recovery the engine ran the outcome inside the recovery `transactRequest()`, where the store routed `CLAIM_WITH_OUTCOME` through the request overlay, so a rejected evaluation discarded the claim and a recalculation could claim again (reproduced in `AdmissionOutcomeDuringRecoveryRedisTest`, circuit state reached by a worker with a lagging Host clock). `RedisFullCapabilityStore::claimAdmissionPermitWithOutcome()` now always sends the claim as its own command and `RateLimiterEngine` keeps the lane of an accepted claim for the rest of the request. No decision changes. The recovery step (lease and transition) is saved with the request: a rejected evaluation saves none of it, an attempt abandoned for a conflict saves none of it, and only the final evaluation that completes saves it (together with its score effects), with its signals after that save; `docs/FAILURE_SEMANTICS.md` §4.5 lists the three endings.
 
-## Application note (#260, DEC-041): which calls join an open request
+## Application note (#260, DEC-040): which calls join an open request
 
-The nested-call guarantee of `RequestAtomicStoreInterface` ("called while one of its own requests is already being evaluated, it runs `$evaluate` inside that request") is reconciled with DEC-041 and nothing else in this decision changes: a call joins the open request only when it comes from **the owner's execution context while no Host crossing of the owner is open**; an independent call from another context, or from inside a Host crossing, is refused with `OverlappingRequestException` and never joins. The held writes, the conditional save, the re-evaluation on conflict, the retry budget, the independent outcome claim and the signal rules above are unchanged. This note records the approved contract; its implementation is accepted: [PR #266](https://github.com/Maatify/php-rate-limiter/pull/266) was [merged at `main@cacdb3a6e2571b68cdae6fe2a73639ea4d4f112e`](https://github.com/Maatify/php-rate-limiter/issues/260#issuecomment-6992722348) (accepted head `5a68b6cd6e5922c684f6400fae4a34e373a4a836`), and #260 was closed with that evidence.
+The nested-call guarantee of `RequestAtomicStoreInterface` ("called while one of its own requests is already being evaluated, it runs `$evaluate` inside that request") is reconciled with DEC-040 and nothing else in this decision changes: a call joins the open request only when it comes from **the owner's execution context while no Host crossing of the owner is open**; an independent call from another context, or from inside a Host crossing, is refused with `OverlappingRequestException` and never joins. The held writes, the conditional save, the re-evaluation on conflict, the retry budget, the independent outcome claim and the signal rules above are unchanged. This note records the approved contract; its implementation is accepted: [PR #266](https://github.com/Maatify/php-rate-limiter/pull/266) was [merged at `main@cacdb3a6e2571b68cdae6fe2a73639ea4d4f112e`](https://github.com/Maatify/php-rate-limiter/issues/260#issuecomment-6992722348) (accepted head `5a68b6cd6e5922c684f6400fae4a34e373a4a836`), and #260 was closed with that evidence.
 
-## Application note (#261, DEC-042): permissions of the save commands
+## Application note (#261, DEC-041): permissions of the save commands
 
-Item 4's comparison and validation do not cover Redis ACL permissions, and a script error after the first write is not rolled back. [DEC-042](DEC-042_REQUEST_SAVE_ACL_PREFLIGHT_OF_THE_ACTUAL_WRITE_PLAN.md) adds, after the comparison and validation and before the first write, a check of the whole actual write plan with `redis.acl_check_cmd`; a refused command is a `NOPERM` error reply with nothing written. Nothing else in this decision changes, and DEC-042 does not supersede it. The all-or-none claim of item 4 is not extended to Redis errors other than the ACL refusal.
+Item 4's comparison and validation do not cover Redis ACL permissions, and a script error after the first write is not rolled back. [DEC-041](DEC-041_REQUEST_SAVE_ACL_PREFLIGHT_OF_THE_ACTUAL_WRITE_PLAN.md) adds, after the comparison and validation and before the first write, a check of the whole actual write plan with `redis.acl_check_cmd`; a refused command is a `NOPERM` error reply with nothing written. Nothing else in this decision changes, and DEC-041 does not supersede it. The all-or-none claim of item 4 is not extended to Redis errors other than the ACL refusal.
 
 ## Relationship to Other Decisions
 
@@ -88,4 +88,4 @@ None. It changes the mechanism of the T-5 design approved earlier on #185 (PHP c
 
 ## Superseded By
 
-[DEC-051](DEC-051_REQUEST_ATOMIC_SAVE_WITH_FAIL_CLOSED_INCOMPLETE_OVERLAY_READ_SETS.md).
+[DEC-050](DEC-050_REQUEST_ATOMIC_SAVE_WITH_FAIL_CLOSED_INCOMPLETE_OVERLAY_READ_SETS.md).

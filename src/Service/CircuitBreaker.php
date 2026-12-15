@@ -651,7 +651,7 @@ class CircuitBreaker implements OwnedResources
         }
     }
 
-    /** T-5 (DEC-051, superseding DEC-037): whether state is saved through this exact store object, so a request save can include the recovery step. */
+    /** T-5 (DEC-050, superseding DEC-037): whether state is saved through this exact store object, so a request save can include the recovery step. */
     public function usesStore(object $store): bool
     {
         return $this->store === $store;
@@ -674,7 +674,7 @@ class CircuitBreaker implements OwnedResources
      * confirmed successful return from `transactRequest()` or after a completed
      * in-memory recovery rerun), or drop them when `$saved` is false (on
      * pre-write rejection, callback abort, conflict exhaustion, lost commit
-     * reply, or post-write Redis runtime error — per DEC-051, dropping a held
+     * reply, or post-write Redis runtime error — per DEC-050, dropping a held
      * batch does not prove no persistent save occurred and no rollback is
      * promised for runtime errors after writes begin). Clears the held buffer
      * before iterating, so a throw from `FailureSignalEmitterInterface::emit()`
@@ -702,7 +702,7 @@ class CircuitBreaker implements OwnedResources
         $this->emit($signal);
     }
 
-    /** DEC-041: the emitter is Host code, a crossing of the call that owns this breaker. */
+    /** DEC-040: the emitter is Host code, a crossing of the call that owns this breaker. */
     private function emit(FailureSignalDTO $signal): void
     {
         OwnershipRegistry::crossing($this, fn() => $this->emitter->emit($signal));

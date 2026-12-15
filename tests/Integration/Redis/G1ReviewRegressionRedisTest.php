@@ -28,7 +28,6 @@ use PHPUnit\Framework\TestCase;
 
 /** F300-01/02: the same tests run unchanged against rejected HEAD 304a5835 and corrected source. */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('g1-review-regression')]
 final class G1ReviewRegressionRedisTest extends TestCase
 {

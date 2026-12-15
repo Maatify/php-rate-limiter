@@ -8,7 +8,7 @@ use Maatify\RateLimiter\DTO\GenerationBoundScoreMutationDTO;
 use Maatify\RateLimiter\DTO\GenerationBoundScoreStateDTO;
 
 /**
- * Decimal-millisecond mirror of `CallerTimePunishmentLifecycleStoreInterface` (#215, DEC-039).
+ * Decimal-millisecond mirror of `CallerTimePunishmentLifecycleStoreInterface`.
  *
  * Additive, optional capability. `CallerTimePunishmentLifecycleStoreInterface` takes the caller's time in milliseconds as a native
  * `int`, which cannot hold a current epoch value where `PHP_INT_SIZE` is 4. A store that implements this
@@ -26,7 +26,7 @@ use Maatify\RateLimiter\DTO\GenerationBoundScoreStateDTO;
  *
  * Why separate methods: PHP lets an implementation widen its own parameter, but widening the published interface
  * parameter in place would force every existing int-only implementation to accept the new type, and one that does
- * not would stop loading. An added method leaves every existing store compatible (DEC-039).
+ * not would stop loading. An added method leaves every existing store compatible.
  */
 interface CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface extends CallerTimePunishmentLifecycleStoreInterface
 {
@@ -39,7 +39,7 @@ interface CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface extends
      *
      * @param string $nowMilliseconds canonical decimal epoch milliseconds, `0` or no leading zero, at most 9007199254740991
      * @throws \Maatify\RateLimiter\Exception\RateLimiterException before any backend command, when `$nowMilliseconds`
-     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991 (DEC-039)
+     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991
      * @see CallerTimePunishmentLifecycleStoreInterface::readGenerationBoundScoreStateAt()
      * @see PunishmentLifecycleStoreInterface::readGenerationBoundScoreState()
      */
@@ -54,7 +54,7 @@ interface CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface extends
      *
      * @param string $nowMilliseconds canonical decimal epoch milliseconds, `0` or no leading zero, at most 9007199254740991
      * @throws \Maatify\RateLimiter\Exception\RateLimiterException before any backend command, when `$nowMilliseconds`
-     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991 (DEC-039)
+     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991
      * @see CallerTimePunishmentLifecycleStoreInterface::mutateGenerationBoundScoreAt()
      * @see PunishmentLifecycleStoreInterface::mutateGenerationBoundScore()
      */
@@ -76,7 +76,7 @@ interface CallerTimeDecimalMillisecondsPunishmentLifecycleStoreInterface extends
      *
      * @param string $nowMilliseconds canonical decimal epoch milliseconds, `0` or no leading zero, at most 9007199254740991
      * @throws \Maatify\RateLimiter\Exception\RateLimiterException before any backend command, when `$nowMilliseconds`
-     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991 (DEC-039)
+     *         is negative (DEC-017), is not a canonical decimal integer, or is above 9007199254740991
      * @see CallerTimePunishmentLifecycleStoreInterface::claimPostPunishmentReentryAt()
      * @see PunishmentLifecycleStoreInterface::claimPostPunishmentReentry()
      */

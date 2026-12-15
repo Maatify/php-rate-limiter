@@ -12,7 +12,7 @@ namespace Maatify\RateLimiter\Exception;
  * Distinguish the two exhaustion boundaries: (1) pre-commit K4 mutation
  * exhaustion (DEC-029) occurs before any K4 or K5 write of the request; and
  * (2) held `RequestAtomicStoreInterface::transactRequest()` exhaustion
- * (DEC-051) leaves that attempt's held overlay writes unsaved (while any
+ * (DEC-050) leaves that attempt's held overlay writes unsaved (while any
  * independent admission outcome settlement remains separate). Neither promises
  * blanket rollback of prior committed direct writes, and callers must not
  * assume that retrying an arbitrary exception or unknown-outcome failure is safe.

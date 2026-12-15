@@ -10,7 +10,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Service\RequestScopedClock;
 
 /**
- * Ownership of the in-process state of one request, per resource object (DEC-041).
+ * Ownership of the in-process state of one request, per resource object (DEC-040).
  *
  * One independent call at a time owns the deduplicated set of resources its entry uses. An entry acquires the whole set all-or-none:
  * phase 0 reserves every slot without any Host call, phase 1 asks the execution-context provider (Host code) under the reservation.
@@ -459,7 +459,7 @@ final class OwnershipRegistry
             }
         }
 
-        // 3. Provider-free change first (DEC-041 phase 0): bind what is unbound, then reserve EVERY free member under the owner's token,
+        // 3. Provider-free change first (DEC-040 phase 0): bind what is unbound, then reserve EVERY free member under the owner's token,
         //    so no member of the set is unprotected when Host code runs.
         $lease = $domain->provider();
         $scope = new CallScope($token, $lease, true);
@@ -478,7 +478,7 @@ final class OwnershipRegistry
                 $scope->add($resource, $record);
             }
 
-            // 4. The owner's context, read once (Host code, DEC-041 phase 1) under the reservations of the whole set: one crossing of the
+            // 4. The owner's context, read once (Host code, DEC-040 phase 1) under the reservations of the whole set: one crossing of the
             //    shared token covers every member, occupied or reserved by this call.
             $token->crossings++;
             $providerFailure = null;

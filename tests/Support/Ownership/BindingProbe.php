@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 
 use Maatify\RateLimiter\Service\OwnershipRegistry;
 
-/** Counts the binding records reachable from the registry slot of a resource, on a registry that chains older ones too (DEC-041, F266-19). */
+/** Counts the binding records reachable from the registry slot of a resource, on a registry that chains older ones too (DEC-040, F266-19). */
 final class BindingProbe
 {
     public static function records(object $resource): int

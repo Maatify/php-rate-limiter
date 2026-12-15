@@ -25,17 +25,16 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-047 (G2) real isolated Redis integration verification:
+ * DEC-046 (G2) real isolated Redis integration verification:
  * - Independent A4 isolation & negative controls for EACH of K1, K2 (including L1 SOFT_BLOCK runtime isolation),
  *   K3, dilution correlation, and IPv6 adaptive hierarchy/spray on a shared Redis namespace and secret;
  * - Writer/reader parity across all three rotation shapes (outer-only, fingerprint-only with aliased Previous set,
  *   and both rotated), K1/K2/K3 before and after write, Previous read-only (`DUMP` + `PEXPIRETIME`), correlation
  *   rotation bridges with capped TTL, and strict reader read-only preservation;
  * - Independent hardcoded-golden physical key preservation for E1 (`e1:`) and simple fixed-window (`v1:budget`);
- * - K5 snapshot block targets under `e1:block:` and DEC-042 ACL preflight (`NOPERM`) across both layouts.
+ * - K5 snapshot block targets under `e1:block:` and DEC-041 ACL preflight (`NOPERM`) across both layouts.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('g2-non-account-framing')]
 final class NonAccountKeyFramingRedisTest extends TestCase
 {
@@ -48,7 +47,7 @@ final class NonAccountKeyFramingRedisTest extends TestCase
     private const ACL_PASSWORD = 'synthetic-g2-acl-password';
 
     /**
-     * Independent fixed goldens computed outside production derivers (KEY_SCOPE_ENCODING_E1.md §3.7 & DEC-047 §4)
+     * Independent fixed goldens computed outside production derivers (KEY_SCOPE_ENCODING_E1.md §3.7 & DEC-046 §4)
      * for secret `synthetic-key-secret-not-for-production`.
      */
     private const GOLDEN_SECRET = 'synthetic-key-secret-not-for-production';
@@ -301,7 +300,7 @@ final class NonAccountKeyFramingRedisTest extends TestCase
         // E1 account score key matches the independent KEY_SCOPE_ENCODING_E1.md §3.7 golden under `e1:score:` (never computed from production derivers).
         self::assertContains(self::e1PhysicalKey('score', self::GOLDEN_E1_K4), $keys);
 
-        // Simple fixed-window budget key matches the independent DEC-047 §4 pre-G2 golden under `v1:budget:` (never computed from production derivers).
+        // Simple fixed-window budget key matches the independent DEC-046 §4 pre-G2 golden under `v1:budget:` (never computed from production derivers).
         self::assertContains(self::v1PhysicalKey('budget', self::GOLDEN_SIMPLE_KEY), $keys);
     }
 
@@ -511,7 +510,7 @@ final class NonAccountKeyFramingRedisTest extends TestCase
         ));
         self::assertCount(4, $e1Blocks, 'All 4 K5 snapshot members must be persisted as blocks under the e1:block: layout.');
 
-        // ACL preflight (DEC-042): Redis user can read v1 + e1 keys and run EVAL, but lacks `hset` required by the commit plan;
+        // ACL preflight (DEC-041): Redis user can read v1 + e1 keys and run EVAL, but lacks `hset` required by the commit plan;
         // commit must fail with `NOPERM request commit:` before any write, leaving both v1 and e1 keyspaces completely unchanged.
         $user = 'g2_ro_' . bin2hex(random_bytes(4));
         $this->users[] = $user;

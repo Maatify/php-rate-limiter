@@ -29,7 +29,7 @@ interface SimpleRateLimitOperationalReaderInterface
      *     subject is blank, the persisted effective reset boundary is not
      *     representable as a PHP integer, the delegated caller-time store path
      *     rejects a negative timestamp (DEC-017), or ownership/provider refusal
-     *     occurs (DEC-041). Delegated backend read failures propagate rather
+     *     occurs (DEC-040). Delegated backend read failures propagate rather
      *     than converting to enforcement results.
      */
     public function read(

@@ -22,14 +22,13 @@ use PHPUnit\Framework\TestCase;
  * F-G4-12 preflights required HARD_BLOCK publication expiry in the selected wide/limited fresh, prerequisite and existing states;
  * F-G4-13 preflights required direct/rotated correlation expiry in its selected fresh and Previous-present prerequisite states.
  * F-G4-15 extends whole-plan preflight to the required direct score/budget/block/lease/lifecycle expiry fixtures.
- * Those preflight refusals execute no expiry. Other reached expiry denials retain DEC-043 NOPERM; genuine range refusal
+ * Those preflight refusals execute no expiry. Other reached expiry denials retain DEC-042 NOPERM; genuine range refusal
  * keeps `expiry not representable` with its existing cleanup limits.
  * Historical `before` is replayed only against its historical source SHA. Every case has its own temporary ACL account;
  * the data is synthetic; the keyspace is read from outside Lua with DUMP and PEXPIRETIME. With `EXPIRY_270_EVIDENCE` set to a file
  * path each case appends one JSON line of what it observed.
  */
 #[Group('redis-expiry-provenance-270')]
-#[Group('php32')]
 final class ExpiryProvenanceDirectStudy270Test extends TestCase
 {
     private const PASSWORD = 'synthetic-study-password';

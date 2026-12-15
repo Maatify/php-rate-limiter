@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 
 use Maatify\RateLimiter\Contract\ExecutionContextProviderInterface;
 
-/** A scripted execution-context provider for the ownership tests (DEC-041): counts its calls, returns what its callback returns. */
+/** A scripted execution-context provider for the ownership tests (DEC-040): counts its calls, returns what its callback returns. */
 final class StubContextProvider implements ExecutionContextProviderInterface
 {
     public int $calls = 0;

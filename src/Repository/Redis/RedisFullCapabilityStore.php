@@ -62,9 +62,9 @@ use DateTimeZone;
  * semantic time (#153 phase 2, DEC-016 rule 1): the caller-time methods receive
  * it, and the existing methods without a time parameter use the store's own
  * clock, never Redis `TIME` for logical deadlines. Physical key lifetimes stay
- * relative on the Redis clock (the request overlay/commit under DEC-051 and the
+ * relative on the Redis clock (the request overlay/commit under DEC-050 and the
  * physical rotation-bridge fallback read Redis `TIME` strictly for physical
- * expiry bookkeeping); Redis judges relative expiry; DEC-043 cleanup is limited
+ * expiry bookkeeping); Redis judges relative expiry; DEC-042 cleanup is limited
  * to keys created by that call, while the scoped actual-plan preflights refuse
  * ACL before mutation; current-first/previous-read-only rotation semantics, and
  * fail explicitly on structurally malformed generated lifecycle state. The Host
@@ -105,24 +105,24 @@ final class RedisFullCapabilityStore implements
     /** Maximum evaluations of one request before a persistent conflict is reported. */
     private const REQUEST_ATTEMPTS = 32;
 
-    /** Time a request may spend recalculating after a conflict, from the first conflict (DEC-051, superseding DEC-037). */
+    /** Time a request may spend recalculating after a conflict, from the first conflict (DEC-050, superseding DEC-037). */
     private const DEFAULT_REQUEST_RETRY_BUDGET_MILLISECONDS = 500;
 
     private ?RedisAdmissionOperations $admission = null;
 
     private ?RedisAdmissionOperations $outcomeAdmission = null;
 
-    /** DEC-041: the context domain configured for this store, retained for the store's lifetime; null means the default Fiber domain. */
+    /** DEC-040: the context domain configured for this store, retained for the store's lifetime; null means the default Fiber domain. */
     private readonly ?ContextDomain $ownDomain;
 
     /** T-5: the first backend failure a step of the held request met, even when the step handled it and went on. */
     private ?BackendFailureException $requestBackendFailure = null;
 
-    /** First overlay dispatch/import error that left this outer attempt without a complete trusted read set (DEC-051). */
+    /** First overlay dispatch/import error that left this outer attempt without a complete trusted read set (DEC-050). */
     private ?\Throwable $requestOverlayFailure = null;
 
     /**
-     * DEC-046 (superseding DEC-044): the store this object is a layout view of, or null for the store itself. A view shares the request state, the ownership and
+     * DEC-045 (superseding DEC-043): the store this object is a layout view of, or null for the store itself. A view shares the request state, the ownership and
      * `transactRequest()` of its root, so both layouts are one transaction.
      */
     private ?self $root = null;
@@ -152,8 +152,8 @@ final class RedisFullCapabilityStore implements
      * run answers `NOPERM` and names the command only (no key, no value); anything else keeps `expiry not representable`
      * (the genuine range refusal). A missing or failing `acl_check_cmd` keeps `expiry not representable`.
      *
-     * A request overlay (transactRequest, DEC-042) hides `acl_check_cmd` (`false`), so the overlaid evaluation of a store
-     * script answers exactly as before and the DEC-042 commit preflight stays the only ACL judge of a held request.
+     * A request overlay (transactRequest, DEC-041) hides `acl_check_cmd` (`false`), so the overlaid evaluation of a store
+     * script answers exactly as before and the DEC-041 commit preflight stays the only ACL judge of a held request.
      * Only EXPIRE / PEXPIRE / PEXPIREAT are used as the judge: `SET ... EX` past Redis's bound replies OK and stores nothing.
      */
     private const LUA_EXPIRY_JUDGE = <<<'LUA'
@@ -180,7 +180,7 @@ LUA;
      * ARGV, a canonical non-negative Lua-exact integer (DEC-017). No store
      * script reads Redis `TIME` for logical deadlines; physical lifetimes stay
      * relative on the Redis clock (only physical expiry bookkeeping—such as the
-     * request overlay/commit under DEC-051 and the physical rotation-bridge
+     * request overlay/commit under DEC-050 and the physical rotation-bridge
      * fallback—reads Redis `TIME`). Logical deadlines are the caller's `now`
      * plus a TTL.
      */
@@ -239,8 +239,8 @@ LUA;
     /**
      * F15: one actual ordered plan for direct score/budget/block/lease/lifecycle mutations.
      * Redis 7+ checks every command/key/argument before executing that same list. The overlay
-     * hides acl_check_cmd; DEC-042 remains its final-save authority. Each expiry keeps its own
-     * created-key snapshot and DEC-043 cleanup; this is not rollback for other runtime errors.
+     * hides acl_check_cmd; DEC-041 remains its final-save authority. Each expiry keeps its own
+     * created-key snapshot and DEC-042 cleanup; this is not rollback for other runtime errors.
      */
     private const DIRECT_STATE_MUTATION_PLAN = <<<'LUA'
 local directOps = {}
@@ -1550,10 +1550,10 @@ LUA;
     /**
      * Direct correlation DISTINCT/WATCH and their rotated variants build one actual ordered mutation plan.
      * Redis 7+ preflights its exact commands/keys/arguments before the first mutation; native NOPERM names only command
-     * and plan position, with no retry/fallback or partial ACL mutation. The overlay hides acl_check_cmd and keeps DEC-042
+     * and plan position, with no retry/fallback or partial ACL mutation. The overlay hides acl_check_cmd and keeps DEC-041
      * as its final-save authority. Only required branch operations are planned; replies use validated pre-state and the
      * known mutation result, without a permission check for a read no longer needed. Each expiry carries an independent
-     * snapshot of the keys created before that point, retaining DEC-043's bounded cleanup, not rollback for other errors.
+     * snapshot of the keys created before that point, retaining DEC-042's bounded cleanup, not rollback for other errors.
      */
     private const CORRELATION_MUTATION_PLAN = self::LUA_TIME_PRELUDE . "\n" . <<<'LUA'
 local correlationOps = {}
@@ -1687,8 +1687,8 @@ LUA;
      * Direct non-rotating bounded snapshots and observation groups plan their exact ordered writes before execution.
      * Redis 7+ checks every actual command/key/argument with acl_check_cmd before the first write; a refusal is native
      * NOPERM naming only the command and plan position. Duplicate/full bounded observations add no write operations.
-     * The overlay hides acl_check_cmd and holds these same operations for DEC-042's final request preflight.
-     * Only bounded snapshot EXPIRE operations carrying `created` metadata retain DEC-043's pcall judge and created-key cleanup.
+     * The overlay hides acl_check_cmd and holds these same operations for DEC-041's final request preflight.
+     * Only bounded snapshot EXPIRE operations carrying `created` metadata retain DEC-042's pcall judge and created-key cleanup.
      * WATCH SET EX / EXPIRE keep their previous redis.call execution and direct limits; no pcall judge or created-key cleanup
      * is added to them. Other Redis errors are not rolled back.
      */
@@ -1753,7 +1753,7 @@ local function planBoundedSnapshot(setKey, metaKey, ttl, member, capacity, nativ
   return {members = members, accepted = 1, added = 1, expires = expires}
 end
 
--- Build the actual ordered operations once. `created` keeps the existing DEC-043 cleanup for a genuine expiry refusal.
+-- Build the actual ordered operations once. `created` keeps the existing DEC-042 cleanup for a genuine expiry refusal.
 local function appendBoundedSnapshot(ops, plan, setKey, metaKey, ttl, member)
   table.sort(plan.members)
   if plan.added == 1 then
@@ -1769,7 +1769,7 @@ local function appendBoundedSnapshot(ops, plan, setKey, metaKey, ttl, member)
 end
 
 local function executeBoundedObservationPlan(ops)
-  -- The request overlay deliberately hides this function: DEC-042 judges the final request save, not its held operations.
+  -- The request overlay deliberately hides this function: DEC-041 judges the final request save, not its held operations.
   if redis.acl_check_cmd then
     for index, op in ipairs(ops) do
       if not redis.acl_check_cmd(unpack(op)) then
@@ -2168,8 +2168,8 @@ LUA;
      * plan position, without retry/fallback or partial publication. Current-only writes, Previous history, fixed pauses,
      * stable lifecycle identity and relative expiry authority are unchanged. The exact decimal exclusive cycle cutoff preserves
      * every validated retained cycle through pruning. Planning accounts for pause deletion/recreation
-     * before extending TTLs; an unneeded expiry is omitted. The request overlay leaves ACL judgment to DEC-042's final save.
-     * Existing EXPIRE pcall/created-key cleanup remains bounded as in DEC-043; other Redis errors are not rolled back.
+     * before extending TTLs; an unneeded expiry is omitted. The request overlay leaves ACL judgment to DEC-041's final save.
+     * Existing EXPIRE pcall/created-key cleanup remains bounded as in DEC-042; other Redis errors are not rolled back.
      */
     private const HARD_BLOCK = self::LUA_EXPIRY_JUDGE . "\n" . <<<'LUA'
 local lifecycleGeneration = ARGV[10] or ''
@@ -2437,7 +2437,7 @@ if lifecycleGeneration ~= '' then
   plan('HSET', scoreKey, 'reentryId', actualId, 'reentryValidUntil', scoreExpiry, 'reentryGeneration', lifecycleGeneration)
 end
 -- Redis 7+: check exactly the commands, keys, arguments and order executed
--- below. The request overlay hides this check; DEC-042 owns its final save.
+-- below. The request overlay hides this check; DEC-041 owns its final save.
 if redis.acl_check_cmd then
   for index, op in ipairs(ops) do
     if not redis.acl_check_cmd(unpack(op)) then
@@ -2523,7 +2523,7 @@ LUA;
      * runtime always passes its own `now` through the caller-time methods.
      *
      * `$requestRetryBudgetMilliseconds` bounds the wall time a request evaluated through `transactRequest()` may spend
-     * recalculating after its first conflict (DEC-051, superseding DEC-037); a request always gets a second evaluation.
+     * recalculating after its first conflict (DEC-050, superseding DEC-037); a request always gets a second evaluation.
      */
     public function __construct(
         private readonly RedisCommandExecutorInterface $redis,
@@ -2539,7 +2539,7 @@ LUA;
             throw new RateLimiterException('Redis namespace contains invalid characters or length.');
         }
         $this->fallbackClock = $clock ?? new SystemClock(new DateTimeZone('UTC'));
-        // DEC-041: a configured provider is bound to this store at construction and retained for its lifetime.
+        // DEC-040: a configured provider is bound to this store at construction and retained for its lifetime.
         $this->ownDomain = $executionContext === null ? null : ContextDomain::forProvider($executionContext);
         if ($executionContext !== null) {
             OwnershipRegistry::bindAll([$this], $executionContext);
@@ -2573,14 +2573,14 @@ LUA;
         }
     }
 
-    /** DEC-046 (superseding DEC-044): the store this object belongs to; the store itself when it is not a view. */
+    /** DEC-045 (superseding DEC-043): the store this object belongs to; the store itself when it is not a view. */
     private function root(): self
     {
         return $this->root ?? $this;
     }
 
     /**
-     * DEC-046 (superseding DEC-044), E1 contract §6.2 (a): a view of this very store bound to the E1 layout. It is a clone that points back at the root, so it shares
+     * DEC-045 (superseding DEC-043), E1 contract §6.2 (a): a view of this very store bound to the E1 layout. It is a clone that points back at the root, so it shares
      * the root's request state, ownership claim and `transactRequest()`; only the physical-key function differs.
      */
     public function e1Keyspace(): static
@@ -2598,7 +2598,7 @@ LUA;
     }
 
     /**
-     * DEC-041: admits an operation on this store (nested in the owner's call, a short-lived owner when nobody owns the store, or
+     * DEC-040: admits an operation on this store (nested in the owner's call, a short-lived owner when nobody owns the store, or
      * refused) for its whole duration, including its Host crossing.
      *
      * @template T
@@ -3107,7 +3107,7 @@ LUA;
      */
     public function commitBoundedObservationGroup(callable $evaluate): mixed
     {
-        // DEC-041: several commands and a callback: the whole method is one call of its owner.
+        // DEC-040: several commands and a callback: the whole method is one call of its owner.
         return $this->guarded('commitBoundedObservationGroup', function () use ($evaluate): mixed {
             for ($attempt = 0; $attempt < 3; $attempt++) {
                 [$result, $plans] = $evaluate();
@@ -3275,8 +3275,8 @@ LUA;
     /**
      * Increment Current WATCH with read-only Previous using the correlation actual-plan preflight. Required state and
      * the exact native-bounded decimal total are read before mutation; fresh Current needs no GET permission for its reply.
-     * Byte-identical logical keys delegate once to ordinary WATCH at the same supplied time (DEC-052); there is no separate Previous.
-     * INCR and its non-ACL pcall overflow behavior remain, as do fixed TTL and DEC-043's limited created-key cleanup.
+     * Byte-identical logical keys delegate once to ordinary WATCH at the same supplied time (DEC-051); there is no separate Previous.
+     * INCR and its non-ACL pcall overflow behavior remain, as do fixed TTL and DEC-042's limited created-key cleanup.
      */
     public function incrementWatchFlagAcrossRotationAt(string $currentKey, string $previousKey, int $ttlSeconds, int $now): int
     {
@@ -3375,7 +3375,7 @@ LUA;
      * Atomically saves `$state` only while the Redis circuit key is absent (for `$expectedVersion === ''`) or holds
      * valid persisted state whose exact raw bytes equal `$expectedVersion` (DEC-031, DEC-017).
      *
-     * Ownership is admitted before input validation (DEC-041): an independent overlapping caller receives
+     * Ownership is admitted before input validation (DEC-040): an independent overlapping caller receives
      * `OverlappingRequestException` before any validation or Redis command. Incoming `$state` is then validated locally
      * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`),
      * throwing `RateLimiterException` before any Redis command or deferred request mutation on violation.
@@ -3389,7 +3389,7 @@ LUA;
      * A valid stored state with different raw bytes, or a key that disappeared after reading a non-empty version,
      * returns `false` without mutating value or expiry.
      *
-     * Reply handling depends on the call path (D41, DEC-051): on a direct call, `binaryFlag()` accepts only `1`/`'1'`
+     * Reply handling depends on the call path (D41, DEC-050): on a direct call, `binaryFlag()` accepts only `1`/`'1'`
      * (written) and `0`/`'0'` (mismatch), rejecting any other raw reply (including bare `false`) with
      * `RateLimiterException`. Inside `transactRequest()`, a bare `false` returned by the executor in place of the outer
      * overlay envelope is rejected by `evalInRequest()` before `binaryFlag()` is reached and marks an incomplete
@@ -3401,7 +3401,7 @@ LUA;
      */
     public function saveIfVersion(string $policyName, string $expectedVersion, CircuitBreakerStateDTO $state): bool
     {
-        // DEC-041: admitted before validating or evaluating against held request state.
+        // DEC-040: admitted before validating or evaluating against held request state.
         return $this->guarded('saveIfVersion', function () use ($policyName, $expectedVersion, $state): bool {
             $this->validateCircuitStateForWrite($state);
 
@@ -3449,13 +3449,13 @@ LUA;
     }
 
     /**
-     * Persists `$state` after admitting request ownership (DEC-041) and validating the incoming state domain locally
+     * Persists `$state` after admitting request ownership (DEC-040) and validating the incoming state domain locally
      * in PHP (`status` in `CLOSED`/`OPEN`/`HALF_OPEN`; scalar and history timestamps non-negative native `int`,
      * DEC-017). Invalid input raises `RateLimiterException` before any Redis command or deferred request mutation.
      */
     public function save(string $policyName, CircuitBreakerStateDTO $state): void
     {
-        // DEC-041: admitted before the held request state is read.
+        // DEC-040: admitted before the held request state is read.
         $this->guarded('save', function () use ($policyName, $state): void {
             $this->validateCircuitStateForWrite($state);
             $raw = json_encode($state, JSON_THROW_ON_ERROR);
@@ -3546,7 +3546,7 @@ LUA;
      * lifecycle evidence; a difference between logical expiry and finite
      * physical TTL is not itself corruption. Legacy state with both
      * `generation` and `expiresAt` absent derives its compatibility-read expiry
-     * from Redis `PTTL` (DEC-040); generation-less state carrying a valid
+     * from Redis `PTTL` (DEC-039); generation-less state carrying a valid
      * stored `expiresAt` uses that stored expiry, whereas a present-empty or
      * non-positive `generation` field is malformed persisted state. Lifecycle
      * evidence is inspected only after the selected source passes physical
@@ -3563,7 +3563,7 @@ LUA;
      * absence; neither outcome proves storage rollback, and inside
      * `transactRequest()` a bare `false` at the outer overlay envelope is an
      * incomplete-overlay failure while a malformed semantic reply after a
-     * complete overlay delta follows DEC-051). Stale, expired,
+     * complete overlay delta follows DEC-050). Stale, expired,
      * active-L2+-hard-block (on Current or Previous), or generation-mismatched
      * structurally valid evidence is omitted from the returned snapshot without
      * mutation and without raising.
@@ -3884,7 +3884,7 @@ LUA;
      * original server error text (neither outcome proves storage rollback, and
      * inside `transactRequest()` a bare `false` at the outer overlay envelope
      * is an incomplete-overlay failure while a malformed semantic reply after a
-     * complete overlay delta follows DEC-051); when read-only Previous score
+     * complete overlay delta follows DEC-050); when read-only Previous score
      * is selected as the source (and distinct from Current), any retained
      * Previous claim marker is also inspected read-only (with the same
      * malformed/inconsistent marker validation, and returning `false` without
@@ -3974,7 +3974,7 @@ LUA;
         AdmissionOutcomeDTO $outcome,
         int $now,
     ): AdmissionPermitClaimEnum {
-        // DEC-036 / DEC-051 item 9 (superseding DEC-037 item 7): the claim and the admission effects of an outcome are one atomic command of their own. It is
+        // DEC-036 / DEC-050 item 9 (superseding DEC-037 item 7): the claim and the admission effects of an outcome are one atomic command of their own. It is
         // never held back by a request overlay, so it stays claimed when the evaluation after it is rejected or recalculated,
         // also while the request holds a circuit recovery step (#258). The caller applies it once per request.
         return $this->outcomeAdmission()->claimAdmissionPermitWithOutcome($lane, $subject, $operation, $outcome, $now);
@@ -4081,7 +4081,7 @@ LUA;
      */
     private function eval(string $script, array $keys, array $args): mixed
     {
-        // DEC-041: admitted before the held request state is read, so an independent call cannot observe it.
+        // DEC-040: admitted before the held request state is read, so an independent call cannot observe it.
         return $this->guarded('eval', function () use ($script, $keys, $args): mixed {
             if ($this->root()->requestState !== null) {
                 return $this->evalInRequest($script, $keys, $args);
@@ -4096,7 +4096,7 @@ LUA;
     /**
      * Implements `RequestAtomicStoreInterface::transactRequest()`; the guarantees stated there all apply.
      *
-     * Limits of this store, which belong to it and not to the interface (DEC-051, successor of DEC-037):
+     * Limits of this store, which belong to it and not to the interface (DEC-050, successor of DEC-037):
      *
      * - At most 32 evaluations of `$evaluate`.
      * - A random pause between evaluations that grows to 16 milliseconds.
@@ -4113,7 +4113,7 @@ LUA;
      * is not recorded by the transaction: `isHealthy()` returns false and keeps its failed-health-check semantics
      * (DEC-018). This pre-save refusal does not cover a failure while awaiting a commit reply, whose outcome can be
      * unknown as described below.
-     * A non-backend error from overlay dispatch or reply/delta import leaves that step's reads unproven (DEC-051).
+     * A non-backend error from overlay dispatch or reply/delta import leaves that step's reads unproven (DEC-050).
      * Delta import is all-or-none. A normal callback return throws the first such unchanged error without verify,
      * retry or commit, even with no held writes; an observed backend failure takes precedence as above. If an error
      * ends the callback, a verified conflict in the previously trusted held set may still retry within the bounds.
@@ -4134,19 +4134,19 @@ LUA;
      * both cases).
      *
      * Independent admission permit claim and outcome settlement (`claimAdmissionPermitWithOutcome()`, DEC-036 /
-     * DEC-051 item 9) executes directly outside the request overlay even while a request is held: if committed, it is
+     * DEC-050 item 9) executes directly outside the request overlay even while a request is held: if committed, it is
      * not rolled back by a later rejection, conflict, or retry exhaustion, and is not repeated by engine re-evaluation.
      * No general rollback guarantee exists for other runtime Redis errors (such as OOM or read-only replicas) once
      * commit writes begin.
      *
      * A request with held writes is refused with a `request commit: … expiry beyond the exactly readable range …` error reply, and none of the held writes are saved, when
-     * any key it read has a physical expiry at or above 2^53 milliseconds (DEC-045): Lua reads `PEXPIRETIME` as a double, which cannot hold that expiry
+     * any key it read has a physical expiry at or above 2^53 milliseconds (DEC-044): Lua reads `PEXPIRETIME` as a double, which cannot hold that expiry
      * to the millisecond, so a key read under it can be neither saved back literally nor proven unchanged. The refusal comes after the fingerprint
-     * comparison, so a key whose state changed is still a conflict first (DEC-051, superseding DEC-037), and before the write plan is validated and its first write.
-     * Reads, including the legacy lifecycle read (DEC-040), and a request that writes nothing are not affected. Any smaller expiry, and a key without
+     * comparison, so a key whose state changed is still a conflict first (DEC-050, superseding DEC-037), and before the write plan is validated and its first write.
+     * Reads, including the legacy lifecycle read (DEC-039), and a request that writes nothing are not affected. Any smaller expiry, and a key without
      * one, is saved exactly as it was.
      *
-     * A Redis ACL refusal of a command of the save is raised before the first write as a `NOPERM request commit: …` error reply (DEC-042): a
+     * A Redis ACL refusal of a command of the save is raised before the first write as a `NOPERM request commit: …` error reply (DEC-041): a
      * server error reply, not a `BackendFailureException`, never retried here, with none of the held writes saved.
      *
      * @template T
@@ -4156,7 +4156,7 @@ LUA;
      */
     public function transactRequest(callable $evaluate): mixed
     {
-        // DEC-041: admitted before the callback runs and before the held request state is inspected, whether or not a request is
+        // DEC-040: admitted before the callback runs and before the held request state is inspected, whether or not a request is
         // open, so a direct transaction without writes (which sends no command) cannot slip past the command-level check.
         return $this->guarded('transactRequest', fn(): mixed => $this->runRequest($evaluate));
     }
@@ -4190,7 +4190,7 @@ LUA;
             } catch (BackendFailureException $exception) {
                 throw $exception;
             } catch (OverlappingRequestException $exception) {
-                // DEC-041: an overlapping call is refused, never retried and never classified as a conflict over stale state.
+                // DEC-040: an overlapping call is refused, never retried and never classified as a conflict over stale state.
                 throw $exception;
             } catch (\Throwable $exception) {
                 if ($this->lostBackend() !== null) {
@@ -4236,7 +4236,7 @@ LUA;
      * the delta, and an internal `{"incomplete":true}` marker from a `pcall`-wrapped live-load failure (D67) raises an
      * adapter-constructed non-backend `RateLimiterException` without importing any delta (distinct from an executor-thrown
      * exception, which propagates unchanged per DEC-018). Dispatch or import failures retain the same first Throwable for this
-     * outer attempt (DEC-051); pre-dispatch serialization is outside that boundary. Backend failure keeps its separate
+     * outer attempt (DEC-050); pre-dispatch serialization is outside that boundary. Backend failure keeps its separate
      * first-backend precedence.
      *
      * @param list<string> $keys
@@ -4372,11 +4372,11 @@ LUA;
     }
 
     /**
-     * Save a finished request over a complete trusted read set (DEC-051).
+     * Save a finished request over a complete trusted read set (DEC-050).
      *
      * No commit command is sent when no held key is dirty; otherwise one script
      * compares every key the request read, checks write-plan ACL and expiry
-     * preconditions before the first write (DEC-042, DEC-045), returns `false`
+     * preconditions before the first write (DEC-041, DEC-044), returns `false`
      * on verified conflict without writing, and applies all dirty entries in
      * one batch when all read keys still match. No rollback is promised if
      * Redis errors after writes begin, and a lost commit reply leaves an
@@ -4423,7 +4423,7 @@ LUA;
      */
     private function command(array $command): mixed
     {
-        // DEC-041: every Redis command is admitted first (a direct capability call is a short-lived owner for the command), and
+        // DEC-040: every Redis command is admitted first (a direct capability call is a short-lived owner for the command), and
         // the executor is a Host crossing of the owning call.
         return $this->guarded('command', fn(): mixed => OwnershipRegistry::crossing($this->root(), function () use ($command): mixed {
             try {
@@ -4451,7 +4451,7 @@ LUA;
     /** The time of an existing contract method called directly: the store's clock, never Redis `TIME`. */
     private function fallbackNow(): int
     {
-        // DEC-041: the store's own clock is a Host crossing of the call that owns this store (the owner is taken by the caller first).
+        // DEC-040: the store's own clock is a Host crossing of the call that owns this store (the owner is taken by the caller first).
         return OwnershipRegistry::crossing($this->root(), fn(): int => $this->fallbackClock->now()->getTimestamp());
     }
 

@@ -239,7 +239,7 @@ recording it MUST NOT turn that same request into `HARD_BLOCK`. `ALLOW` and `HAR
 final decisions, budgetless policies, and early/degraded/admission/fallback returns that do
 not reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (distinct
 from inferring no earlier store write or known commit outcome after a runtime failure under
-DEC-015/DEC-051).
+DEC-015/DEC-050).
 
 How to read the gate (the detailed owner is [`DECISION_MATRIX.md` §2.5](DECISION_MATRIX.md#25-anti-equilibrium-gate-deterministic);
 this section restates nothing it does not state):
@@ -256,7 +256,7 @@ this section restates nothing it does not state):
   never reads it) and records on a non-success command whose normal pipeline final decision is
   `SOFT_BLOCK` (early/degraded/admission/fallback returns that do not reach the pipeline's
   watcher-recording step do not invoke `recordSoftBlock()`, which is distinct from inferring no
-  earlier store write or known commit outcome after a runtime failure under DEC-015/DEC-051).
+  earlier store write or known commit outcome after a runtime failure under DEC-015/DEC-050).
   The device watcher has additional conditions: the same account and non-null budget
   configuration, a K5 level in `getScoreThresholds()`, a policy that is not `API_OVERUSE`, a
   non-ephemeral request, and a durable device fingerprint
@@ -545,10 +545,10 @@ Correlation rules are mandatory and enforced per `DECISION_MATRIX.md`, including
 For every policy that does not opt into the admission reservation (§7.2), and for `checkOnly` and
 permit-less outcomes of an opted policy while its fleet fence is closed, these rules remain the shipped
 behavior under the Owner-approved interim Security-first posture, recorded in
-[DEC-050](decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md) (superseding DEC-027, while explicit permit-bearing outcomes of a healthy opted policy still settle through permit verification/claim).
+[DEC-049](decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md) (superseding DEC-027, while explicit permit-bearing outcomes of a healthy opted policy still settle through permit verification/claim).
 That posture is not a fix: although tracking issues #97, #100, and #106 were closed as `completed` on 2026-11-03,
 the underlying S0 shared-NAT/UA false-positive harm remains unresolved for those policies. No rule or threshold changes. A policy that opts in
-follows `DECISION_MATRIX.md` §12, DEC-022, and DEC-048.
+follows `DECISION_MATRIX.md` §12, DEC-022, and DEC-047.
 
 ---
 
@@ -601,7 +601,7 @@ the gate exactly as one answered to a `recordFailure` does; see the worked examp
 Anti-Equilibrium section. Budgetless policies and early/degraded/admission/fallback returns that
 never reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (distinct
 from inferring no earlier store write or known commit outcome after a runtime failure under
-DEC-015/DEC-051).
+DEC-015/DEC-050).
 
 ---
 
@@ -636,14 +636,14 @@ lifecycle; a custom name alone is not sufficient.
 
 **Status: active since 2026-10-20.** `RateLimiterBuilder::build()` constructs the admission runtime,
 with the package constants of DEC-035 (`AdmissionBudgetsDTO::packageDefaults()`), when a registered policy declares the capability. No Host
-input sets those package constants; the **only** Host-configurable admission bound is the optional proven-lane pending-permit limit (`RateLimiterBuilder::withProvenPendingPermitLimit()`, `DEC-049`). No default preset declares it: `login_protection`, `otp_protection` and
-`api_heavy_protection` keep today's behaviour. The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently.
+input sets those package constants; the **only** Host-configurable admission bound is the optional proven-lane pending-permit limit (`RateLimiterBuilder::withProvenPendingPermitLimit()`, `DEC-048`). No default preset declares it: `login_protection`, `otp_protection` and
+`api_heavy_protection` keep today's behaviour. The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-048`), and its own traffic can measure differently.
 
 * **The official opt-in variant: `LoginProtectionAdmissionPolicy` (Login only).** It is
   `LoginProtectionPolicy` with the same name `login_protection`, the same values, thresholds,
   deltas, budget, fallback and DEC-007 lifecycle, plus the capability, the `pre+out` mode and the
   budget group `login`. A Host selects it explicitly (`withPolicy(new LoginProtectionAdmissionPolicy())`);
-  within an already-compatible homogeneous fleet on the current E1/`f1`/`a1` key formats (`DEC-046`, `DEC-047`, `DEC-048`),
+  within an already-compatible homogeneous fleet on the current E1/`f1`/`a1` key formats (`DEC-045`, `DEC-046`, `DEC-047`),
   it replaces the default Login preset under the same name so prior account and device state is read on
   (this does not migrate incompatible pre-Stable key formats or support mixed-format workers or live rollback).
   There is no OTP variant: OTP was never measured under the admission
@@ -665,11 +665,11 @@ input sets those package constants; the **only** Host-configurable admission bou
   that issues a permit (healthy opted policy, open fleet fence, pre-check allowed) is followed by one
   outcome command carrying its permit (`new RateLimitCommand(..., permit: $permit)`) before the permit's
   deadline `D = 30 s` (`G = 600 s` retention is for late/duplicate/conflict classification, not settlement;
-  `DEC-035`, `DEC-050`). While the fleet fence is closed, `checkOnly` and permit-less outcomes follow the
+  `DEC-035`, `DEC-049`). While the fleet fence is closed, `checkOnly` and permit-less outcomes follow the
   non-opted S0 path (no reservation, no permit), whereas an explicit permit-bearing outcome of a healthy
-  opted policy still routes through permit verification and atomic claim (`DEC-050`). The library claims
+  opted policy still routes through permit verification and atomic claim (`DEC-049`). The library claims
   each valid permit at most once (preventing duplicate scoring via `CLAIM_WITH_OUTCOME`), while the atomic
-  permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-051`): on a
+  permit claim is independent of subsequent score-pipeline persistence (`DEC-036`, `DEC-050`): on a
   `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves none of that save's held
   score writes saved (while a lost commit reply leaves an unknown outcome and no rollback is promised for
   runtime Redis errors after writes begin; see `FAILURE_SEMANTICS.md` §4.5), whereas on separately composed
@@ -681,8 +681,8 @@ input sets those package constants; the **only** Host-configurable admission bou
 * **Custom policies and staged validation.** `RateLimiterBuilder::build()` validates store capabilities
   (`AdmissionReservationStoreInterface`, `AtomicAdmissionPermitStoreInterface`, and—when
   `withProvenPendingPermitLimit()` is configured—conditionally `SharedAdmissionConfigStoreInterface` per
-  `DEC-049`) and `RateLimiterConfig` admission parameters (`bindingKeySecret`, `admissionTrustDomain`,
-  `admissionStateSecret` ≥ 32 bytes, `DEC-048`), while `RateLimiterEngine` policy registration validates
+  `DEC-048`) and `RateLimiterConfig` admission parameters (`bindingKeySecret`, `admissionTrustDomain`,
+  `admissionStateSecret` ≥ 32 bytes, `DEC-047`), while `RateLimiterEngine` policy registration validates
   policy declaration and prerequisites with a typed `RateLimiterException`: the capability without the
   interface (and the interface without the capability), an empty budget group, `API_OVERUSE` combined,
   `FAIL_OPEN`, a missing `BudgetConfig`, missing `ACCOUNT` / `IP_PREFIX` fallback dimensions, and an

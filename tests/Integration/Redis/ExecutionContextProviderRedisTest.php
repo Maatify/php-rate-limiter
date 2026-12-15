@@ -19,13 +19,12 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-041: the optional execution-context provider on the official store and the Builder, against an isolated Redis: identity for a
+ * DEC-040: the optional execution-context provider on the official store and the Builder, against an isolated Redis: identity for a
  * scheduler whose contexts are not Fibers, the inheritance and the failure-atomic binding of a graph's resources, the retention of a
  * provider by the store that was configured with it, and the provider lease of an active direct call that inherited its provider.
  */
 #[Group('integration')]
 #[Group('fiber-ownership-260')]
-#[Group('php32')]
 final class ExecutionContextProviderRedisTest extends TestCase
 {
     private const REFUSAL = 'Maatify\\RateLimiter\\Exception\\OverlappingRequestException';

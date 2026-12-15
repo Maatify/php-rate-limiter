@@ -18,7 +18,6 @@ use Maatify\RateLimiter\Service\AdmissionRuntime;
 use Maatify\RateLimiter\Tests\Support\Admission\AdmissionScenarioBuilder as S;
 use Maatify\RateLimiter\Tests\Support\Admission\AdmissionStubStore;
 use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -26,7 +25,6 @@ use PHPUnit\Framework\TestCase;
  * integer reply that a native `int` cannot hold, and a permit deadline that overflows a native `int`. Every expectation here is
  * a typed input-contract failure or an exact value, never a `TypeError` and never a silently saturated number.
  */
-#[Group('php32')]
 final class AdmissionIntegerWidthTest extends TestCase
 {
     private const EXACT_MAX_DECIMAL = '9007199254740991';

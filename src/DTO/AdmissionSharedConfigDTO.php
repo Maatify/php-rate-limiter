@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\DTO;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * The effective shared admission configuration of one budget group as one worker holds it (DEC-049, successor of DEC-038):
+ * The effective shared admission configuration of one budget group as one worker holds it (DEC-048, successor of DEC-038):
  * today the proven-lane pending-permit limit, `off` when none is configured. Every worker in the same trust context on one
  * Redis registers the same value under one durable opaque `key` derived from `admissionStateSecret` (no `previousKey`;
  * survives arbitrary outer key-secret rotations).

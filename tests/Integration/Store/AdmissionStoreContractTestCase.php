@@ -363,7 +363,7 @@ abstract class AdmissionStoreContractTestCase extends TestCase
             S::device('dd', 'd:other', 2, 'dev-x', 600, 'same:family', 'dev-x'),
         )));
 
-        // Outcome settlement is not restricted by the reservation-only Current/Previous overlap check (DEC-049).
+        // Outcome settlement is not restricted by the reservation-only Current/Previous overlap check (DEC-048).
         $prevPending = S::counter('ppend_prev', 'c:prev-pend', 1, 600, null, 'm-prev');
         $curPending = S::counter('ppend_cur', 'c:cur-pend', 1, 600, 'c:prev-pend', 'm-cur');
         self::assertTrue($this->admitted($store, S::request($prevPending)));

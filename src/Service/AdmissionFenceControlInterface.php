@@ -10,7 +10,7 @@ namespace Maatify\RateLimiter\Service;
  * While the fence of a budget group is closed, `checkOnly` and permit-less outcomes of an opted policy run the
  * non-opted path (no admission reservation, no lane, no permit issued); however, an explicit permit-bearing outcome
  * of a healthy opted policy still routes to permit verification and atomic settlement even after the fence closes
- * (DEC-050 D7). The fence is opened once every worker in a homogeneous compatible fleet runs a version that reserves.
+ * (DEC-049 D7). The fence is opened once every worker in a homogeneous compatible fleet runs a version that reserves.
  *
  * A separate interface so that existing implementers of the runtime interfaces stay valid. `RateLimiterEngine` and
  * `CompositeRateLimiterRuntime` always implement this interface; an `instanceof` check proves only interface shape,

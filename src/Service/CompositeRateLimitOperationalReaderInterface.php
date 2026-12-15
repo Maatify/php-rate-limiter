@@ -43,7 +43,7 @@ interface CompositeRateLimitOperationalReaderInterface
      *     with the Builder that produced this reader, when a timestamp consumed
      *     by budget-epoch or cooldown-remaining arithmetic is negative (DEC-017),
      *     when a present future cooldown marker's exact remaining duration
-     *     exceeds the native integer range, or on ownership/provider refusal (DEC-041).
+     *     exceeds the native integer range, or on ownership/provider refusal (DEC-040).
      *     Delegated store/backend exceptions propagate as thrown by the backing store.
      */
     public function readScorePolicy(
@@ -65,7 +65,7 @@ interface CompositeRateLimitOperationalReaderInterface
      *     with the Builder that produced this reader, when `$subject` is blank,
      *     when the persisted reset boundary is not representable as a PHP
      *     integer, when the delegated caller-time store or clock path rejects a
-     *     negative timestamp (DEC-017), or on ownership/provider refusal (DEC-041).
+     *     negative timestamp (DEC-017), or on ownership/provider refusal (DEC-040).
      *     Delegated backend exceptions propagate as thrown by the backing store.
      */
     public function readSimpleThrottle(

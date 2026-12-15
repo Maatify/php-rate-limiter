@@ -64,6 +64,7 @@ final class QualificationEvidenceSchemaTest extends TestCase
         yield 'bad hash' => ['not a SHA-256', ['content_manifest', 'README.md'], 'abc'];
         yield 'ambiguous path' => ['malformed/ambiguous path', ['content_manifest', 'src/../README.md'], str_repeat('a', 64)];
         yield 'missing distribution evidence' => ['distribution_evidence is absent', ['distribution_evidence'], []];
+        yield 'missing git archive' => ['distribution_evidence.git_archive is absent or invalid', ['distribution_evidence', 'git_archive'], self::UNSET];
         yield 'git archive missing files' => ['required files missing', ['distribution_evidence', 'git_archive', 'required_files_missing'], ['src/X.php']];
         yield 'git archive differs from tree' => ['archive content equals', ['distribution_evidence', 'git_archive', 'archive_content_matches_tree'], false];
         yield 'git forbidden archive entries' => ['forbidden archive entries', ['distribution_evidence', 'git_archive', 'forbidden_entries'], ['.env']];

@@ -14,7 +14,6 @@ use PHPUnit\Framework\TestCase;
 
 /** F-185-11 (#185): explicit overflow checks, no `(int)` cast, and non-negative score deltas. */
 #[Group('f-185-11')]
-#[Group('php32')]
 final class ScoreArithmeticTest extends TestCase
 {
     /** @return iterable<string, array{string, int|string, int, ?int}> operation, a (text when it needs a 64-bit int), b, exact result or null for overflow */

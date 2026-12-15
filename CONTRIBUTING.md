@@ -69,7 +69,6 @@ composer test:unit
 composer test:integration
 composer test:core
 composer test:archive
-bash scripts/ci/run-phpunit-32bit.sh --group php32
 composer audit --no-interaction --abandoned=fail
 bash scripts/ci/run-consumer-verification.sh
 bash scripts/ci/check-php-syntax.sh
@@ -81,11 +80,10 @@ ACTIONLINT_BIN=/path/to/actionlint bash scripts/ci/lint-workflows.sh
 
 Note on `composer.json` `config.platform.php`: because the repository pins `config.platform.php` to `8.4.0` for lowest-supported floor resolution, plain `composer update` resolves against PHP 8.4.0 rather than the local interpreter. Use `bash scripts/ci/composer-update-actual-platform.sh` to verify latest-compatible dependency resolution against the actual local PHP runtime without leaving `composer.json` modified. `php scripts/ci/check-composer-php-boundary.php` verifies the technical minimum vs security-floor Composer boundary, and `php scripts/ci/check-php-runtime-security.php` verifies the runtime PHP security floor.
 
-`composer format:check` is the complete non-mutating PER Coding Style 3.1
-verification command: it checks the PHP-CS-Fixer PER-CS 3.0 baseline and the
-repository-owned PER 3.1 delta verifier. `composer format` applies baseline
-formatting and then runs the same non-mutating delta verification; any remaining
-PER 3.1 delta violation requires a manual mechanical fix.
+`composer format:check` is the non-mutating PHP coding-style verification
+command: it checks the repository with `php-cs-fixer/shim` against the
+configured non-risky `@PER-CS3x0` ruleset in `.php-cs-fixer.dist.php`.
+`composer format` applies that same practical formatter configuration.
 
 `composer test` runs the full maintained Unit, Integration, and System suites
 through the repository's canonical Redis lifecycle. It therefore requires
@@ -97,11 +95,6 @@ both PHP `ext-pcntl` (for forked PHP worker concurrency proofs) and PHP
 `ext-redis` (`RedisFullCapabilityStoreExtRedisIntegrationTest` fails explicitly
 if `ext-redis` is absent under Redis orchestration); neither `ext-pcntl`,
 `ext-redis`, nor Predis is a package runtime dependency in `composer.json`.
-`bash scripts/ci/run-phpunit-32bit.sh --group php32` runs PHPUnit on an actual 32-bit PHP
-(`linux/386`) container against an isolated Redis container (requires Docker with
-`linux/386` emulation/support). The bare script forwards its arguments to PHPUnit,
-so omitting `--group php32` runs the unfiltered suite on the 32-bit runtime rather
-than the dedicated CI lane.
 System tests are included
 in the full `composer test` run and protect end-to-end engine workflows and
 behavioral contracts.
@@ -150,8 +143,7 @@ bash scripts/ci/composer-update-actual-platform.sh
 
 The CI verification mapping is intentionally split across its gates:
 
-- The `composer test:core` matrix runs on PHP 8.4, 8.5, and 8.6: the full Unit, Integration, and System suite except the `archive` group. It does not include the dedicated 32-bit PHP job.
-- The dedicated `php-32bit` job runs only `bash scripts/ci/run-phpunit-32bit.sh --group php32` on an actual `linux/386` PHP 8.4 container; it is not part of the `composer test:core` matrix.
+- The `composer test:core` matrix runs on PHP 8.4, 8.5, and 8.6: the full Unit, Integration, and System suite except the `archive` group.
 - The `composer test:archive` matrix (Archive Replay Suite) runs the `archive` group on PHP 8.4, 8.5, and 8.6; the Final Gate requires it, so `composer test:core` and `composer test:archive` together are the complete `composer test` in CI.
 - The focused `composer test:integration` job runs independently on PHP 8.4 with `ext-redis`; the suite also requires `ext-pcntl` for its forked concurrency proofs.
 - The lowest-supported dependency job runs the complete `composer test` as its two parts in sequence, `composer test:core` then `composer test:archive`, the `archive` group included; `composer test:archive` also runs when `composer test:core` fails, so both parts report their failures, as the single `composer test` run did.
@@ -169,7 +161,7 @@ php scripts/ci/test-php-security-and-boundary.php
 ```
 
 `composer-update-actual-platform.sh` verifies dependency resolution against the actual local PHP platform;
-it is not a substitute for the dedicated 32-bit job or for running the Unit suite without Redis/Docker.
+it is not a substitute for running the Unit suite without Redis/Docker.
 `ext-redis` is a verification prerequisite for the Redis-backed Integration and Consumer Verification
 gates, and `ext-pcntl` is an additional prerequisite for the Integration suite's forked concurrency
 proofs; neither is a package runtime requirement.

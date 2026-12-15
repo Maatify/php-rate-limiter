@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Contract;
 
 /**
- * Optional Host contract (DEC-041): the identity of the execution context (Fiber, coroutine, ...) that is running now.
+ * Optional Host contract (DEC-040): the identity of the execution context (Fiber, coroutine, ...) that is running now.
  *
  * Needed only by a scheduler whose contexts are not PHP Fibers; Fibers are recognised without it. One provider INSTANCE is shared by
  * every graph and every directly used package store of the same scheduler: identities of different providers are never compared, and

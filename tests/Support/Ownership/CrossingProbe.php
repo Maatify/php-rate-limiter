@@ -8,7 +8,7 @@ use Fiber;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 
 /**
- * A switch for the Host callbacks of the ownership tests (DEC-041): once armed, `fire()` re-enters the store from the stack of the
+ * A switch for the Host callbacks of the ownership tests (DEC-040): once armed, `fire()` re-enters the store from the stack of the
  * callback that calls it, and `suspendHere()` suspends the fiber named in `$suspendIn` inside that callback.
  */
 final class CrossingProbe

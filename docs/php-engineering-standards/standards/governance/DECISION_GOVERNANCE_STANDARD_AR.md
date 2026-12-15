@@ -3,9 +3,9 @@
 ## بيانات المعيار
 
 - **Standard ID:** `std-decision-governance`
-- **Standard Version:** `1.0.0`
+- **Standard Version:** `1.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
-- **Version Status:** `OWNER-APPROVED BOOTSTRAP VERSION`
+- **Version Status:** `MUTABLE CANDIDATE` — محسوبة مرة واحدة من Frozen Version Baseline `1.0.0` (exact artifact blob `2c21ee8b3611eb234641bb3c9640ee3ccc756e5f`, Adoption baseline `14505abd4e3790a02c0e0830aa3bd273ebbc0e70`) وفق سياسة الإصدار؛ لا Freeze/Adoption جديدة بهذا التعديل.
 - **Canonical ownership:** `Durable Engineering Decision Recording, Discovery, Applicability, Active-Decision Binding, and Supersession Contract`
 - **اللغة المعتمدة:** العربية.
 - **النطاق:** حوكمة القرارات الهندسية الدائمة داخل Repository.
@@ -48,27 +48,27 @@ docs/decisions/DECISIONS_INDEX.md
 
 ## 2. Material Decision Threshold
 
-يكون `Material Decision` قرارًا له **continuing effect** يتجاوز micro-step الحالية، ويغلق اختيارًا أو يفرضه أو يمنعه على عمل لاحق. ويشمل ذلك، بحسب الانطباق:
+يكون `Material Decision` قرارًا هندسيًا له **continuing effect** يتجاوز micro-step الحالية، ويغلق اختيارًا ذا أثر جوهري مستقل على عمل لاحق. لا يكفي الاستمرار وحده، ولا التكرار وحده، ولا كون الاختيار يؤثر على Work Unit لاحقة إذا كان تطبيقًا عاديًا لعقد قائم.
+
+يشمل ذلك، بحسب الانطباق، عندما يكون له أثر جوهري مستقل:
 
 - اختيار Architecture أو architectural boundary.
-- Policy.
-- Ownership.
-- Public Contract.
-- security أو data boundary.
-- integration boundary.
-- persistent cross-cutting convention.
-- reusable implementation pattern.
-- important workflow rule.
+- Policy أو Ownership أو authority boundary.
+- Public Contract أو ضمان مستهلك/تكامل مؤثر.
+- security أو data أو financial أو runtime-safety boundary أو guarantee.
+- integration boundary أو trade-off يصعب الرجوع عنه ويستحق حفظ rationale مستقلة.
 - durable non-goal أو intentional limitation.
-- approved exception أو deviation عندما يسمح العقد المالك بذلك.
-- قرارًا يمنع أو يفرض اختيارًا في Work Units لاحقة.
+- approved exception أو deviation عندما يفرض العقد المالك تسجيلها أو اعتمادها صراحة.
 
-لا تحول هذه القاعدة كل implementation detail إلى ADR. ولا يحتاج technical micro-choice إلى Durable Decision Record لمجرد وجوده إذا كان:
+لا تحول هذه القاعدة كل implementation detail إلى ADR. ولا يحتاج Durable Decision Record بذاته، حتى لو تكرر أو استمر أثره داخل عقد قائم:
 
-- محصورًا في المهمة الحالية؛
-- لا يغلق اختيارًا مستقبليًا؛
-- لا يغير Architecture أو Policy أو Public Contract أو Ownership؛
-- ولا يملك continuing cross-task value.
+- تنفيذ أو إصلاح bug أو gap وفق عقد/ضمان قائم.
+- implementation detail أو refactor أو تفصيل تقني داخل scope مغلق.
+- اختبار، توثيق، DocBlock، README، مثال، أو تنظيم أثر غير معياري.
+- إعداد محلي/تشغيلي عادي أو تحديث pin/routine adoption وفق policy معتمدة، ما لم يغيّر policy أو exception أو عقدًا مؤثرًا.
+- إذن تنفيذ أو تفويض محدود في PR/Issue لسياق محدد، ما لم ينشئ استثناءً ماديًا يجب حفظه.
+
+إذا كان الاختيار ممثلًا بوضوح في Standard/Architecture/Contract canonical قائم ولم تضف decision المستقلة قيمة دائمة مستقلة، فالمصدر canonical هو عقد التنفيذ الحالي. سجّل ADR عندما تكون هناك قيمة تاريخية/سلطوية مستقلة أو عندما يفرض العقد المالك ذلك.
 
 ## 3. Mandatory Durable Persistence
 
@@ -304,6 +304,10 @@ No fabricated historical ADR backfill.
 إذا كان هناك current canonical Standard يمثل behavior حاليًا دون ADR تاريخية، يظل Standard هو current source of truth ولا تُنشأ ADR تاريخية مخترعة لإكمال الشكل. لا يجوز Backfill إلا مع evidence authoritative كافٍ وowner-approved scope مستقل، وليس كجزء تلقائي من هذه Standard.
 
 ## 14. سجل تغييرات المعيار
+
+### `1.1.0`
+
+- تضييق §2 (Material Decision Threshold): continuing effect/التكرار وحدهما لا يكفيان؛ يلزم أثر جوهري مستقل. تنفيذ/إصلاح العقد القائم، التفاصيل التنفيذية/التوثيقية، الإعداد العادي، تحديث pin الروتيني وفق policy معتمدة، والتفويض المحدود لا تستلزم ADR بذاتها ما لم تغيّر عقدًا/سياسة/استثناءً ماديًا. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor) محسوبة من baseline `1.0.0`؛ لا تغيير في authority/supersession أو السجلات التاريخية. (Issue #237, Owner-approved F237-01)
 
 ### `1.0.0`
 

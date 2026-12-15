@@ -33,7 +33,6 @@ use PHPUnit\Framework\TestCase;
  * EVERY key (a foreign control included), directly and inside `transactRequest()`.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('lifecycle-legacy-read')]
 final class LifecycleLegacyReadExpiryRedisTest extends TestCase
 {

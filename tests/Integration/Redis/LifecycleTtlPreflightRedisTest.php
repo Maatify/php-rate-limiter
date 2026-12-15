@@ -32,7 +32,6 @@ use PHPUnit\Framework\TestCase;
  * reachable only through the store's own public method; the existing public K4/K4P protection (CallerTimeDecimalMillisecondsRedisTest) is kept as it is.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('lifecycle-ttl')]
 final class LifecycleTtlPreflightRedisTest extends TestCase
 {

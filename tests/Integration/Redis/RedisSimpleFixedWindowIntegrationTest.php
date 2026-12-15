@@ -23,7 +23,6 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
 use Maatify\SharedCommon\Infrastructure\SystemClock;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 
 /**
@@ -36,7 +35,6 @@ use RuntimeException;
  * this suite uses a real SystemClock and short real waits for the
  * boundary/expiry scenarios instead of a FixedClock.
  */
-#[Group('php32')]
 final class RedisSimpleFixedWindowIntegrationTest extends TestCase
 {
     private RedisFullCapabilityStore $store;

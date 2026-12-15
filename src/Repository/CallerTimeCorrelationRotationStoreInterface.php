@@ -32,7 +32,7 @@ interface CallerTimeCorrelationRotationStoreInterface extends CorrelationRotatio
 
     /**
      * `incrementWatchFlagAcrossRotation()`, judged at `$now`. Byte-identical keys perform
-     * one ordinary incrementWatchFlagAt() at that same supplied time, without reading another clock (DEC-052).
+     * one ordinary incrementWatchFlagAt() at that same supplied time, without reading another clock (DEC-051).
      */
     public function incrementWatchFlagAcrossRotationAt(string $currentKey, string $previousKey, int $ttlSeconds, int $now): int;
 }

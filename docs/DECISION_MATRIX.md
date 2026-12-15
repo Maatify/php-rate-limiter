@@ -126,7 +126,7 @@ Evaluation order is **strict and non-negotiable**:
     Budgetless policies, `ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback
     returns that do not reach the pipeline's watcher-recording step do not invoke
     `recordSoftBlock()` (which is distinct from inferring no earlier store write or known
-    commit outcome after a runtime failure under DEC-015/DEC-051). A current request MUST
+    commit outcome after a runtime failure under DEC-015/DEC-050). A current request MUST
     NOT record a soft event and then read that same event to become hard.
 
 **The budget is a decision candidate, not a fail-fast gate.** An active budget MUST NOT
@@ -402,12 +402,12 @@ source scope (§2.5.3). This event affects future requests only. Budgetless poli
 `ALLOW`/`HARD_BLOCK` decisions, and early/degraded/admission/fallback returns that never
 reach the pipeline's watcher-recording step do not invoke `recordSoftBlock()` (which is
 distinct from inferring no earlier store write or known commit outcome after a runtime
-failure under DEC-015/DEC-051).
+failure under DEC-015/DEC-050).
 
 The third `SOFT_BLOCK` remains a `SOFT_BLOCK`; recording it MUST NOT turn that same
 request into `HARD_BLOCK`. When the normal pipeline final decision before later failure
 handling is `ALLOW` or `HARD_BLOCK`, `recordSoftBlock()` is not invoked (without implying
-a universal no-persistence guarantee after a runtime failure under DEC-015/DEC-051).
+a universal no-persistence guarantee after a runtime failure under DEC-015/DEC-050).
 
 Therefore, Anti-Equilibrium has two distinct operations (both gated on a present account
 and non-null `BudgetConfig` in normal pipeline evaluation):
@@ -619,13 +619,13 @@ their own declared thresholds.
 
 ## 5. Correlation Rules (Attack Detection)
 
-> **Interim posture ([DEC-050](decisions/DEC-050_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md), which superseded DEC-027 on 2026-11-26):** for every policy that
+> **Interim posture ([DEC-049](decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md), which superseded DEC-027 on 2026-11-26):** for every policy that
 > does not opt into the admission reservation, and for `checkOnly` / permit-less outcomes of an opted policy while its fleet fence is
 > closed, the correlation rules in this section remain the shipped behavior under the
-> Owner-approved interim Security-first posture (while explicit permit-bearing outcomes of a healthy opted policy still settle through permit verification/claim under DEC-050). That posture
+> Owner-approved interim Security-first posture (while explicit permit-bearing outcomes of a healthy opted policy still settle through permit verification/claim under DEC-049). That posture
 > is not a fix: although tracking issues #97 (LOW passive-UA), #100 (K2 shared-NAT churn), and #106 (K1 spray
 > on shared NAT) were closed as `completed` on 2026-11-03, the underlying S0 shared-NAT/UA availability harm and limits remain unresolved for those policies, and legitimate shared-NAT users can still be
-> denied. A policy that opts in follows §12, DEC-022, and DEC-048 instead. This note changes no rule,
+> denied. A policy that opts in follows §12, DEC-022, and DEC-047 instead. This note changes no rule,
 > threshold, or table.
 
 ### 5.0 Near-Threshold Watch (Mandatory Anti N-1 Gaming)
@@ -651,7 +651,7 @@ require the additive bounded capability even without rotation: the no-rotation p
 sufficient for bounded distinct state). Rotated WATCH state requires
 `CorrelationRotationStoreInterface` only when a distinct Previous WATCH key is active;
 byte-identical WATCH keys delegate to one ordinary WATCH increment without requiring the
-rotation interface or refreshing an active TTL (DEC-052). `BoundedDistinctResultDTO` reports
+rotation interface or refreshing an active TTL (DEC-051). `BoundedDistinctResultDTO` reports
 the logical count and whether the member was accepted. Without rotation, duplicates are
 accepted without mutation or TTL refresh, while new members at the cap are rejected
 atomically without set growth; during rotation at distinct physical keys, observing a member
@@ -781,7 +781,7 @@ Operational contract:
   device-scoped candidates on lane `U` remain governed by §12). On `lane === null` (non-admission policies and closed-fence
   permit-less requests, retained S0 posture), the candidate participates in normal
   aggregation and eligible publication; producing a candidate is distinct from guaranteed
-  persistent save (DEC-029 deferral/drop, DEC-051 overlay commit, no cross-store atomicity).
+  persistent save (DEC-029 deferral/drop, DEC-050 overlay commit, no cross-store atomicity).
   `API_OVERUSE`, admission lane `P`, missing account or fingerprint, and missing real K4/K5
   do not observe this rule or require its capability.
 * During rotation, the previous device set is read-only, new logical members belong to the
@@ -1023,7 +1023,7 @@ a winning `HARD_BLOCK`'s persistence.
 * **Returned decision vs. persistent save:** returning a decision does not guarantee
   universal cross-store persistence or atomicity: K4 publication behind the DEC-007 fence
   follows DEC-029 bounded deferral/recomputation (`k4_publication_deferred` or dropped K4),
-  single-store request-atomic saves follow DEC-051 overlay commit/conflict boundaries, and
+  single-store request-atomic saves follow DEC-050 overlay commit/conflict boundaries, and
   separately composed stores retain their own per-store save semantics.
 
 Account safety always overrides IP convenience.
@@ -1142,7 +1142,7 @@ No new Anti-Equilibrium soft event recorded
 * Multi-signal evaluation is the default model; source identity is never proven by IP alone
   and never triggers account-wide K4 punishment, while typed policy/trust/lane contracts
   govern where shared-scope K1 enforcement is authoritative (`API_OVERUSE` K1 L3, §4.1;
-  untrusted `CREDENTIAL_SPRAY` K1 `HARD_BLOCK` under retained S0 posture per DEC-050, §5.1
+  untrusted `CREDENTIAL_SPRAY` K1 `HARD_BLOCK` under retained S0 posture per DEC-049, §5.1
   and §10.1), where K1 is advisory only (trusted sessions under `TRUSTED_AUTHENTICATION`),
   and where source capacity is a non-persisted `SOFT_BLOCK` (admission lane `U` under
   DEC-022/§12; lane `P` excludes collective K1/K2/K3)
@@ -1159,7 +1159,7 @@ No new Anti-Equilibrium soft event recorded
   under `TRUSTED_AUTHENTICATION` (a source capacity refusal of a policy that opts into the
   admission reservation is a non-persisted capacity bound, not a block: §12, `KEY_STRATEGY.md` §2,
   DEC-022); untrusted shared-scope K1 enforcement under non-admission/retained S0 posture
-  remains bounded by §10.1 and DEC-050, and `API_OVERUSE` enforces K1 per §4.1
+  remains bounded by §10.1 and DEC-049, and `API_OVERUSE` enforces K1 per §4.1
 * Device awareness is mandatory
 * Progressive escalation with persistence
 * Deterministic and atomic behavior
@@ -1173,8 +1173,8 @@ These limits are intended behavior approved by the Owner (#183, 2026-11-03) on t
 1. **Collective harm behind shared NAT (policies that do not opt into admission).** K1 and K2
    are shared-scope keys (IP prefix; IP prefix + normalized UA). Unrelated clients behind one
    NAT share them, so one client's failures, churn or credential spray can block the others
-   (#100, #106). This is the DEC-050 posture (superseding DEC-027). The supported
-   alternative is the admission reservation (the active decisions DEC-022, DEC-023, DEC-024, DEC-026, DEC-033, DEC-034, DEC-035, DEC-048, DEC-049 and DEC-050, §12), where K1 credential spray is
+   (#100, #106). This is the DEC-049 posture (superseding DEC-027). The supported
+   alternative is the admission reservation (the active decisions DEC-022, DEC-023, DEC-024, DEC-026, DEC-033, DEC-034, DEC-035, DEC-047, DEC-048 and DEC-049, §12), where K1 credential spray is
    not evaluated and is replaced by the source capacity `U_src` and the net failure cap `F`
    (DEC-022).
 2. **Trusted sessions on several accounts (policies that do not opt into admission).** The
@@ -1216,7 +1216,7 @@ explicit transient HARD failure with `RateLimitConcurrencyException` provenance
 reads and never throws `RateLimitConcurrencyException` for publication conflicts
 after the request's K4 and K5 writes (DEC-029; actual persistence, malformed-state,
 or backend failures still propagate, and held-save request commits remain governed
-by DEC-051): when a publication conflict is still not resolved after the bounded
+by DEC-050): when a publication conflict is still not resolved after the bounded
 attempts, the decision of the written/overlaid state is returned with the cause
 `k4_publication_deferred` and the block is left to the next successful publisher.
 
@@ -1228,12 +1228,12 @@ Active since 2026-10-20 for the policies that opt in: the official variant
 `LoginProtectionAdmissionPolicy` (name `login_protection`, budget group `login`) chosen explicitly by
 the Host, and custom policies that declare the capability. No default preset opts in. The builder
 constructs the admission runtime with the package constants (`AdmissionBudgetsDTO::packageDefaults()`, DEC-035) when a registered policy
-declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit()` as the single optional Host-configured bound (`DEC-049`). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-049`), and its own traffic can measure differently. For such a policy, while its fleet fence is open, the evaluation order of
+declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit()` as the single optional Host-configured bound (`DEC-048`). The figures recorded in DEC-034 (for example the co-located office replay, legitimate refusals 26/61 and capped attacker reach 40 under sliding windows, against 21/61 and 72 under the fixed windows of DEC-025) are measured trade-offs of registered replays that the Owner accepted (#220). They are not production guarantees: the bounds a deployment gets are the package constants (plus the optional Host-configured proven pending-permit limit when set, `DEC-048`), and its own traffic can measure differently. For such a policy, while its fleet fence is open, the evaluation order of
 §1 gains one stage:
 
 1. identity resolution, then the **lane** (a verified v2 credential selects the proven lane `P`, anything
    else the unproven lane `U`; while the fleet fence is closed, `checkOnly` and permit-less outcomes run
-   the path of a policy that did not opt in, whereas an explicit permit-bearing outcome of a healthy opted policy still settles through permit verification/claim under DEC-050);
+   the path of a policy that did not opt in, whereas an explicit permit-bearing outcome of a healthy opted policy still settles through permit verification/claim under DEC-049);
 2. the pipeline decides `ALLOW` or a block with the lane as a parameter (penalties read first);
 3. **admission**, only on an allowed `checkOnly`: all-or-nothing reservation of the lane's scopes. A
    refusal is a non-persisted `SOFT_BLOCK` (`source_capacity`, `source_failure_cap`,
@@ -1241,8 +1241,8 @@ declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit(
    `withProvenPendingPermitLimit()` is configured—`source_pending_permits`);
 4. outcomes (constructed with the permit via `new RateLimitCommand(..., permit: $permit)`) atomically
    claim the permit before deadline `D = 30 s` (`G = 600 s` retention is for late/duplicate/conflict
-   classification, not settlement; `DEC-050`), and on `accepted` proceed to the separate score pipeline
-   (claim completion is independent of later score-save completion per `DEC-036`/`DEC-051`: on a
+   classification, not settlement; `DEC-049`), and on `accepted` proceed to the separate score pipeline
+   (claim completion is independent of later score-save completion per `DEC-036`/`DEC-050`: on a
    `RequestAtomicStoreInterface` held save, a pre-commit rejection or abort leaves none of that save's
    held score writes saved while a lost commit reply leaves an unknown outcome and no rollback is promised
    for runtime Redis errors after writes begin — see `FAILURE_SEMANTICS.md` §4.5 — whereas on separately
@@ -1250,7 +1250,7 @@ declares the capability, with `RateLimiterBuilder::withProvenPendingPermitLimit(
    either case a duplicate does not replay scoring). On `U` a failure enters the source's net failure set and a success leaves it and refunds the
    account bucket; on `P` a success refunds the proof counters, a failure enters the cross-account
    failure set (D8, which a success never reduces), and either outcome releases the proven pending-permit
-   slot when configured (`DEC-049`). An outcome without an `accepted` claim scores nothing. An
+   slot when configured (`DEC-048`). An outcome without an `accepted` claim scores nothing. An
    admission whose outcome never arrives is a tombstone and changes no bound: the Host that drops
    outcomes is held only by the bounds of a `pre` Host (DEC-023 A-2, a conditional Host duty for
    admitted permit-issuing pre-checks; the library does not compensate).

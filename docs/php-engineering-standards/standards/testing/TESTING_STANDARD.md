@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-testing`
-- **Standard Version:** `5.1.0`
+- **Standard Version:** `5.2.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This document establishes the canonical, repository-wide Testing Standard for the Maatify ecosystem. Its primary purpose is to protect implemented behavior from regressions and unintended damage during future development.
@@ -92,6 +92,8 @@ Persistence, schema/install assets, transactions, Clock, external services, clea
 A Consumer Verification Harness MUST NOT be forced to call an externally controlled provider merely because the artifact owns provider-specific behavior. Its applicable deterministic workflow proof remains required; actual live-provider verification is assessed separately under `std-external-provider-verification` (`standards/integrations/EXTERNAL_PROVIDER_VERIFICATION_STANDARD.md`).
 
 The Harness is an additional external-consumer proof layer. It MUST NOT replace applicable Unit, Integration, or System/E2E coverage. System/E2E boundaries remain behavior-based as defined in Section 3.3, so browser automation is required only when browser/UI behavior is part of the contract. A Consumer Verification Harness also does not replace Real Host Validation or define release eligibility.
+
+A single maintained scenario and its implementation MAY serve as evidence for multiple applicable obligations simultaneously — including standalone smoke execution, System/E2E, and Consumer Verification Harness — when it independently satisfies each obligation's required boundaries, environments, services, clean-state premise, and assertion coverage. The obligation is proof completeness for each required boundary, not a separate file, suite, or job per obligation name. This paragraph applies to all applicable obligation types; it does not impose CVH obligations on Host contexts or restrict to Composer packages, and each obligation's applicability is determined by its own governing standard. A scenario that does not satisfy an obligation's applicable boundary requirements MUST NOT be counted as evidence for that obligation — for example, a unit mock, a mock service, or a scenario that bypasses production autoload or the installed artifact does not satisfy CVH or applicable real-service obligations that require those boundaries. Re-execution is required when production autoload, the installed artifact, the dependency graph, the runtime, real services or their side effects, the clean-state premise, or the required assertion coverage differ materially between obligations such that the same execution cannot prove all required boundaries independently; re-execution MAY reuse the same scenario, implementation, and runtime setup where they suffice to prove the required boundaries. Dropping existing maintained coverage, removing an applicable supported lane, or skipping a required obligation because another scenario exists is not permitted under this paragraph.
 
 ---
 
@@ -189,6 +191,11 @@ Where the feature depends on a real workflow or integration chain, appropriate s
 For artifacts covered by Section 3.4, completion and readiness also require the Consumer Verification Harness evidence defined there.
 
 ## 6. Version History
+
+### `5.2.0`
+
+- Issue #242 (`F242-01`): clarify that a single maintained scenario MAY serve as evidence for multiple applicable obligations simultaneously (smoke, System/E2E, Consumer Verification Harness) when it independently satisfies each obligation's applicable boundary requirements; clarify that this paragraph applies to all applicable obligation types and does not impose CVH on Host contexts or restrict to Composer packages; scope the boundary-requirement exclusion to each obligation's specific required boundaries; re-execution MAY reuse the same scenario, implementation, and runtime setup where they suffice to prove the required boundaries. Implementations compliant with the prior text remain compliant. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Frozen Version Baseline `5.1.0` (exact artifact blob `55f69fa37508d23556b61a046eb6decac6609cd4`, proven by a Completed VALID consumer Upgrade at upstream Adoption Commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` (identity withheld per `DEC-042`)): Issue #242 Minor → Mutable Candidate `5.2.0`. Candidate only; no Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed.
 
 ### `5.1.0`
 

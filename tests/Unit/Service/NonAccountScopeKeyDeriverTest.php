@@ -27,11 +27,10 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-047 (G2) defensive and offensive unit verification for checked framing, non-account `f1` derivation,
+ * DEC-046 (G2) defensive and offensive unit verification for checked framing, non-account `f1` derivation,
  * purpose separation, boundary bounds, E1/simple byte retention, LocalFallback/DeviceIdentity retention proofs,
  * and source guards. Runs on both 32-bit and 64-bit PHP.
  */
-#[Group('php32')]
 #[Group('g2-non-account-framing')]
 final class NonAccountScopeKeyDeriverTest extends TestCase
 {
@@ -39,7 +38,7 @@ final class NonAccountScopeKeyDeriverTest extends TestCase
     private const SP = 'synthetic-previous-secret-not-for-production';
 
     /**
-     * Independent expected map of all 33 registered DEC-047 purposes => exact total tuple arity `N`
+     * Independent expected map of all 33 registered DEC-046 purposes => exact total tuple arity `N`
      * (never derived dynamically from production `NonAccountScopePurpose::all()`).
      *
      * @var array<string, int>
@@ -180,16 +179,16 @@ final class NonAccountScopeKeyDeriverTest extends TestCase
         self::assertSame(
             self::EXPECTED_PURPOSES,
             NonAccountScopePurpose::all(),
-            'Production NonAccountScopePurpose registry must match the independent 33-purpose DEC-047 specification exactly.',
+            'Production NonAccountScopePurpose registry must match the independent 33-purpose DEC-046 specification exactly.',
         );
     }
 
     /**
-     * Verifies across all 33 registered DEC-047 purposes that the legacy colon-joined outer preimage
+     * Verifies across all 33 registered DEC-046 purposes that the legacy colon-joined outer preimage
      * (`{policy}:{legacyMiddle}:{env}:{tail}`) is ambiguous under `(policy, env)` shifts when holding
      * `{tail}` fixed, and that `f1` framing separates both preimage and HMAC digest.
      *
-     * Role-level classification (matching DEC-047 §5) explicitly distinguishes:
+     * Role-level classification (matching DEC-046 §5) explicitly distinguishes:
      * - `runtime-reachable-a4` (5 roles): proven end-to-end in runtime isolation tests
      *   (`NonAccountKeyFramingA4IsolationTest`, `NonAccountKeyFramingRedisTest`).
      * - `preimage-reachable-independent-tail` (6 roles): runtime tail (`fpHash`, `windowExpiresAt`,
@@ -285,7 +284,7 @@ final class NonAccountScopeKeyDeriverTest extends TestCase
                 "Legacy colon-joined outer preimage must match holding tail fixed for {$purpose} [{$spec['classification']}].",
             );
 
-            // 2. DEC-047 f1 produces distinct preimages AND distinct HMAC digests on that pair.
+            // 2. DEC-046 f1 produces distinct preimages AND distinct HMAC digests on that pair.
             $f1PreA = NonAccountScopeKeyDeriver::preimage([$purpose, $policyA, $envA, ...$spec['semantics']]);
             $f1PreB = NonAccountScopeKeyDeriver::preimage([$purpose, $policyB, $envB, ...$spec['semantics']]);
             self::assertNotSame($f1PreA, $f1PreB, "f1 preimage must separate outer (policy, env) shift for {$purpose} [{$spec['classification']}].");

@@ -167,6 +167,17 @@ final class ComposerAuditEvidenceTest extends TestCase
         $result = $this->verify();
 
         self::assertSame('FAIL', $result['status']);
+        self::assertArrayHasKey('dist_correspondence_binding', $result['checks']);
+        self::assertSame('PASS', $result['checks']['dist_correspondence_binding']['status']);
+        $bindingDetails = $result['checks']['dist_correspondence_binding']['details'] ?? null;
+        self::assertIsArray($bindingDetails);
+        self::assertSame('git_archive', $bindingDetails['expected_archive'] ?? null);
+        $checkOrder = array_keys($result['checks']);
+        self::assertLessThan(
+            array_search($failingCheck, $checkOrder, true),
+            array_search('dist_correspondence_binding', $checkOrder, true),
+            'dist_correspondence_binding must run before Composer pre-install checks.',
+        );
         self::assertSame('FAIL', $result['checks'][$failingCheck]['status'], $failingCheck);
         self::assertContains($result['checks'][$failingCheck]['message'], $result['failures']);
         self::assertFileDoesNotExist($this->dir . '/update.ran', 'composer update must not run when required audit evidence is missing');
@@ -181,6 +192,19 @@ final class ComposerAuditEvidenceTest extends TestCase
 
         self::assertSame('PASS', $result['status'], implode("\n", $result['failures']));
         self::assertFileExists($this->dir . '/update.ran');
+        self::assertArrayHasKey('dist_correspondence_binding', $result['checks']);
+        self::assertSame('PASS', $result['checks']['dist_correspondence_binding']['status']);
+        $bindingDetails = $result['checks']['dist_correspondence_binding']['details'] ?? null;
+        self::assertIsArray($bindingDetails);
+        self::assertSame('git_archive', $bindingDetails['expected_archive'] ?? null);
+        self::assertTrue($bindingDetails['archive_hash_parity'] ?? false);
+        self::assertTrue($bindingDetails['reused_equivalent_hash_map'] ?? false);
+        $checkOrder = array_keys($result['checks']);
+        self::assertLessThan(
+            array_search('composer_resolution', $checkOrder, true),
+            array_search('dist_correspondence_binding', $checkOrder, true),
+            'dist_correspondence_binding must be established before composer_resolution.',
+        );
         self::assertSame('PASS', $result['checks']['composer_version_evidence']['status']);
         self::assertSame('PASS', $result['checks']['preferred_install_evidence']['status']);
         self::assertSame('Composer version 2.10.3 2026-08-27 13:34:23', $result['composer_audit']['composer_version']);

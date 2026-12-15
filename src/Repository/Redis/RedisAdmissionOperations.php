@@ -33,13 +33,13 @@ use Maatify\RateLimiter\Service\KeyPreimageFraming;
  * (`RESERVE`, `OUTCOME`, and `CLAIM_WITH_OUTCOME`) derive their exact write plan in execution order and check every
  * planned write command with `redis.acl_check_cmd` before the first write (`NOPERM …` naming only the command and
  * plan position, never keys, values, or permit ids); an ACL preflight refusal writes nothing (it is not a rollback for
- * other runtime Redis errors). Request-overlay commits (`RedisRequestOverlay`, DEC-037 / DEC-042) are separate. Malformed
+ * other runtime Redis errors). Request-overlay commits (`RedisRequestOverlay`, DEC-037 / DEC-041) are separate. Malformed
  * stored state is a Lua error reply `malformed admission state: …`, returned before any write. The reference test executor
  * (`RespRedisCommandExecutor`) raises it as `RateLimiterException`; a Host executor whose client throws on an error reply
  * (phpredis: `RedisException`) propagates that exception unchanged, as `RedisCommandExecutorInterface` requires. It is
  * never a `BackendFailureException` and never a fallback. A refusal writes nothing, never prunes, and `RESERVE` never
  * writes a previous generation (while `OUTCOME` settlement may release a distinct previous-derived pending counter
- * scope when explicitly named per DEC-049). Every key carries the namespace hash tag, so all admission keys of a
+ * scope when explicitly named per DEC-048). Every key carries the namespace hash tag, so all admission keys of a
  * namespace (hence of every verifier class) share one hash slot on the single, non-clustered Redis the store supports.
  *
  * Failure classification stays with the Host executor: `BackendFailureException` and every other throwable propagate
@@ -276,7 +276,7 @@ if hasPermit then
   if record == nil then return bad(err) end
   permitExists = not record.absent
 end
--- Shared configuration (DEC-049, durable key without previousKey): compare before any gate and any write; register in phase 3.
+-- Shared configuration (DEC-048, durable key without previousKey): compare before any gate and any write; register in phase 3.
 local cfgKey, cfgValue = KEYS[2 * n + 2], ARGV[9 + 6 * n]
 local cfgRegister = nil
 if cfgValue ~= '' then
@@ -335,7 +335,7 @@ end
 if firstRefusal then return {0, firstRefusal, longestRetry} end
 if permitExists then return {0, 0, 0} end
 -- Phase 3: derive the exact write plan from validated state, check every planned write command against the account's ACL
--- before the first write (DEC-042 pattern), and then execute the plan in order.
+-- before the first write (DEC-041 pattern), and then execute the plan in order.
 local plan = {}
 if cfgRegister ~= nil then
   plan[#plan + 1] = {'SET', cfgKey, cfgRegister}
@@ -431,7 +431,7 @@ for i = 1, n do
   sc[i] = s
 end
 -- Phase 2: derive the exact write plan from validated state, check every planned write command against the account's ACL
--- before the first write (DEC-042 pattern), and then execute the plan in order. A failure settles its member; a success
+-- before the first write (DEC-041 pattern), and then execute the plan in order. A failure settles its member; a success
 -- cancels a pending member that is not yet due, removes a settled one unless the scope keeps it, and refunds counters and
 -- the bucket. A success never removes a due pending member.
 local plan = {}
@@ -552,7 +552,7 @@ for i = 1, n do
   sc[i] = s
 end
 
--- Phase 3: derive the write plan (DEC-036, DEC-042). The plan is the exact sequence of write commands this settlement will issue, built
+-- Phase 3: derive the write plan (DEC-036, DEC-041). The plan is the exact sequence of write commands this settlement will issue, built
 -- from the state validated above and nothing else; no command is sent while it is built.
 local plan = {}
 plan[#plan + 1] = {'HSET', permitKey, 'state', 'CLAIMED', 'outcome', outcomeKind}
@@ -671,7 +671,7 @@ LUA;
         return $this->base() . ':p:' . hash('sha256', $preimage);
     }
 
-    /** The registered durable shared configuration of a budget group (DEC-049): a plain string, no expiry. */
+    /** The registered durable shared configuration of a budget group (DEC-048): a plain string, no expiry. */
     public function configKey(string $verifierClass, string $key): string
     {
         $preimage = KeyPreimageFraming::encodeTuple(
@@ -696,13 +696,13 @@ LUA;
         return $this->base() . ':permit:' . hash('sha256', $permitId);
     }
 
-    /** Physical key for the fleet-fence family (DEC-048 D3: strictly separate from binding epochs). */
+    /** Physical key for the fleet-fence family (DEC-047 D3: strictly separate from binding epochs). */
     public function fenceKey(string $key): string
     {
         return $this->base() . ':fence:' . hash('sha256', $key);
     }
 
-    /** Physical key for the durable account binding-epoch family (DEC-048 D3: strictly separate from fleet fences). */
+    /** Physical key for the durable account binding-epoch family (DEC-047 D3: strictly separate from fleet fences). */
     public function epochKey(string $key): string
     {
         return $this->base() . ':epoch:' . hash('sha256', $key);
@@ -780,7 +780,7 @@ LUA;
             if ($config === null || $index !== 0 || $retry !== 0) {
                 throw new RateLimiterException('Malformed admission reservation response.');
             }
-            throw new AdmissionConfigurationException('The admission shared configuration of this worker (proven pending permit limit ' . $config->value . ') differs from the one registered for budget group "' . $request->verifierClass . '". No reservation was made. Align every worker, or rebind the shared value explicitly (DEC-049).');
+            throw new AdmissionConfigurationException('The admission shared configuration of this worker (proven pending permit limit ' . $config->value . ') differs from the one registered for budget group "' . $request->verifierClass . '". No reservation was made. Align every worker, or rebind the shared value explicitly (DEC-048).');
         }
         if ($verdict === 1 && $index === 0 && $retry === 0) {
             return new AdmissionReservationResultDTO(true);

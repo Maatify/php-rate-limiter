@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * Closed 12-purpose registry for outer-secret Admission `a1` scope and member keys (DEC-048 D2).
+ * Closed 12-purpose registry for outer-secret Admission `a1` scope and member keys (DEC-047 D2).
  *
  * Every registered purpose fixes its required label (`pdev` => `'set'`; all other 11 => `''`).
  * Shared configuration (`pcfg`), fleet fence, binding epoch, cohort, and permit derivations live in their own

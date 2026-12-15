@@ -7,7 +7,7 @@ namespace Maatify\RateLimiter\Service;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 
 /**
- * The sole account derivation (DEC-046; bytes established by DEC-044, `docs/KEY_SCOPE_ENCODING_E1.md` §3): a length-prefixed preimage over opaque byte strings, an HMAC key domain of
+ * The sole account derivation (DEC-045; bytes established by DEC-043, `docs/KEY_SCOPE_ENCODING_E1.md` §3): a length-prefixed preimage over opaque byte strings, an HMAC key domain of
  * its own, and the textual key form `e1.` followed by 64 lowercase hexadecimal characters.
  *
  * @internal

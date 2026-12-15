@@ -14,8 +14,7 @@ use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
 use Maatify\RateLimiter\Tests\Support\FullCapability\FullCapabilityInMemoryStore;
 use PHPUnit\Framework\TestCase;
 
-/** Negative composition protection of the closed advanced constructor (DEC-046). */
-#[\PHPUnit\Framework\Attributes\Group('php32')]
+/** Negative composition protection of the closed advanced constructor (DEC-045). */
 final class ClosedAccountCompositionTest extends TestCase
 {
     public function testAnInjectedBudgetTrackerOnAnotherResourceIsRejectedByTheSignature(): void

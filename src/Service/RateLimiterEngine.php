@@ -39,7 +39,7 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
 class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBindingControlInterface, AdmissionBindingEpochInterface, AdmissionFenceControlInterface, AdmissionSharedConfigControlInterface, OwnedResources
 {
     /**
-     * DEC-041: the resources every independent call of this engine owns, and the context domain they are bound to (and its provider, held for
+     * DEC-040: the resources every independent call of this engine owns, and the context domain they are bound to (and its provider, held for
      * the engine's lifetime).
      *
      * @var list<object>
@@ -95,7 +95,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * DEC-041: one independent call. The whole resource set is acquired all-or-none before the clock, the breaker, any Host call or any
+     * DEC-040: one independent call. The whole resource set is acquired all-or-none before the clock, the breaker, any Host call or any
      * state is touched; the slots are released last, after the call's signals and clock reading.
      *
      * @template T
@@ -339,14 +339,14 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * T-5: run one recovery step in its own conditional held save (`transactRequest()`, DEC-051) on the shared
+     * T-5: run one recovery step in its own conditional held save (`transactRequest()`, DEC-050) on the shared
      * `RequestAtomicStoreInterface` so its held lease and state writes are committed together under the store's
      * pre-write validation and conflict checks (a pre-write rejection, callback abort, or conflict exhaustion leaves
      * held writes unsaved; no rollback is promised for Redis runtime errors after writes begin). If `transactRequest()`
      * throws a typed `BackendFailureException`, the step reruns with its lease and state kept in this process only,
      * the way an outage keeps them.
      *
-     * A `BackendFailureException` does not establish that nothing was stored (`RequestAtomicStoreInterface`, DEC-051):
+     * A `BackendFailureException` does not establish that nothing was stored (`RequestAtomicStoreInterface`, DEC-050):
      * raised before the save was applied, it leaves nothing saved; raised while awaiting the reply to the save, it
      * leaves the outcome unknown (the save may have applied in full). This method neither rolls the save back nor
      * learns whether it was applied.
@@ -414,7 +414,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
 
         $state = $this->circuitBreaker->getState($policyName);
         $recovering = $state->state !== \Maatify\RateLimiter\DTO\FailureStateDTO::STATE_CLOSED;
-        // T-5 (DEC-051, superseding DEC-037): a recovery step's held writes (lease, state change) join the request's overlay so a pre-write
+        // T-5 (DEC-050, superseding DEC-037): a recovery step's held writes (lease, state change) join the request's overlay so a pre-write
         // rejection, callback abort, or conflict exhaustion leaves held writes unsaved (distinct from a normal returned denial, which may still
         // commit); a lost commit reply remains an unknown outcome, and no rollback is promised for Redis runtime errors after writes begin.
         // Stores that cannot hold a request back keep sequential writes.
@@ -453,7 +453,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
 
         if ($recovering && !$atomicRecovery) {
             // On the repeated recovery path over the same RequestAtomicStoreInterface, run the recovery step in its own
-            // conditional held save (DEC-051: pre-write rejection, callback abort, or conflict exhaustion leaves held
+            // conditional held save (DEC-050: pre-write rejection, callback abort, or conflict exhaustion leaves held
             // writes unsaved; a lost commit reply remains an unknown outcome and no rollback is promised for runtime
             // errors after writes begin). Otherwise run the direct sequential recovery path.
             $early = $this->sequentialRecovery && $requestStore !== null && $this->circuitBreaker->usesStore($requestStore)
@@ -647,10 +647,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * Revoke prior admission credentials for `$accountId` by bumping its durable binding epoch (DEC-048).
+     * Revoke prior admission credentials for `$accountId` by bumping its durable binding epoch (DEC-047).
      *
      * `RateLimiterEngine` always implements `AdmissionBindingControlInterface`; interface presence does not
-     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-040). Backend
      * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
      * according to the store/executor contract.
      *
@@ -664,10 +664,10 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * Read the current durable binding epoch for `$accountId` (0 when never revoked; DEC-048).
+     * Read the current durable binding epoch for `$accountId` (0 when never revoked; DEC-047).
      *
      * `RateLimiterEngine` always implements `AdmissionBindingEpochInterface`; interface presence does not
-     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-041). Backend
+     * imply an admission runtime is configured. Runs under exclusive request ownership (DEC-040). Backend
      * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
      * according to the store/executor contract.
      *
@@ -683,7 +683,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
      *
      * `RateLimiterEngine` always implements `AdmissionFenceControlInterface`; interface presence does not
      * imply an admission runtime is configured or that `$budgetGroup` is opted in. Runs under exclusive
-     * request ownership (DEC-041). Backend outages (`BackendFailureException`) and native or explicit
+     * request ownership (DEC-040). Backend outages (`BackendFailureException`) and native or explicit
      * non-backend store/executor failures propagate according to the store/executor contract.
      *
      * @throws RateLimiterException when no admission runtime is configured (or on ownership overlap / key-framing overflow).
@@ -694,11 +694,11 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * Rebind the durable shared admission configuration for `$budgetGroup` to this worker's effective value (DEC-049).
+     * Rebind the durable shared admission configuration for `$budgetGroup` to this worker's effective value (DEC-048).
      *
      * `RateLimiterEngine` always implements `AdmissionSharedConfigControlInterface`; interface presence does
      * not imply an admission runtime is configured or that the store implements
-     * `SharedAdmissionConfigStoreInterface`. Runs under exclusive request ownership (DEC-041). Backend
+     * `SharedAdmissionConfigStoreInterface`. Runs under exclusive request ownership (DEC-040). Backend
      * outages (`BackendFailureException`) and native or explicit non-backend store/executor failures propagate
      * according to the store/executor contract.
      *
@@ -728,7 +728,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * Settle an explicit permit-bearing outcome of a healthy opted policy (DEC-048 D6, DEC-050 D7): always routed
+     * Settle an explicit permit-bearing outcome of a healthy opted policy (DEC-047 D6, DEC-049 D7): always routed
      * through permit verification and atomic claim even if the fleet fence has since closed, so a valid outstanding
      * permit settles once before its deadline `D` (30 s), while `G` (600 s) retains the record for late/duplicate/conflict
      * classification (not settlement), and an old, invalid, or foreign permit never scores in S0.
@@ -773,7 +773,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
         }
 
         // When the admission store implements RequestAtomicStoreInterface, lane resolution, evaluation on that same
-        // store, and an allowed pre-check's reservation share that store's held save (DEC-051, superseding DEC-037);
+        // store, and an allowed pre-check's reservation share that store's held save (DEC-050, superseding DEC-037);
         // independent outcome settlement is handled separately above, and there is no cross-store atomicity across
         // separately composed stores (each separate store uses its own write/save semantics).
         return $admission->atomically(function () use ($admission, $policy, $group, $context, $request, $device): RateLimitResultDTO {
@@ -844,7 +844,7 @@ class RateLimiterEngine implements RateLimiterRuntimeInterface, AdmissionBinding
     }
 
     /**
-     * DEC-041: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
+     * DEC-040: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
      *
      * @template T
      * @param callable(): T $call

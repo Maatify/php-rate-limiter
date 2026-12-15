@@ -117,11 +117,6 @@ final class PublishedArtifactVerifier
         $expectedContentManifest = $evidence['content_manifest'];
         /** @var array<string, mixed> $distEvidence */
         $distEvidence = is_array($evidence['distribution_evidence'] ?? null) ? $evidence['distribution_evidence'] : [];
-        $composerArchiveNode = is_array($distEvidence['composer_archive'] ?? null) ? $distEvidence['composer_archive'] : [];
-        /** @var array<string, string>|null $composerArchiveHashes */
-        $composerArchiveHashes = is_array($composerArchiveNode['release_facing_hashes'] ?? null)
-            ? $composerArchiveNode['release_facing_hashes']
-            : null;
         /** @var array<string, mixed>|null $sourceOnlyEvidence */
         $sourceOnlyEvidence = is_array($evidence['source_only_decision']) ? $evidence['source_only_decision'] : null;
         $audit['effective_repository'] = ReleaseContract::redactUrl($channel);
@@ -134,6 +129,33 @@ final class PublishedArtifactVerifier
             $failures[] = $channelCheck['message'];
 
             return $fail($target, $qualifiedSha, 'UNRESOLVED');
+        }
+
+        // 2b. Pre-install channel-corresponding dist hash binding (CI_WORKFLOW_STANDARD.md §2.6).
+        // QualificationEvidenceSchema has already verified the approved dist channel, both archive nodes,
+        // and exact equality of git_archive/composer_archive release_facing_hashes with content_manifest.
+        /** @var array<string, string>|null $expectedDistHashes */
+        $expectedDistHashes = null;
+        if ($deliveryPolicy === 'dist') {
+            $expectedArchiveKey = 'git_archive';
+            /** @var array<string, mixed> $channelArchive */
+            $channelArchive = $distEvidence[$expectedArchiveKey];
+            /** @var array<string, string> $expectedDistHashes */
+            $expectedDistHashes = $channelArchive['release_facing_hashes'];
+            $checks['dist_correspondence_binding'] = [
+                'status' => 'PASS',
+                'message' => sprintf(
+                    'Pre-install dist correspondence bound to channel-corresponding "%s" for "%s" (reusing schema-validated equivalent release-facing hash map).',
+                    $expectedArchiveKey,
+                    ReleaseContract::redactUrl($channel),
+                ),
+                'details' => [
+                    'channel' => ReleaseContract::redactUrl($channel),
+                    'expected_archive' => $expectedArchiveKey,
+                    'archive_hash_parity' => true,
+                    'reused_equivalent_hash_map' => true,
+                ],
+            ];
         }
 
         // 3. Source-only historical chain, proven BEFORE installation
@@ -218,14 +240,22 @@ final class PublishedArtifactVerifier
 
             // 6. Installed artifact content
             if ($installedPath !== '') {
-                $authoritativeManifest = ($observedMode === 'dist' && $composerArchiveHashes !== null)
-                    ? $composerArchiveHashes
-                    : $expectedContentManifest;
-                $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest);
-                foreach ($contentEval['checks'] as $key => $check) {
-                    $checks[$key] = $check;
-                    if ($check['status'] === 'FAIL') {
-                        $failures[] = $check['message'];
+                if ($observedMode === 'dist' && $expectedDistHashes === null) {
+                    $checks['installed_content'] = [
+                        'status' => 'FAIL',
+                        'message' => 'Observed dist installation cannot be verified without a pre-install channel-corresponding qualified hash map.',
+                    ];
+                    $failures[] = $checks['installed_content']['message'];
+                } else {
+                    $authoritativeManifest = $observedMode === 'dist'
+                        ? $expectedDistHashes
+                        : $expectedContentManifest;
+                    $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest);
+                    foreach ($contentEval['checks'] as $key => $check) {
+                        $checks[$key] = $check;
+                        if ($check['status'] === 'FAIL') {
+                            $failures[] = $check['message'];
+                        }
                     }
                 }
             }

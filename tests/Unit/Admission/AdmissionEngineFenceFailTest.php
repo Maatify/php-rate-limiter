@@ -166,11 +166,11 @@ final class AdmissionEngineFenceFailTest extends TestCase
         self::assertSame(0, $lab->engine->bindingEpoch('acct-2'));
     }
 
-    // ---- DEC-048 D6 (replaces historical LT-14 cross-source outcome claim) ---------------------------------------------------
+    // ---- DEC-047 D6 (replaces historical LT-14 cross-source outcome claim) ---------------------------------------------------
 
     public function testAnOutcomeFromAnotherSourceIsRejectedBeforeClaimAndLeavesTheOriginalPermitClaimable(): void
     {
-        // Under DEC-048 D6, the permit context commitment binds the canonical admission source (as well as group, operation,
+        // Under DEC-047 D6, the permit context commitment binds the canonical admission source (as well as group, operation,
         // account, subject, instance, and credential digest). Presenting the permit from another source is rejected before
         // store claim or scoring, leaves the original permit unconsumed, and writes nothing to either source.
         $lab = new EngineLab(EngineLab::budgets(sourceFailureCap: 1));

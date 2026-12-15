@@ -34,7 +34,7 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  */
 final class RateLimitOperationalReader implements RateLimitOperationalReaderInterface
 {
-    /** @var list<object> DEC-041: the resources every independent call of this entry owns. */
+    /** @var list<object> DEC-040: the resources every independent call of this entry owns. */
     private readonly array $resources;
 
     private readonly E1AccountScopeKeyDeriver $accountKeys;
@@ -44,7 +44,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
     /** The captured account view for all account-bearing keys. */
     private readonly RateLimitStoreInterface $accountStore;
 
-    /** DEC-041: the context domain they are bound to; holds its provider for the lifetime of this object. */
+    /** DEC-040: the context domain they are bound to; holds its provider for the lifetime of this object. */
     private readonly ContextDomain $domain;
 
     private const BUDGET_EPOCH_SECONDS = 86400;
@@ -55,7 +55,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * @param CircuitBreakerStoreInterface $circuitBreakerStore Circuit state store.
      * @param DecayCalculator $decayCalculator Score decay service; its reported package-owned clock resource(s) (such as
      *     the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource) join this reader's
-     *     adopted and acquired resource set alongside the stores (DEC-041), for both Builder-composed and directly
+     *     adopted and acquired resource set alongside the stores (DEC-040), for both Builder-composed and directly
      *     constructed readers. A raw Host observation clock is not added to the resource set merely by being passed as
      *     `$clock` (by clock role alone, never by object type or identity across other roles); an object also supplied
      *     as a store or otherwise reported as an owned resource remains protected in that role. Direct observation
@@ -75,7 +75,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *     fails (`E1KeyspaceStoreInterface` requiring a distinct, stable,
      *     idempotent account view preserving root interfaces, or an invalid
      *     internal `$binding` handoff that does not match `$store` or preserve
-     *     `RateLimitStoreInterface`), or when DEC-041 domain adoption fails.
+     *     `RateLimitStoreInterface`), or when DEC-040 domain adoption fails.
      *     Direct adoption inherits an existing compatible live domain from the
      *     reader's resource set (stores, `$decayCalculator`'s reported
      *     package-owned clock resources, and any already package-owned `$clock`)
@@ -131,7 +131,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      * concrete method does not itself enforce the pipeline's admission
      * capability guard.
      *
-     * Exclusive ownership (DEC-041): two-phase acquisition over this reader's
+     * Exclusive ownership (DEC-040): two-phase acquisition over this reader's
      * adopted resource set (stores, `$decayCalculator`'s reported package-owned
      * clock resources, and any already package-owned observation-clock
      * resources) — first a provider-free all-or-none reservation, then
@@ -141,7 +141,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
      *
      * @throws \Maatify\RateLimiter\Exception\OverlappingRequestException When
      *     another call is already in flight on any resource shared with this
-     *     reader, refused before provider lookup or backend work (DEC-041).
+     *     reader, refused before provider lookup or backend work (DEC-040).
      * @throws RateLimiterException When the configured execution-context
      *     provider throws during lookup (reservations are released and the
      *     provider's `Throwable` is retained as previous), when a timestamp
@@ -584,7 +584,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
     }
 
     /**
-     * DEC-041: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
+     * DEC-040: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
      *
      * @template T
      * @param callable(): T $call
@@ -595,7 +595,7 @@ final class RateLimitOperationalReader implements RateLimitOperationalReaderInte
         return OwnershipRegistry::crossing($this->store, $call);
     }
 
-    /** DEC-041: the Host clock is a crossing of the call that owns this reader's store. */
+    /** DEC-040: the Host clock is a crossing of the call that owns this reader's store. */
     private function hostNow(): \DateTimeImmutable
     {
         return OwnershipRegistry::crossing($this->store, fn(): \DateTimeImmutable => $this->clock->now());

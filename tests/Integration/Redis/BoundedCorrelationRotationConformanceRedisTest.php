@@ -10,14 +10,12 @@ use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use Maatify\RateLimiter\Tests\Support\Redis\ExactDecimal;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Unit 20 (D69 / D70): real Redis conformance for bounded correlation rotation
  * invariants and direct adapter snapshot replies across supported client shapes.
  */
-#[Group('php32')]
 final class BoundedCorrelationRotationConformanceRedisTest extends TestCase
 {
     private const NAMESPACE = 'u5-unit20-d69-d70';

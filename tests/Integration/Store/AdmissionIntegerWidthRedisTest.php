@@ -25,7 +25,6 @@ use PHPUnit\Framework\Attributes\Group;
  * pins the clock like every other public Redis gate.
  */
 #[Group('integration')]
-#[Group('php32')]
 final class AdmissionIntegerWidthRedisTest extends AdmissionRedisGateTestCase
 {
     private const MAX_DECIMAL = '9007199254740991';

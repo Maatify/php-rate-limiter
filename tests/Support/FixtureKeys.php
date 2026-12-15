@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support;
 
 use Maatify\RateLimiter\Service\E1AccountScopeKeyDeriver;
 
-/** Test data only: synthetic scope helpers for current E1 (DEC-046) and non-account f1 (DEC-047) keys. */
+/** Test data only: synthetic scope helpers for current E1 (DEC-045) and non-account f1 (DEC-046) keys. */
 final class FixtureKeys
 {
     public static function scope(string $type, string $policy, string $environment, string $subject, string $secret): string

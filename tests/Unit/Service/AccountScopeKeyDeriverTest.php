@@ -12,10 +12,9 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-044 / E1 contract AC-1, AC-2 and AC-3 (source part): the vectors, the V2 goldens, the injectivity of the encoding, the length bound
+ * DEC-043 / E1 contract AC-1, AC-2 and AC-3 (source part): the vectors, the V2 goldens, the injectivity of the encoding, the length bound
  * and the single derivation source. Synthetic data only; the secrets are fixtures.
  */
-#[Group('php32')]
 #[Group('key-scope-e1')]
 final class AccountScopeKeyDeriverTest extends TestCase
 {
@@ -139,14 +138,6 @@ final class AccountScopeKeyDeriverTest extends TestCase
         }
         $this->expectException(RateLimiterException::class);
         $e1->derive('k4', 'p', 'long', self::S);
-    }
-
-    public function testOnA32BitBuildTheRefusalIsUnreachableAndEveryRepresentableLengthEncodes(): void
-    {
-        if (PHP_INT_SIZE !== 4) {
-            self::markTestSkipped('Only a 32-bit build records the unreachable refusal.');
-        }
-        self::assertSame(0x7FFFFFFF, PHP_INT_MAX, 'strlen cannot exceed PHP_INT_MAX here, so no field can reach 2^32.');
     }
 
     /** @return list<string> */

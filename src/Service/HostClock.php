@@ -9,7 +9,7 @@ use DateTimeZone;
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
 /**
- * DEC-041 (F266-16): a raw Host clock handed to a package class that is assembled by hand (not through the Builder). Every reading and
+ * DEC-040 (F266-16): a raw Host clock handed to a package class that is assembled by hand (not through the Builder). Every reading and
  * timezone query is passed through one-to-one, so the number of readings and the time authority are unchanged, and is a Host crossing
  * of the call that owns this clock: a library call made from the clock on the same stack is a re-entry and is refused.
  *

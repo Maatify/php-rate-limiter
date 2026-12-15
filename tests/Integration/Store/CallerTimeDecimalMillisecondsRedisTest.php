@@ -24,11 +24,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * The caller's epoch time in milliseconds reaches Redis and Lua exactly, from the public Builder and runtime and from the store
- * itself, on 32-bit and 64-bit PHP alike (#215, DEC-039). The decisions below were taken on 64-bit PHP and are the reference the
- * 32-bit run must reproduce.
+ * itself, through the optional decimal-millisecond caller-time interfaces.
  */
 #[Group('integration')]
-#[Group('php32')]
 final class CallerTimeDecimalMillisecondsRedisTest extends TestCase
 {
     private const START = '2026-11-14 10:00:00.123456 UTC';

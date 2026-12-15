@@ -35,7 +35,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * #260 (DEC-041): independent calls that overlap on one runtime graph or on a store it shares are REFUSED, with Fibers as the deterministic
+ * #260 (DEC-040): independent calls that overlap on one runtime graph or on a store it shares are REFUSED, with Fibers as the deterministic
  * scheduler. These are intended-behaviour tests: they replace the characterization of the baseline (`main@316b1de9`, kept in the history of
  * PR #266 at `515b09f0` and in its logs), which recorded the silent loss and the cross-call effects this decision removes.
  *
@@ -47,7 +47,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('integration')]
 #[Group('fiber-ownership-260')]
-#[Group('php32')]
 final class FiberRequestOwnershipRedisTest extends TestCase
 {
     private const T0 = 1_000_000;

@@ -17,7 +17,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
- * #282 (DEC-036, DEC-042, DEC-018): the direct outcome settlement (`claimAdmissionPermitWithOutcome`) under a Redis ACL account that may not
+ * #282 (DEC-036, DEC-041, DEC-018): the direct outcome settlement (`claimAdmissionPermitWithOutcome`) under a Redis ACL account that may not
  * run one of the write commands the chosen plan issues. The settlement checks the actual write plan with `redis.acl_check_cmd` inside the
  * script, before its first write: a refusal leaves the permit `ISSUED` and every key, value and absolute expiry (`StateSnapshot`: byte-exact `DUMP` and exact `PEXPIRETIME`) as it was.
  *
@@ -25,7 +25,6 @@ use PHPUnit\Framework\Attributes\Group;
  */
 #[Group('atomic-claim')]
 #[Group('admission-outcome-acl-282')]
-#[Group('php32')]
 final class AdmissionOutcomeAclPreflightRedisTest extends AdmissionRedisGateTestCase
 {
     private const NOW = S::NOW;

@@ -30,12 +30,11 @@ use PHPUnit\Framework\TestCase;
  * earlier ones, nothing reaches Redis until the decision is final, a classified rejection leaves Redis byte for byte
  * as it was, and a request whose read state moved is calculated again from a fresh read only when no operational
  * backend failure was observed during its evaluation. A normal return after an incomplete overlay step cannot save;
- * only a verified conflict in trusted held state can justify recalculation after a thrown callback error (DEC-051).
+ * only a verified conflict in trusted held state can justify recalculation after a thrown callback error (DEC-050).
  *
  * Runtime cases use the public builder; failure-precedence controls use the public store transaction on an isolated Redis.
  */
 #[Group('t5-request-atomicity')]
-#[Group('php32')]
 final class RequestAtomicityRedisTest extends TestCase
 {
     private const NOW = 1_793_793_600;
@@ -1834,7 +1833,7 @@ final class RequestAtomicityRedisTest extends TestCase
         $store = new RedisFullCapabilityStore($executor, self::NAMESPACE);
         $store->transactRequest(function () use ($store): void {
             // Step 1 returns valid envelope ['{}', null] and step 2 returns valid envelope ['[]', false]:
-            // both imports succeed cleanly without poisoning DEC-051, leaving null/false to get()'s semantic parser.
+            // both imports succeed cleanly without poisoning DEC-050, leaving null/false to get()'s semantic parser.
             foreach (['d68-empty-obj', 'd68-empty-arr'] as $logical) {
                 try {
                     $store->get($logical);

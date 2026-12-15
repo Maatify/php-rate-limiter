@@ -40,7 +40,6 @@ use PHPUnit\Framework\TestCase;
  */
 #[Group('integration')]
 #[Group('admission-recovery-258')]
-#[Group('php32')]
 final class AdmissionOutcomeDuringRecoveryRedisTest extends TestCase
 {
     private const T0 = 1_000_000;
@@ -253,7 +252,7 @@ final class AdmissionOutcomeDuringRecoveryRedisTest extends TestCase
             self::assertTrue(is_string($name) && is_string($value));
             $map[$name] = $value;
         }
-        self::assertNotSame('acct', $map['subject'] ?? '', 'DEC-048 D6: raw account identifier must not be stored in the permit hash.');
+        self::assertNotSame('acct', $map['subject'] ?? '', 'DEC-047 D6: raw account identifier must not be stored in the permit hash.');
 
         return $map;
     }

@@ -41,7 +41,7 @@ final class RequestScopedClock implements ClockInterface, OwnedResources
             return $operation();
         }
 
-        // DEC-041: the Host clock is a crossing of the call that owns this clock.
+        // DEC-040: the Host clock is a crossing of the call that owns this clock.
         $this->held = OwnershipRegistry::crossing($this, fn(): DateTimeImmutable => $this->hostClock->now());
         try {
             return $operation();

@@ -30,10 +30,9 @@ use ReflectionClass;
  * count stayed at 2 where the non-rotated and fully rotated controls reach 3 (adv8 `r1b` / `r1c`).
  */
 #[Group('f-185-23')]
-#[Group('php32')]
 final class RotatedAliasBoundedRedisTest extends TestCase
 {
-    /** The caller's instant, as the exact decimal epoch milliseconds the DEC-039 capability takes (1.8e12 does not fit a 32-bit `int`). */
+    /** The caller's instant, as the exact decimal epoch milliseconds the decimal-millisecond capability takes (1.8e12 does not fit a 32-bit `int`). */
     private const NOW_MS = '1800000000000';
 
     /** The same instant in whole seconds: it fits a native `int` on every width. */
@@ -101,7 +100,7 @@ final class RotatedAliasBoundedRedisTest extends TestCase
         }
     }
 
-    /** The bounded rotation through the DEC-039 decimal-millisecond capability, so the caller's instant is exact on every width. */
+    /** The bounded rotation through the decimal-millisecond capability, so the caller's instant is exact on every width. */
     private function rotate(string $current, string $bridge, string $previous, string $member, string $previousForm, int $ttlSeconds): BoundedDistinctSnapshotDTO
     {
         return $this->store()->addDistinctBoundedWithSnapshotAcrossRotationAtMilliseconds($current, $bridge, $previous, $member, $previousForm, $ttlSeconds, self::MAX, self::NOW_MS);
@@ -298,7 +297,7 @@ final class RotatedAliasBoundedRedisTest extends TestCase
         }
     }
 
-    /** The int and the DEC-039 decimal-millisecond capability give the same answer for an instant that fits a native int (64-bit only: the int form cannot carry the instant on 32-bit). */
+    /** The int and the decimal-millisecond capability give the same answer for an instant that fits a native int (64-bit only: the int form cannot carry the instant on 32-bit). */
     public function testTheNativeIntAndTheDecimalMillisecondCapabilitiesAnswerTheSame(): void
     {
         if (PHP_INT_SIZE < 8) {
@@ -356,7 +355,7 @@ final class RotatedAliasBoundedRedisTest extends TestCase
         $end = strpos($text, "\nend\n", $to);
         self::assertIsInt($end);
         $bridge = substr($text, $from, $end - $from);
-        self::assertStringContainsString("expiryApplied(created, 'PEXPIREAT', key, plan.at)", $bridge, 'The helper judges its one expiry command through the shared expiry judge (DEC-043).');
+        self::assertStringContainsString("expiryApplied(created, 'PEXPIREAT', key, plan.at)", $bridge, 'The helper judges its one expiry command through the shared expiry judge (DEC-042).');
         self::assertSame(3, substr_count($bridge, 'expireBridgeKey('), 'The helper and its two calls, one per bridge key.');
         foreach (['PEXPIRE', 'EXPIRE', 'PSETEX', 'SETEX'] as $relative) {
             self::assertStringNotContainsString("'" . $relative . "'", $bridge, 'The bridge gets no relative expiry (' . $relative . ').');

@@ -216,7 +216,6 @@ final class AdmissionProvenPendingPermitRedisTest extends AdmissionRedisGateTest
     }
 
     #[DataProvider('aliasCases')]
-    #[Group('php32')]
     public function testCurrentAndPreviousAliasReleasesPendingSlotOnceOnSettlement(string $previousKeySecret, bool $success): void
     {
         // Independent assertion: current and previous secrets derive the exact same ppend key.

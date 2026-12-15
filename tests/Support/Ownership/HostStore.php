@@ -11,7 +11,7 @@ use Maatify\RateLimiter\DTO\RateLimitStateDTO;
 use Maatify\RateLimiter\Repository\RateLimitStoreInterface;
 
 /**
- * A Host store (DEC-041, F266-14): implements only `RateLimitStoreInterface`, has NO relation to the package's Redis store, and carries
+ * A Host store (DEC-040, F266-14): implements only `RateLimitStoreInterface`, has NO relation to the package's Redis store, and carries
  * a method named like the package's internal inventory method, which the package must never call. It counts every call it receives
  * and can suspend a fiber inside `getBudget()`.
  */

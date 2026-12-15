@@ -31,13 +31,12 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * DEC-044 / E1 contract AC-4 to AC-9 on an isolated Redis, through the public builder and the real store: where the account-bearing keys live,
+ * DEC-043 / E1 contract AC-4 to AC-9 on an isolated Redis, through the public builder and the real store: where the account-bearing keys live,
  * that the operational reader follows the writer, that plain strings keep their v1 keys, that the E1 view refuses what is not an E1 key, and that
- * a request touching both layouts is one transaction (one commit per attempt, one ownership, conflict, ACL, interruption, DEC-045). Every
+ * a request touching both layouts is one transaction (one commit per attempt, one ownership, conflict, ACL, interruption, DEC-044). Every
  * observation is read from outside Lua. Synthetic data only.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('key-scope-e1')]
 final class KeyScopeE1RedisTest extends TestCase
 {
@@ -485,7 +484,7 @@ final class KeyScopeE1RedisTest extends TestCase
             $view->incrementAt($e1Key, 86400, 1, self::NOW);
             // The writes are held back for the one commit: nothing is in Redis yet, in either layout.
             self::assertSame([], $this->keys());
-            // An independent execution context is refused on either view while the request owns the store (DEC-041).
+            // An independent execution context is refused on either view while the request owns the store (DEC-040).
             foreach ([[$store, 'other'], [$view, $e1Key]] as [$target, $logical]) {
                 $fiber = new \Fiber(static fn() => $target->incrementAt($logical, 60, 1, self::NOW));
                 try {
@@ -509,7 +508,7 @@ final class KeyScopeE1RedisTest extends TestCase
 
         try {
             $this->failures($runtime);
-            self::fail('DEC-045: a writing request over a key whose expiry cannot be compared exactly is refused.');
+            self::fail('DEC-044: a writing request over a key whose expiry cannot be compared exactly is refused.');
         } catch (RateLimiterException $exception) {
             self::assertStringContainsString('expiry beyond the exactly readable range', $exception->getMessage());
         }
@@ -550,12 +549,12 @@ final class KeyScopeE1RedisTest extends TestCase
             })));
             self::fail('An account without the E1 grant is refused.');
         } catch (\Throwable $exception) {
-            self::assertStringNotContainsString('request commit', $exception->getMessage(), 'This is the entry guard, not the DEC-042 save guard.');
+            self::assertStringNotContainsString('request commit', $exception->getMessage(), 'This is the entry guard, not the DEC-041 save guard.');
         }
         self::assertSame([], $commits);
         self::assertSame($before, $this->snapshot());
 
-        // (ii) the account reads and evaluates in both layouts but lacks a write command of the plan: DEC-042 from the commit.
+        // (ii) the account reads and evaluates in both layouts but lacks a write command of the plan: DEC-041 from the commit.
         $noHset = $this->userExecutor('e1-no-hset', ['hset'], ['~maatify:rate-limiter:*', '~']);
         $before = $this->snapshot();
         try {
@@ -803,7 +802,7 @@ final class KeyScopeE1RedisTest extends TestCase
     }
 
     /**
-     * DEC-040's legacy read maps remaining Redis life to the caller's clock. At the read instant t in [before,after],
+     * DEC-039's legacy read maps remaining Redis life to the caller's clock. At the read instant t in [before,after],
      * PTTL is in [physicalExpiry-after,physicalExpiry-before]. The DTO is never an input to these expected bounds.
      *
      * @return array{int, int}

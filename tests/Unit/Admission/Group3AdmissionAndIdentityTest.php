@@ -15,7 +15,6 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\Redis\CallableRedisCommandExecutor;
 use Maatify\RateLimiter\Repository\Redis\RedisFullCapabilityStore;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class Group3AdmissionAndIdentityTest extends TestCase
@@ -43,7 +42,6 @@ final class Group3AdmissionAndIdentityTest extends TestCase
     }
 
     #[DataProvider('malformedReservationReplies')]
-    #[Group('php32')]
     public function testD46ReserveAdmissionRejectsMalformedReplyDiscriminants(mixed $reply, bool $withPermit, bool $withConfig): void
     {
         $store = new RedisFullCapabilityStore(
@@ -65,7 +63,6 @@ final class Group3AdmissionAndIdentityTest extends TestCase
         }
     }
 
-    #[Group('php32')]
     public function testD46ReserveAdmissionAcceptsNormalFourReplyShapesAcrossIntAndStringReplies(): void
     {
         $scope = new AdmissionScopeDTO('s1', AdmissionScopeKindEnum::COUNTER, 'key-1', 5, 60, member: 'm1');
@@ -121,7 +118,6 @@ final class Group3AdmissionAndIdentityTest extends TestCase
         $failingStore->reserveAdmission(new AdmissionReservationRequestDTO('login', [$scope], $permit), 1_700_000_000);
     }
 
-    #[Group('php32')]
     public function testD46ReserveAdmissionEnforcesGateRefusalRetryUpperBoundAcross32And64BitBoundaries(): void
     {
         $now = 1_700_000_000;
@@ -166,7 +162,6 @@ final class Group3AdmissionAndIdentityTest extends TestCase
         }
     }
 
-    #[Group('php32')]
     public function testD46MonotonicCounterRejectsReplyAboveLuaExactCeiling(): void
     {
         if (PHP_INT_SIZE < 8) {
@@ -181,7 +176,6 @@ final class Group3AdmissionAndIdentityTest extends TestCase
         $store->readBindingEpoch('acct-1');
     }
 
-    #[Group('php32')]
     public function testD46MonotonicCounterReadAndBumpRangeControlsAcross32And64BitBoundaries(): void
     {
         $nativeMax = PHP_INT_SIZE < 8 ? PHP_INT_MAX : 9_007_199_254_740_991;

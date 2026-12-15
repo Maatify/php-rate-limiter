@@ -6,7 +6,7 @@ namespace Maatify\RateLimiter\Tests\Support\Ownership;
 
 use Maatify\SharedCommon\Contracts\ClockInterface;
 
-/** A Host clock that counts its readings and lets the probe re-enter or suspend inside `now()` (DEC-041). */
+/** A Host clock that counts its readings and lets the probe re-enter or suspend inside `now()` (DEC-040). */
 final class ProbeClock implements ClockInterface
 {
     public function __construct(private readonly CrossingProbe $probe) {}

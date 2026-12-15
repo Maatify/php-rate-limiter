@@ -38,7 +38,7 @@ interface CorrelationRotationStoreInterface extends CorrelationStoreInterface
      *
      * With different logical key bytes, return the current count plus the read-only previous count.
      * Byte-identical keys denote one generation: perform exactly one ordinary incrementWatchFlag(),
-     * keeping its validation, fixed TTL, native result and failure semantics (DEC-052). No trimming or numeric coercion.
+     * keeping its validation, fixed TTL, native result and failure semantics (DEC-051). No trimming or numeric coercion.
      *
      * @throws \Throwable When previous state is corrupt or atomicity cannot be provided.
      */

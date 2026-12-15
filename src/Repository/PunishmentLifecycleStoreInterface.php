@@ -30,7 +30,7 @@ use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
  * — both distinct from known operational `BackendFailureException` outages
  * (neither proves storage rollback or that the original native server error
  * text is available, and inside held-request transactions outward precedence
- * follows DEC-051). Lifecycle publication atomically couples the hard block,
+ * follows DEC-050). Lifecycle publication atomically couples the hard block,
  * cycle/pause accounting, and generation evidence; the later public claim
  * writes only an independent Current-only one-shot marker (not deleted on
  * success), while also inspecting any retained Previous-generation marker
@@ -208,7 +208,7 @@ interface PunishmentLifecycleStoreInterface extends HardBlockCycleStoreInterface
      * `false` miss, neither proves storage rollback, and inside
      * `transactRequest()` a bare `false` at the outer overlay envelope is an
      * incomplete-overlay failure while a malformed semantic reply after a
-     * complete overlay delta follows DEC-051).
+     * complete overlay delta follows DEC-050).
      */
     public function claimPostPunishmentReentry(string $currentKey, ?string $previousKey, string $lifecycleId): bool;
 }

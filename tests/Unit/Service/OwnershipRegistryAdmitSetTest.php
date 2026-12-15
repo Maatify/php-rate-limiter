@@ -9,14 +9,12 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Service\ContextDomain;
 use Maatify\RateLimiter\Service\OwnershipRegistry;
 use Maatify\RateLimiter\Tests\Support\Ownership\StubContextProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
  * F300-03/04/05: one contract for admitting a resource set when a member is already occupied: one owning token, one domain, the
  * owner's context, then (and only then) bind and reserve under the owner's token, with a rollback that restores what it changed.
  */
-#[Group('php32')]
 final class OwnershipRegistryAdmitSetTest extends TestCase
 {
     private function resource(): object
@@ -143,7 +141,7 @@ final class OwnershipRegistryAdmitSetTest extends TestCase
 
     public function testEveryFreeMemberIsReservedBeforeTheProviderIsAsked(): void
     {
-        // F300-06 (DEC-041 phase 0 before phase 1): during the Host identity lookup no member of the set is unprotected.
+        // F300-06 (DEC-040 phase 0 before phase 1): during the Host identity lookup no member of the set is unprotected.
         $owned = $this->resource();
         $free = $this->resource();
         /** @var \ArrayObject<string, bool> $seen */

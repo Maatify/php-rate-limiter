@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Maatify\RateLimiter\Tests\Fixtures;
 
 /**
- * Current storage snapshots under sole-E1 account derivation (DEC-046) and canonical non-account framing (DEC-047),
+ * Current storage snapshots under sole-E1 account derivation (DEC-045) and canonical non-account framing (DEC-046),
  * separate from the retained historical V2 / pre-G2 goldens.
  *
- * Traceability from pre-G2 G1 baseline (`main@8cf34c55`) to G2 (`DEC-047`):
+ * Traceability from pre-G2 G1 baseline (`main@8cf34c55`) to G2 (`DEC-046`):
  * - Every historical S0 decision stream (`AdmissionBuilderS0GoldensTest::GOLDEN`, `FamilyS0ParityTest::GOLDEN`)
  *   is byte-for-byte identical across all 10 fixtures.
  * - Direct 1-to-1 semantic-identity key bijection comparing `main@8cf34c55` vs G2 across all 10 fixtures

@@ -21,11 +21,11 @@ use Maatify\RateLimiter\DTO\AdmissionReservationResultDTO;
  *   propagates that exception unchanged, as `RedisCommandExecutorInterface` requires. It is never a
  *   `BackendFailureException` and never a fallback.
  * - `readAdmissionFence` reads the current fence key, else the previous fence key, else 0; `bumpAdmissionFence`
- *   writes the current fence key only and returns the new fence value (DEC-048 D3/D4).
+ *   writes the current fence key only and returns the new fence value (DEC-047 D3/D4).
  * - `readBindingEpoch` reads a single durable account binding-epoch key, else 0; `bumpBindingEpoch` atomically
- *   increments that single key and returns the new epoch (no previous-key dependency; DEC-048 D3/D4).
+ *   increments that single key and returns the new epoch (no previous-key dependency; DEC-047 D3/D4).
  *
- * Used by the admission runtime the builder constructs for a policy that opts in (DEC-026, DEC-048).
+ * Used by the admission runtime the builder constructs for a policy that opts in (DEC-026, DEC-047).
  */
 interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
 {
@@ -34,7 +34,7 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
      *
      * Admitted: every scope is reserved, when the request carries a permit its permit record is created, when the
      * request carries shared configuration (`AdmissionSharedConfigDTO`) for a group that has none yet it is registered
-     * durably on this first accepted reservation (DEC-049), and the ordinary admitted result carries
+     * durably on this first accepted reservation (DEC-048), and the ordinary admitted result carries
      * `retryAfterSeconds === 0`.
      * Refused: nothing is written (including no shared-configuration registration). Gate refusal takes precedence over
      * a valid existing-permit refusal (duplicate-ID detection does not override a gate refusal): on a gate refusal, the
@@ -78,7 +78,7 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     public function applyAdmissionOutcome(AdmissionOutcomeDTO $outcome, int $now): void;
 
     /**
-     * The fleet fence stored for `$key`: the current fence key's value, else the previous fence key's, else 0 (DEC-048 D3).
+     * The fleet fence stored for `$key`: the current fence key's value, else the previous fence key's, else 0 (DEC-047 D3).
      *
      * Stored in a physical family completely separate from binding epochs. `$previousKey` is read only and is ignored
      * when it equals `$key`. Nothing is written.
@@ -88,7 +88,7 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     public function readAdmissionFence(string $key, ?string $previousKey): int;
 
     /**
-     * Raise the fleet fence of `$key` by one and return the new value (DEC-048 D3).
+     * Raise the fleet fence of `$key` by one and return the new value (DEC-047 D3).
      *
      * Only the current fence key is written. The new value is one more than the larger of the current and previous
      * fence values. Overflow of the caller's native integer range or Lua's exact range fails before any write.
@@ -98,7 +98,7 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     public function bumpAdmissionFence(string $key, ?string $previousKey): int;
 
     /**
-     * The durable account binding epoch stored at single stable `$key`, else 0 (DEC-048 D3/D4).
+     * The durable account binding epoch stored at single stable `$key`, else 0 (DEC-047 D3/D4).
      *
      * Stored in a physical family completely separate from fleet fences, with no previous-key fallback and no TTL.
      * Nothing is written.
@@ -108,7 +108,7 @@ interface AdmissionReservationStoreInterface extends RateLimitStoreInterface
     public function readBindingEpoch(string $key): int;
 
     /**
-     * Atomically raise the durable account binding epoch at `$key` by one and return the new value (DEC-048 D3/D4).
+     * Atomically raise the durable account binding epoch at `$key` by one and return the new value (DEC-047 D3/D4).
      *
      * Overflow of the caller's native integer range or Lua's exact range fails before any write.
      *

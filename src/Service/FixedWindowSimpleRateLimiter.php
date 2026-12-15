@@ -34,10 +34,10 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  */
 final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
 {
-    /** @var list<object> DEC-041: the resources every independent call of this entry owns. */
+    /** @var list<object> DEC-040: the resources every independent call of this entry owns. */
     private readonly array $resources;
 
-    /** DEC-041: the context domain they are bound to; holds its provider for the lifetime of this object. */
+    /** DEC-040: the context domain they are bound to; holds its provider for the lifetime of this object. */
     private readonly ContextDomain $domain;
 
     /** @var array<string, SimpleThrottlePolicyInterface> */
@@ -379,7 +379,7 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
     }
 
     /**
-     * DEC-041: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
+     * DEC-040: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
      *
      * @template T
      * @param callable(): T $call
@@ -390,7 +390,7 @@ final class FixedWindowSimpleRateLimiter implements SimpleRateLimiterInterface
         return OwnershipRegistry::crossing($this->store, $call);
     }
 
-    /** DEC-041: the Host clock is a crossing of the call that owns this runtime's store. */
+    /** DEC-040: the Host clock is a crossing of the call that owns this runtime's store. */
     private function hostNow(): DateTimeImmutable
     {
         return OwnershipRegistry::crossing($this->store, fn(): DateTimeImmutable => $this->clock->now());

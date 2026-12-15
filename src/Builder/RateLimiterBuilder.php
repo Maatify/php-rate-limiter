@@ -126,7 +126,7 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Use an explicit Host execution-context provider (DEC-041). Optional: PHP Fibers are recognised without one. Only a scheduler
+     * Use an explicit Host execution-context provider (DEC-040). Optional: PHP Fibers are recognised without one. Only a scheduler
      * whose contexts are not Fibers needs it. Share ONE provider instance among every graph and every directly used package store
      * of that scheduler: a store, package-owned clock or breaker is bound to one context domain. When no provider is configured on
      * the builder, `bindGraph()` inherits a non-default provider already bound to a graph resource (else binds to the default Fiber
@@ -136,7 +136,7 @@ final class RateLimiterBuilder
      * (`E1KeyspaceStoreInterface` yielding a distinct, stable, idempotent view preserving root interfaces, with no backend I/O by
      * a conforming view) run before `bindGraph()` — on both the rate-limit and correlation roots in `build()` and on the rate-limit
      * root in `buildOperationalReader()` — while `build()`'s conditional `SharedAdmissionConfigStoreInterface` check (when a proven
-     * pending permit limit is set on an active admission policy, DEC-049) runs in `admissionRuntime()` after `bindGraph()` and
+     * pending permit limit is set on an active admission policy, DEC-048) runs in `admissionRuntime()` after `bindGraph()` and
      * before returning the composite, rolling back this build's adoptions and binding ledger on failure. Binding validation itself
      * is failure-atomic, so building a graph over a resource already bound to another provider (or to the default domain, or with
      * an active vacated ownership state) fails with a `RateLimiterException` without binding any resource or running any protected
@@ -183,7 +183,7 @@ final class RateLimiterBuilder
      * (an office or carrier-grade NAT) against the number of simultaneous attempts one source may hold open.
      * Applies only when a registered policy declares the admission capability.
      * When enabled alongside an active admission policy, `build()` additionally requires the rate-limit store to
-     * implement `SharedAdmissionConfigStoreInterface` (DEC-049); that conditional check runs inside
+     * implement `SharedAdmissionConfigStoreInterface` (DEC-048); that conditional check runs inside
      * `admissionRuntime()` after `bindGraph()` and before returning the composite, rejecting the build with
      * `AdmissionConfigurationException` (a `RateLimiterException`) and rolling back this build's adoptions and
      * binding ledger. When this limit is not configured (or no admission policy is registered),
@@ -237,13 +237,13 @@ final class RateLimiterBuilder
      * (`E1KeyspaceStoreInterface`, requiring a distinct, stable, idempotent
      * view preserving root interfaces with no backend I/O by a conforming
      * view) on both the rate-limit and correlation roots before `bindGraph()`
-     * (DEC-046). After `bindGraph()` and before returning the composite,
+     * (DEC-045). After `bindGraph()` and before returning the composite,
      * `admissionRuntime()` enforces the conditional
      * `SharedAdmissionConfigStoreInterface` requirement when both an admission
      * policy is active and a proven pending permit limit is configured
-     * (DEC-049; not required when off), rejecting the build with
+     * (DEC-048; not required when off), rejecting the build with
      * `AdmissionConfigurationException` and rolling back this build's
-     * adoptions and binding ledger. Domain binding (DEC-041) is
+     * adoptions and binding ledger. Domain binding (DEC-040) is
      * failure-atomic: any incomplete unwind (including destruction of a
      * suspended Fiber) releases only this build's constructed entry adoptions
      * and rolls back only its own binding ledger.
@@ -251,10 +251,10 @@ final class RateLimiterBuilder
      * @throws RateLimiterException when pre-bind capability preflight fails,
      *     when E1 account-view capture fails, when any graph resource is
      *     already bound to an incompatible context domain or an active vacated
-     *     binding (DEC-041), or when an active admission policy with a
+     *     binding (DEC-040), or when an active admission policy with a
      *     configured proven pending permit limit lacks
      *     `SharedAdmissionConfigStoreInterface` (`AdmissionConfigurationException`,
-     *     DEC-049).
+     *     DEC-048).
      */
     public function build(): CompositeRateLimiterRuntimeInterface
     {
@@ -262,7 +262,7 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Compose the runtime graph with failure-atomic domain binding (DEC-041).
+     * Compose the runtime graph with failure-atomic domain binding (DEC-040).
      *
      * Binds the runtime resource union before constructing entry classes and marks completion only after
      * `CompositeRateLimiterRuntime` is constructed. On any incomplete unwind — including a thrown `Throwable`
@@ -298,7 +298,7 @@ final class RateLimiterBuilder
             $this->failureSignalEmitter,
             $clock,
         );
-        // DEC-041: the whole resource set of the graph is bound to one context domain, or the build fails without binding anything.
+        // DEC-040: the whole resource set of the graph is bound to one context domain, or the build fails without binding anything.
         $binding = OwnershipRegistry::bindGraph(
             OwnershipRegistry::collect([$evaluationPipeline, $this->circuitBreakerStore, $circuitBreaker], [], [$clock]),
             $this->contextProvider,
@@ -366,13 +366,13 @@ final class RateLimiterBuilder
      *
      * It requires `E1KeyspaceStoreInterface` on the rate-limit root (yielding a
      * distinct, stable, idempotent E1 account view preserving root interfaces,
-     * with no backend I/O by a conforming view; DEC-046) and the read-only
+     * with no backend I/O by a conforming view; DEC-045) and the read-only
      * block and budget reads of `OperationalReadOnlyStoreInterface` on both the
      * rate-limit root and its captured E1 account view, which leave an expired
      * key where it is (#185, F-185-26, DEC-032). Invalid E1 capture or a root
      * or captured view lacking `OperationalReadOnlyStoreInterface` fails here;
      * there is no fallback to checkBlock()/getBudget(), which delete an expired
-     * key as they read it. Domain binding (DEC-041) is failure-atomic: any
+     * key as they read it. Domain binding (DEC-040) is failure-atomic: any
      * incomplete unwind (including destruction of a suspended Fiber) releases
      * only this build's constructed reader adoptions and rolls back only its
      * own binding ledger.
@@ -382,7 +382,7 @@ final class RateLimiterBuilder
      *     not implement `OperationalReadOnlyStoreInterface`, or when any reader
      *     graph resource (including the decay calculator's reported
      *     package-owned clock resource) is already bound to an incompatible
-     *     context domain or an active vacated binding (DEC-041).
+     *     context domain or an active vacated binding (DEC-040).
      */
     public function buildOperationalReader(): CompositeRateLimitOperationalReaderInterface
     {
@@ -390,7 +390,7 @@ final class RateLimiterBuilder
     }
 
     /**
-     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock resources (DEC-041).
+     * Compose the Operational Read graph with failure-atomic domain binding and owned decay-clock resources (DEC-040).
      *
      * Creates one `DecayCalculator` before `OwnershipRegistry::bindGraph()` so its reported package-owned clock
      * resource(s) (such as the `HostClock` wrapper for a raw Host clock, or an already package-owned clock resource)
@@ -412,7 +412,7 @@ final class RateLimiterBuilder
 
         $clock = $this->clock ?? new SystemClock(new DateTimeZone('UTC'));
         $deviceIdentityResolver = $this->deviceIdentityResolver ?? $this->defaultDeviceIdentityResolver();
-        // DEC-041: the readers' resources are the rate-limit store, its account view, the circuit-breaker store, and
+        // DEC-040: the readers' resources are the rate-limit store, its account view, the circuit-breaker store, and
         // the decay calculator's reported package-owned clock resource(s); a raw Host clock is not added by clock role alone.
         $accountBinding = E1StoreBinding::capture($this->rateLimitStore);
         if (! $accountBinding->view instanceof OperationalReadOnlyStoreInterface) {
@@ -502,7 +502,7 @@ final class RateLimiterBuilder
      * requirement derived from the registered policies and configured
      * generations, never from a preset name or backend identity. The
      * conditional `SharedAdmissionConfigStoreInterface` check for an active
-     * proven pending permit limit (DEC-049) runs later in `admissionRuntime()`
+     * proven pending permit limit (DEC-048) runs later in `admissionRuntime()`
      * before returning the composite, with rollback on failure.
      *
      * @throws RateLimiterException when a required pre-bind typed capability is absent.
@@ -575,14 +575,14 @@ final class RateLimiterBuilder
 
             if ($this->config->admissionTrustDomain() === null || $this->config->admissionStateSecret() === null) {
                 throw new RateLimiterException(
-                    'Policy ' . $policy->getName() . ' requires both admissionTrustDomain and admissionStateSecret on RateLimiterConfig (DEC-048).',
+                    'Policy ' . $policy->getName() . ' requires both admissionTrustDomain and admissionStateSecret on RateLimiterConfig (DEC-047).',
                 );
             }
         }
     }
 
     /**
-     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-048, DEC-049): constructed inside
+     * The admission runtime (DEC-024 point 4, DEC-026, DEC-035, DEC-036, DEC-047, DEC-048): constructed inside
      * `composeRuntime()`'s rollback-guarded `try`/`finally` (after `bindGraph()` and before returning the composite)
      * only when a registered policy declares `PolicyCapabilityEnum::ADMISSION_RESERVATION`, with the package constants,
      * the configured outer key secret, binding key secret, and explicit trust domain + state secret. Any other
@@ -593,7 +593,7 @@ final class RateLimiterBuilder
      * binding ledger before returning.
      *
      * @throws AdmissionConfigurationException when an active admission policy has a configured proven pending permit
-     *     limit and the rate-limit store does not implement `SharedAdmissionConfigStoreInterface` (DEC-049).
+     *     limit and the rate-limit store does not implement `SharedAdmissionConfigStoreInterface` (DEC-048).
      */
     private function admissionRuntime(ClockInterface $clock): ?AdmissionRuntime
     {
@@ -609,7 +609,7 @@ final class RateLimiterBuilder
         }
 
         if ($this->provenPendingPermitLimit !== null && ! $this->rateLimitStore instanceof SharedAdmissionConfigStoreInterface) {
-            throw new AdmissionConfigurationException('A proven pending permit limit needs a store that holds the shared admission configuration (SharedAdmissionConfigStoreInterface), so that workers on one store can be proven to agree (DEC-049).');
+            throw new AdmissionConfigurationException('A proven pending permit limit needs a store that holds the shared admission configuration (SharedAdmissionConfigStoreInterface), so that workers on one store can be proven to agree (DEC-048).');
         }
 
         return new AdmissionRuntime(

@@ -23,7 +23,6 @@ use Maatify\RateLimiter\Tests\Support\Admission\ReplyValue;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 final class Group3AdmissionRedisTest extends TestCase
@@ -472,7 +471,6 @@ final class Group3AdmissionRedisTest extends TestCase
         }
     }
 
-    #[Group('php32')]
     public function testD73RejectsExpiringBindingEpochOnReadAndBumpWithoutMutationAndPreservesValidDurableLifecycle(): void
     {
         // Absent epoch reads as 0; durable explicit '0' also reads as 0 and bumps to 1 durably.
@@ -573,7 +571,7 @@ final class Group3AdmissionRedisTest extends TestCase
         $distinctDevice = new AdmissionScopeDTO('dd', AdmissionScopeKindEnum::DEVICE_MEMBER, 'Y', 2, 600, previousKey: 'X', member: 'dev-1', previousMember: 'dev-1');
         self::assertTrue($this->store->reserveAdmission(new AdmissionReservationRequestDTO('g', [$distinctCounter, $distinctDevice]), self::NOW)->admitted);
 
-        // DEC-049 outcome settlement protection: outcome scopes are NOT blocked by the reservation-only Current/Previous overlap rule.
+        // DEC-048 outcome settlement protection: outcome scopes are NOT blocked by the reservation-only Current/Previous overlap rule.
         $prevPending = new AdmissionScopeDTO('ppend_prev', AdmissionScopeKindEnum::COUNTER, 'P_OLD', 1, 600, member: 'm-prev', releasesOnFailure: true);
         $curPending = new AdmissionScopeDTO('ppend_cur', AdmissionScopeKindEnum::COUNTER, 'P_CUR', 1, 600, previousKey: 'P_OLD', member: 'm-cur', releasesOnFailure: true);
         self::assertTrue($this->store->reserveAdmission(new AdmissionReservationRequestDTO('g', [$prevPending]), self::NOW)->admitted);

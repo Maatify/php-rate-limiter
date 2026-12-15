@@ -30,9 +30,7 @@ use Maatify\RateLimiter\Tests\Support\Redis\NativeDomain;
 use Maatify\RateLimiter\Tests\Support\Redis\RespRedisCommandExecutor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('php32')]
 final class RedisFullCapabilityStoreIntegrationTest extends TestCase
 {
     private RedisFullCapabilityStore $store;
@@ -288,7 +286,7 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
     {
         $this->requiresNative64(
             'a stored generation of 2^53 + 1 is above a 32-bit int.',
-            'testOnA32BitLifecycleStateAboveTheCallersIntIsRejectedWithoutAnyWrite (a 64-bit-written state a 32-bit worker cannot hold) and testGenerationAtTheCallersMaximumRejectsIncrementWithoutAWrite and LifecycleNativeRangeRedisTest.',
+            'testGenerationAtTheCallersMaximumRejectsIncrementWithoutAWrite and LifecycleNativeRangeRedisTest (64-bit supported scope).',
         );
         $now = $this->redisNow();
         $generation = 9007199254740993;
@@ -711,7 +709,7 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
     {
         $this->requiresNative64(
             'stored lifecycle times above 2^53 are above a 32-bit int.',
-            'testOnA32BitLifecycleStateAboveTheCallersIntIsRejectedWithoutAnyWrite.',
+            '64-bit supported scope (PHP 32-bit is outside supported scope).',
         );
 
         $aboveExact = 9007199254740993;
@@ -760,7 +758,7 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
     {
         $this->requiresNative64(
             'stored lifecycle times above 2^53 are above a 32-bit int.',
-            'testOnA32BitLifecycleStateAboveTheCallersIntIsRejectedWithoutAnyWrite.',
+            '64-bit supported scope (PHP 32-bit is outside supported scope).',
         );
 
         $aboveExact = 9007199254740995;
@@ -787,35 +785,6 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
 
         self::assertSame($before, $this->hashMap($previousScore));
         self::assertLessThanOrEqual($beforePttl, $this->integer($this->raw(['PTTL', $previousScore])));
-    }
-
-    /**
-     * #240, the 32-bit counterpart of the two "above Lua exact range" lifecycle tests: state that only a 64-bit worker writes (lifecycle times past a
-     * 32-bit `int`) is not exact-range state for a 32-bit worker at all, it is state it cannot represent. Reading it is a classified rejection and writes
-     * nothing; every key, byte-exact DUMP and exact PEXPIRETIME, is unchanged. Current and Previous, and the budget epoch start, are each covered.
-     */
-    public function testOnA32BitLifecycleStateAboveTheCallersIntIsRejectedWithoutAnyWrite(): void
-    {
-        if (PHP_INT_SIZE >= 8) {
-            self::markTestSkipped('64-bit: 2147483648 is an ordinary time there; its above-2^53 exactness is covered by the Current/Previous lifecycle matrix tests.');
-        }
-        $aboveInt = '2147483648';
-        $expiresAt = '2147484648';
-        foreach (['current' => 'g240-current', 'previous' => 'g240-previous'] as $slot => $logical) {
-            $score = $this->key('score', $logical);
-            $this->raw(['HSET', $score, 'value', '8', 'updatedAt', $aboveInt, 'generation', '1', 'expiresAt', $expiresAt]);
-            $this->raw(['EXPIRE', $score, 600]);
-        }
-        $budget = $this->key('budget', 'g240-budget');
-        $this->raw(['HSET', $budget, 'count', '5', 'epochStart', $aboveInt, 'epochDuration', '60']);
-        $this->raw(['EXPIRE', $budget, '600']);
-        $before = $this->stateFingerprint();
-
-        $this->assertOperationFails(fn(): mixed => $this->store->readGenerationBoundScoreState('g240-current', null));
-        $this->assertOperationFails(fn(): mixed => $this->store->readGenerationBoundScoreState('g240-absent-current', 'g240-previous'));
-        $this->assertOperationFails(fn(): mixed => $this->store->getBudget('g240-budget'));
-
-        self::assertSame($before, $this->stateFingerprint(), 'The rejected reads wrote nothing: every key, its bytes and its exact expiry are unchanged.');
     }
 
     /**
@@ -3817,7 +3786,7 @@ final class RedisFullCapabilityStoreIntegrationTest extends TestCase
     {
         $this->requiresNative64(
             'a stored epochStart above 2^53 is above a 32-bit int.',
-            'testOnA32BitLifecycleStateAboveTheCallersIntIsRejectedWithoutAnyWrite.',
+            '64-bit supported scope (PHP 32-bit is outside supported scope).',
         );
 
         foreach (['9007199254740993', '9223372036854775807'] as $index => $epochStart) {

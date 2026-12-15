@@ -3,7 +3,7 @@
 ## بيانات المعيار
 
 - **Standard ID:** `std-github-phase-stack-workflow`
-- **Standard Version:** `5.0.0`
+- **Standard Version:** `5.1.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 - **اللغة المعتمدة:** العربية.
 - **الهدف:** تقليل زمن التسليم الكلي عبر Phase Draft أو Execution Batch وDependency-Aware Execution Train، مع الحفاظ على traceability والمراجعة والاختبارات وجودة `main` دون فرض Branch/PR أو تسلسل إداري لا تدعمه dependencies فعلية.
@@ -161,6 +161,8 @@ main
 
 لا تنطبق هذه البوابة على micro-steps داخل Work Unit واحدة، ولا تفرض فصل Work Units مترابطة إلى Branches أو PRs إضافية. هدفها منع ضياع تاريخ الوحدات المتتابعة داخل PR طويلة العمر ومنع الانتقال بينما current-state surface ما زالت تصف الوحدة السابقة.
 
+**استثناء Coherent Internal Batch:** عندما تكون Work Units ضمن نفس PR جزءًا من Batch مصرح بها موحدة تشكل مبادرة هندسية متماسكة (سواء بتبعيات مباشرة أو بانتماء واضح لنفس النتيجة المحددة في التفويض)، بحيث لا تُمثل كل وحدة logical milestone هندسية مستقلة بحد ذاتها، يجوز الاستمرار في تنفيذ الوحدات بعد التحقق من استيفاء prerequisites اللازمة دون اشتراط Lead Acceptance كاملة عند كل وحدة داخلية. يُحدّث PR body ليعكس ما اكتمل وما هو قيد التنفيذ. يبقى Lead Acceptance الكامل عند الحد الهندسي الحقيقي للـBatch ككل وفق Gates المنطبقة. لا يجوز استخدام هذا الاستثناء لتجاوز Integration Boundary حقيقية أو قرار Owner أو dependency معروفة ضارة.
+
 في Umbrella طويلة العمر يكون الفصل الإلزامي:
 
 ```text
@@ -180,6 +182,8 @@ Parent/Umbrella timeline
 ## 3.1 Dependency Planning وExecution Waves
 
 قبل التفويض، يفهم المساعد القائد dependencies المؤثرة، والملفات والـownership، والـPublic Contracts أو assumptions المشتركة، وAcceptance Criteria، والـGates اللازمة قبل العمل المعتمد على ناتج آخر. يكون formal dependency graph وWave numbering مشروطين بتعدد الوحدات أو وجود ترتيب أو توازٍ يجعل هذا artifact مفيدًا؛ أما Single Bounded Task أو Coherent Batch فلا تحتاج graph artifact أو Waves.
+
+**سجل دورة حياة Issue:** عقد الحالة الحالية للـIssue والـPR (mutable snapshot، تحديث in-place، لا تكرار snapshots) مملوك لـ`AI_COLLABORATION_WORKFLOW_AR.md` §3.2.5؛ يرجع إليه عند كل استئناف أو تنسيق. في سياق Phase Stack: قبل إنشاء PR تكون Issue مرجع الاستئناف الأولي للهدف والقرارات والحالة؛ بعد فتح PR تصبح PR هي المرجع canonical الأساسي لحالة التنفيذ والمراجعة والتكامل؛ PR الفعلية على GitHub المرجع canonical للتحقق من حالة الـdependencies والـWaves الفعلية.
 
 عندما يُختار التوازي أو يكون ترتيب الوحدات مؤثرًا، يمكن تنفيذ Work Units داخل نفس الـWave بالتوازي إذا أثبت المساعد القائد:
 
@@ -362,6 +366,8 @@ BLOCKED BY DECISION
 
 تظل CI بواباتها مستقرة وFail-Closed وفق `CI_WORKFLOW_STANDARD.md`، ويظل Testing Standard هو المرجع لتغطية السلوك وSystem/E2E. لا تكرر Full Gate بعد كل تعديل صغير إلا إذا بررته مخاطرة أو dependency أو تغيير في integration surface. لا يعتبر حد التكامل جاهزًا لـ`main` قبل نجاح Full Applicable Gate وجميع Gates وReviews الأخرى المنطبقة.
 
+عند التكامل العادي (لا يشمل تأهيل الإصدار)، تعني Full Applicable Verification اكتمال مجموعة الأدلة المطلوبة الصالحة للحالة المتكاملة الفعلية وفق العقد المنطبق. يجوز الاحتفاظ بنتيجة CI Check مكتملة وناجحة حيث يفرض العقد المنطبق CI evidence، عندما يثبت استمرار صلاحيتها للحالة المتكاملة الفعلية وفق `DEC-033`، مع إعادة تشغيل كل Check تغيرت مدخلاتها أو تعتمد على حدث متغير أو لا يمكن إثبات استمرار صلاحيتها. لا يُقبل PASS بالـSHA أو تطابق الشجرة وحده، ولا بـPASS سابق على main أو تقرير المنفذ وحده حيث يفرض العقد المنطبق CI evidence. إن تعذر إثبات الصلاحية بطريقة موثوقة وبسيطة ضمن الآليات القائمة، أعد تشغيل الفحوص المتأثرة أو Full Applicable Gate كاملة. تأهيل الإصدار استثناء صريح: يستلزم Full Applicable CI وRelease Artifact Verification على exact candidate main SHA/target وفق `CI_WORKFLOW_STANDARD.md` §2.4.
+
 ## 6.3 Quality Invariant
 
 هذا التغيير لا يلغي Review أو Testing أو Quality Gates أو Regression Protection أو شرط أن `main` لا يستقبل عملًا ناقصًا أو غير مثبت. ولا يفرض في المقابل Phase Draft أو Component أو **PR مستقلة لكل Work Unit** أو Verification أو Final Review منفصلة عندما لا تبررها Execution Topology أو المخاطر أو حد تكامل ذي معنى. لكن أي governed Work Branch غير افتراضية تُنشر فعليًا إلى GitHub تظل ملزمة بPR مرتبطة بها وفق `DEC-017` المركزي لمستودع `Maatify/php-engineering-standards` (سجل `PUBLISHED_GOVERNED_WORK_BRANCH_REQUIRES_PR_DECISION.md`، وليس قرارًا محليًا للمستهلك). تبقى الأدلة والمراجعة والتحقق مطلوبة بقدر العقد والـrisk الفعليين.
@@ -460,7 +466,7 @@ BLOCKED BY DECISION
 
 ## 8.3 بوابات التحقق الميكانيكي لجاهزية الدمج وسلامة الشجرة (Mechanical Merge Readiness Gates & Tree Integrity)
 
-قبل أن تصبح أي PR جاهزة للدمج النهائي بإذن المالك وفق §8.4، يجب استيفاء بوابات التحقق الميكانيكي الأربع التالية وإثباتها بالأدلة القطعية:
+قبل أن تصبح أي PR جاهزة للدمج النهائي بإذن المالك وفق §8.4، يجب استيفاء بوابات التحقق الميكانيكي الأربع التالية وإثباتها بالأدلة القطعية. يجوز إثبات الحقائق الأربع بأدلة authoritative بعيدة كافية (مثل بيانات GitHub PR API ونتائج CI الرسمية) عندما تثبت تلك الأدلة الحقائق المطلوبة بيقين مكافئ للأوامر المحلية؛ لا يُلزَم Lead بإعادة تشغيل الأوامر المحلية إذا ثبتت الحقائق بمصدر authoritative بعيد، مع الحفاظ على جميع متطلبات شجرة الكود المختبرة واستمرار الصلاحية وسلامة المساهمة وعدم وجود تعارض.
 
 ### البوابة 1: التحقق الميكانيكي من SHA الفعلي للـ Base من المستودع البعيد (Actual Remote Target Base SHA)
 
@@ -552,7 +558,7 @@ BLOCKED BY DECISION
      يطابق بالضبط مساهمة فرع العمل المفحوصة والمراجعة:
      `git diff "$MERGE_BASE" "$PR_HEAD"`
      على كافة المسارات التي يمسها الفرع، مع بقاء المسارات المستقلة التابعة للـ Base سليمة ودون أي حذف أو تشويه صامت.
-3. لا تُعلن جاهزية الـ PR للدمج ما لم تجتز هذه البوابات الميكانيكية بالكامل وتُسجل أدلتها بوضوح في وصف الـ PR أو سجل الفحص. ويظل تشغيل Full Applicable Gate بعد الدمج إلزاميًا عند Meaningful Integration Boundary.
+3. لا تُعلن جاهزية الـ PR للدمج ما لم تجتز هذه البوابات الميكانيكية بالكامل وتُسجل أدلتها بوضوح في وصف الـ PR أو سجل الفحص. ويظل تشغيل Full Applicable Gate بعد الدمج إلزاميًا عند Meaningful Integration Boundary؛ ويعني ذلك اكتمال جميع الأدلة المطلوبة الصالحة للشجرة الفعلية بعد الدمج وفق عقد `DEC-033` والآليات القائمة، دون إلزام إعادة تشغيل كل Job تلقائيًا ما ثبتت صلاحيتها؛ تبقى push CI trigger والـstable fail-closed aggregate gate إلزاميتين حيث يفرضهما عقد CI المنطبق، وتبقى أدلة المصالحة الفعلية (وفق `DEC-041`) إلزامية.
 
 ## 8.4 الدمج النهائي
 
@@ -594,6 +600,15 @@ Execution Batch 2 — Phase C — complete
 # 10. سجل تغييرات المعيار
 
 > **توضيح مرجعي (Issue #149):** كل معرف `DEC-###` في هذا السجل التاريخي يشير إلى قرار مركزي في `Maatify/php-engineering-standards` وليس إلى قرار محلي للمستهلك. هذا التوضيح لا يعيد كتابة التاريخ ولا يغير نطاق أي إصدار مذكور.
+
+## `5.1.0`
+
+- Issue #242 (`F242-02`): (1) §6.2: توضيح أن Full Applicable Verification عند التكامل العادي (لا يشمل تأهيل الإصدار) تعني اكتمال مجموعة الأدلة المطلوبة الصالحة وفق العقد المنطبق؛ يجوز الاحتفاظ بنتيجة CI Check مكتملة وناجحة حيث يفرض العقد المنطبق CI evidence عند إثبات استمرار صلاحيتها وفق `DEC-033`؛ لا يُقبل PASS بالـSHA أو تطابق الشجرة أو تقرير المنفذ وحده حيث يفرض العقد المنطبق CI evidence؛ تأهيل الإصدار استثناء صريح. (2) §8.3 البوابة 4 البند 3: توضيح أن Full Applicable Gate بعد الدمج يعني اكتمال جميع الأدلة المطلوبة الصالحة للشجرة الفعلية بعد الدمج وفق `DEC-033`؛ تبقى push CI trigger والـstable fail-closed aggregate gate إلزاميتين حيث يفرضهما عقد CI المنطبق، وتبقى أدلة المصالحة الفعلية (وفق `DEC-041`) إلزامية. التصنيف `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor).
+- Issue #243 (F243-04): تعديل استثناء Coherent Internal Batch في Same-PR Sequential Transition Gate (§2.4): يجوز الاستمرار في تنفيذ الوحدات ضمن Batch مصرح بها موحدة تشكل مبادرة هندسية متماسكة (سواء بتبعيات مباشرة أو بانتماء واضح لنفس النتيجة المحددة) بعد التحقق من استيفاء prerequisites دون اشتراط Lead Acceptance كاملة عند كل وحدة داخلية. يبقى Lead Acceptance الكامل عند الحد الهندسي الحقيقي للـBatch ككل وفق Gates المنطبقة. لا يجوز استخدام الاستثناء لتجاوز Integration Boundary حقيقية أو قرار Owner أو dependency معروفة ضارة. التصنيف `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor؛ توسعة صلاحيات متوافقة، يُمتص في Minor القائم).
+- Issue #243 (F243-06): إضافة resume point قبل PR في §3.1: قبل إنشاء PR تكون Issue المرتبطة (عند وجودها) المرجع الأولي للاستئناف؛ بعد فتح PR تصبح هي المرجع canonical الأساسي. تكون PR الفعلية على GitHub المرجع canonical لاستئناف العمل والتحقق من حالة الـdependencies والـWaves الفعلية. التصنيف `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch؛ يُمتص في Minor القائم).
+- Issue #243: إضافة بند سجل دورة حياة Issue في §3.1 (استخدام Issue كـindex استئناف عند تعدد PRs، لا تكرار كل تحديثات التنفيذ فيها). التصنيف `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch؛ يُمتص في Minor القائم).
+- Issue #243: إضافة بند §8.3 — جواز إثبات الحقائق الأربع لجاهزية الدمج بأدلة authoritative بعيدة كافية (GitHub PR API ونتائج CI)؛ لا إلزام بإعادة الأوامر المحلية مع الحفاظ على كل متطلبات شجرة الكود المختبرة واستمرار الصلاحية وسلامة المساهمة وعدم التعارض. التصنيف `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor؛ توسعة صلاحيات متوافقة، يُمتص في Minor القائم).
+- التصنيف التراكمي `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor): جميع تغييرات Issue #242 وIssue #243 توسعات للصلاحيات أو توضيحات — لا التزامات إلزامية جديدة تُضاف على implementations متوافقة سابقًا مع Frozen Baseline `5.0.0`. Frozen Version Baseline `5.0.0` (exact artifact blob `c1bbc75d7de3c66bc56f1a42ee7b90dbe9366f45`, proven by a Completed VALID consumer Upgrade at upstream Adoption Commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` (identity withheld per `DEC-042`)). Mutable Candidate `5.1.0`. الاعتماد النهائي للمرشح خارج هذه المسودة.
 
 ## `5.0.0`
 

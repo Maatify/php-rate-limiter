@@ -8,11 +8,9 @@ use DateTimeImmutable;
 use Maatify\RateLimiter\Exception\RateLimiterException;
 use Maatify\RateLimiter\Repository\CallerTimeMilliseconds;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
-/** The canonical decimal-millisecond caller time (#215, DEC-039): exact on 32-bit and 64-bit PHP. */
-#[Group('php32')]
+/** The canonical decimal-millisecond caller time: exact on 32-bit and 64-bit PHP. */
 final class CallerTimeMillisecondsTest extends TestCase
 {
     /** @return iterable<string, array{string, string}> */

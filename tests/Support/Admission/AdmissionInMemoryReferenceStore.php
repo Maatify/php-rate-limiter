@@ -37,7 +37,7 @@ final class AdmissionInMemoryReferenceStore extends FullCapabilityInMemoryStore 
 {
     private const EXACT_MAX = 9007199254740991;
 
-    /** @var array<string, string> registered shared admission configuration (DEC-049), per framed (budgetGroup, key) */
+    /** @var array<string, string> registered shared admission configuration (DEC-048), per framed (budgetGroup, key) */
     private array $configs = [];
 
     /** @var array<string, array<string, int>> member => expiry score, per counter */

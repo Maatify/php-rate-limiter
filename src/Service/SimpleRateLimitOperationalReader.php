@@ -25,10 +25,10 @@ use Maatify\SharedCommon\Contracts\ClockInterface;
  */
 final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperationalReaderInterface
 {
-    /** @var list<object> DEC-041: the resources every independent call of this entry owns. */
+    /** @var list<object> DEC-040: the resources every independent call of this entry owns. */
     private readonly array $resources;
 
-    /** DEC-041: the context domain they are bound to; holds its provider for the lifetime of this object. */
+    /** DEC-040: the context domain they are bound to; holds its provider for the lifetime of this object. */
     private readonly ContextDomain $domain;
 
     /** @var array<string, SimpleThrottlePolicyInterface> */
@@ -119,7 +119,7 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
      *     subject is blank, the persisted effective reset boundary is not
      *     representable as a PHP integer, the delegated caller-time store path
      *     rejects a negative timestamp (DEC-017), or ownership/provider refusal
-     *     occurs (DEC-041). This contract failure is not converted to an
+     *     occurs (DEC-040). This contract failure is not converted to an
      *     enforcement result.
      */
     public function read(string $policyName, string $subject): SimpleRateLimitOperationalSnapshotDTO
@@ -207,7 +207,7 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
     }
 
     /**
-     * DEC-041: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
+     * DEC-040: a policy getter is Host code: a call it makes into the library from this stack is a re-entry, not a nested operation.
      *
      * @template T
      * @param callable(): T $call
@@ -218,7 +218,7 @@ final class SimpleRateLimitOperationalReader implements SimpleRateLimitOperation
         return OwnershipRegistry::crossing($this->store, $call);
     }
 
-    /** DEC-041: the Host clock is a crossing of the call that owns this runtime's store. */
+    /** DEC-040: the Host clock is a crossing of the call that owns this runtime's store. */
     private function hostNow(): \DateTimeImmutable
     {
         return OwnershipRegistry::crossing($this->store, fn(): \DateTimeImmutable => $this->clock->now());

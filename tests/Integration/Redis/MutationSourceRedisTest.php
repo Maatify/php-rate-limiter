@@ -28,12 +28,11 @@ use PHPUnit\Framework\TestCase;
  * unapplied mutations and, from the public API, `HARD_BLOCK` with cause `k4_concurrency_conflict`.
  */
 #[Group('f-185-09')]
-#[Group('php32')]
 final class MutationSourceRedisTest extends TestCase
 {
     private const NOW = 1_800_000_000;
 
-    /** The same instant as the decimal epoch milliseconds the DEC-039 capability takes; `NOW * 1000` is a float on a 32-bit build (#240). */
+    /** The same instant as the decimal epoch milliseconds the decimal-millisecond capability takes; `NOW * 1000` is a float on a 32-bit build (#240). */
     private const NOW_MS = self::NOW . '000';
 
     private const NAMESPACE = 'f185-09';

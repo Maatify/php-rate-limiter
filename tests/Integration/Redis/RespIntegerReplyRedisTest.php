@@ -17,7 +17,6 @@ use PHPUnit\Framework\TestCase;
  * Isolated Redis, exact replies: `SET` then `INCRBY` / `DECRBY` return the new value as an integer reply.
  */
 #[Group('integration')]
-#[Group('php32')]
 final class RespIntegerReplyRedisTest extends TestCase
 {
     private RespRedisCommandExecutor $executor;

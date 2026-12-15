@@ -27,7 +27,7 @@ namespace Maatify\RateLimiter\Enum;
  *   atomically claims the permit and applies its admission outcome scopes on
  *   `ACCEPTED` (DEC-036).
  * - Subsequent score-pipeline execution in `RateLimiterEngine` is separate from
- *   the atomic permit claim (DEC-036, DEC-051).
+ *   the atomic permit claim (DEC-036, DEC-050).
  */
 enum AdmissionPermitClaimEnum: string
 {

@@ -24,7 +24,6 @@ use Maatify\RateLimiter\Tests\Support\Clock\FixedClock;
 use Maatify\RateLimiter\Tests\Support\Correlation\StatefulInMemoryCorrelationStore;
 use Maatify\RateLimiter\Tests\Support\FailureSignal\RecordingFailureSignalEmitter;
 use Maatify\RateLimiter\Tests\Support\Study262\OutageRateLimitStore;
-use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -33,7 +32,6 @@ use PHPUnit\Framework\TestCase;
  * time must still be an exact integer on both integer widths. Every scenario is expressed without any value above PHP_INT_MAX
  * so it runs unchanged on PHP 32-bit and 64-bit.
  */
-#[Group('php32')]
 final class FallbackWindowIntegerRangeTest extends TestCase
 {
     private const POLICY = 'int_range_policy';

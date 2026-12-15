@@ -6,7 +6,7 @@ DEC-002
 
 ## Status
 
-ACTIVE
+SUPERSEDED
 
 ## Date
 
@@ -49,7 +49,7 @@ DEC-001
 
 ## Superseded By
 
-None
+DEC-053
 
 ## Canonical Contract / Current Owner
 

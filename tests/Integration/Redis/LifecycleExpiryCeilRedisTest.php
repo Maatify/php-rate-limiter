@@ -30,7 +30,6 @@ use PHPUnit\Framework\TestCase;
  * sources) covers it for TTL and remainder, and `testARetainedExpiryIsNotRecomputed` here pins it at this very boundary.
  */
 #[Group('integration')]
-#[Group('php32')]
 #[Group('lifecycle-expiry-ceil')]
 final class LifecycleExpiryCeilRedisTest extends TestCase
 {
