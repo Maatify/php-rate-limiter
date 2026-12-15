@@ -5,10 +5,10 @@
 
 ## Current status
 
-This document represents Release Candidate `1.0.0-rc.4` and does not claim that
-it has been published. No Published Stable release line exists, and this RC does
-not establish a Stable support line. No Stable release is represented as published.
-No security support promise or release date is implied by this document.
+The current Published Release Candidate is `1.0.0-rc.4` (published on
+2026-12-15). No Published Stable release line exists, and this RC does not
+establish a Stable support line. No Stable release is represented as published.
+No security support promise or Stable release date is implied by this document.
 
 ## Logging diagnostics
 

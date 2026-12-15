@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0-rc.4]
+## [1.0.0-rc.4] - 2026-12-15
 
-This undated section describes the release target `1.0.0-rc.4`. It claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-052, AI Collaboration §13.1.2), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
+Published Release Candidate `1.0.0-rc.4` (immutable tag `v1.0.0-rc.4`, published to Packagist on 2026-12-15). Published Artifact Verification passed after publication. Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
 
 ### Changed (#185) — Breaking: Lifecycle DTO invariant exception classification and Admission DTO `JsonSerializable` conformance
 
@@ -970,6 +970,7 @@ The public runtime API and runtime behavior of the package are unchanged from
 - Package licensing established as proprietary by Owner Decision before first release
 - Expanded `BudgetConfigDTO` to the full policy-owned contract (threshold, block level, cooldown seconds, trusted-session floor, pre-check enforcement, known-device micro-cap, Recovery Collision Guard toggle) with defaults preserving current runtime semantics (`cooldown_seconds = 0`, `trusted_session_floor_level = 2`, `precheck_enforcement = true`, `known_device_micro_cap = 8`, `recovery_collision_guard_enabled = false`); locked Login/OTP preset values live in the policy objects, with the full contract in `docs/POLICIES.md`. Normative Budget Owner-Safety behavior is implemented in the runtime and covered by regression tests. Normative behavior lives in `docs/DECISION_MATRIX.md`.
 
+[1.0.0-rc.4]: https://github.com/Maatify/php-rate-limiter/releases/tag/v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/Maatify/php-rate-limiter/releases/tag/v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/Maatify/php-rate-limiter/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/Maatify/php-rate-limiter/releases/tag/v1.0.0-rc.1
