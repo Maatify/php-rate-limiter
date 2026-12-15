@@ -42,7 +42,7 @@ Lua receives the integer reply of `PEXPIRETIME` as a double. Below 2^53 the valu
 
 - **Policy durations versus direct calls.** The default policies and the package's own state use durations whose expiry is far below 2^53 ms (about the year 285,000), so no package-owned key reaches this range through them. A **direct** store call is not bound by the policies: on a 64-bit build `incrementAt()` accepts a TTL such as 9,007,199,254,741 seconds and creates an expiry above 2^53 ms (measured in `RequestSaveExpiryStabilityRedisTest`), and a Host-written key can carry one as well. A request that writes while it holds such a key is refused as above; the same key read or written directly keeps working. A 32-bit build cannot pass such a TTL, but can meet the range through a key written by another client.
 - A request that wrote nothing keeps its answer; only a writing request pays the refusal.
-- The `RequestSaveExpiryStabilityRedisTest` suite (groups `integration`, `php32`, `request-expiry-stability`) is the before/after verification.
+- The `RequestSaveExpiryStabilityRedisTest` suite (groups `integration`, `request-expiry-stability`) is the before/after verification.
 
 ## Relationship to Other Decisions
 

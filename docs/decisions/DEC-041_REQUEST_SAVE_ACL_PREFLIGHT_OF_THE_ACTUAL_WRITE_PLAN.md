@@ -58,7 +58,7 @@ The study (`investigations/redis-acl-request-save-261/`, Redis 7.0.15, PHP `PHP_
 
 ## Canonical Contract / Current Owner
 
-`src/Repository/Redis/RedisRequestOverlay.php` (`commitScript()`) owns the preflight; `docs/FAILURE_SEMANTICS.md` §2.7 owns the Host permission documentation; `tests/Integration/Redis/RequestSaveAclRedisTest.php` is the regression (group `php32`).
+`src/Repository/Redis/RedisRequestOverlay.php` (`commitScript()`) owns the preflight; `docs/FAILURE_SEMANTICS.md` §2.7 owns the Host permission documentation; `tests/Integration/Redis/RequestSaveAclRedisTest.php` is the regression (group `redis-acl-request-save-261`).
 
 ## Supersedes
 

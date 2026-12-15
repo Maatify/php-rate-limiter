@@ -46,7 +46,7 @@ No error response without a usable delta proves that all reads of that step were
 
 The scoped change intentionally changes a previously successful normal return after a caught incomplete step into the first native/decoding/validation error. A callback must remain repeatable for proven conflicts. Consumers must not classify such non-backend errors as outages or retry as if a failed commit were known not to have happened.
 
-The execution assignment requires A–E real-Redis regression evidence on PHP32/64, including actual overflow, rivals, exact snapshots, error identity, malformed replies, mixed failures, admission/nesting/clones and existing recovery/ACL/expiry/ownership suites. Historical DEC-037 performance/concurrency evidence remains historical; this record does not re-label it as testing of the new completeness rule.
+The original execution assignment required A–E real-Redis regression evidence (historically including PHP32/64 prior to PHP 32-bit scope withdrawal under #378), including actual overflow, rivals, exact snapshots, error identity, malformed replies, mixed failures, admission/nesting/clones and existing recovery/ACL/expiry/ownership suites. Historical DEC-037 performance/concurrency evidence remains historical; this record does not re-label it as testing of the new completeness rule.
 
 ## Relationship to Other Decisions
 

@@ -313,7 +313,7 @@ php scripts/release/verify-published-artifact.php --qualification-evidence=<evid
 ### 3.2 Order of verification
 
 1. **Complete evidence validation** (schema §2.4) — before any network work.
-2. **Channel binding & pre-install dist correspondence** — the repository used is the evidence's `approved_distribution_channel`; a differing caller value fails. Default Packagist is explicitly disabled in the consumer manifest so resolution cannot silently use another source. For `dist` delivery, PAV determines the channel-corresponding qualified hash set (`git_archive` for Packagist, proven byte-identical to `composer_archive` and `content_manifest`) **before** installation (`dist_correspondence_binding`), failing closed if absent, ambiguous, or contradictory instead of selecting a matching archive after installation.
+2. **Channel binding & pre-install dist correspondence** — the repository used is the evidence's `approved_distribution_channel`; a differing caller value fails. Default Packagist is explicitly disabled in the consumer manifest so resolution cannot silently use another source. For `dist` delivery, PAV determines the channel-corresponding qualified hash set (`git_archive` for Packagist, whose release-facing path/hash map is proven identical to `composer_archive.release_facing_hashes` and `content_manifest` by the qualification schema) **before** installation (`dist_correspondence_binding`), failing closed if absent, ambiguous, or contradictory instead of selecting a matching archive after installation.
 3. **Source-only historical chain** (source-only only) — proven before installation (§3.5). Unavailable repository history fails closed.
 4. **Isolated Composer installation** (§3.3).
 5. **Exact resolved version** (§3.4).

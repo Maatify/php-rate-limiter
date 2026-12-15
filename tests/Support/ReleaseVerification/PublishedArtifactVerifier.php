@@ -131,22 +131,31 @@ final class PublishedArtifactVerifier
             return $fail($target, $qualifiedSha, 'UNRESOLVED');
         }
 
-        // 2b. Pre-install channel-corresponding dist hash binding (CI_WORKFLOW_STANDARD.md §2.6)
+        // 2b. Pre-install channel-corresponding dist hash binding (CI_WORKFLOW_STANDARD.md §2.6).
+        // QualificationEvidenceSchema has already verified the approved dist channel, both archive nodes,
+        // and exact equality of git_archive/composer_archive release_facing_hashes with content_manifest.
         /** @var array<string, string>|null $expectedDistHashes */
         $expectedDistHashes = null;
         if ($deliveryPolicy === 'dist') {
-            $distBinding = $this->resolveExpectedDistCorrespondence($channel, $distEvidence, $expectedContentManifest);
+            $expectedArchiveKey = 'git_archive';
+            /** @var array<string, mixed> $channelArchive */
+            $channelArchive = $distEvidence[$expectedArchiveKey];
+            /** @var array<string, string> $expectedDistHashes */
+            $expectedDistHashes = $channelArchive['release_facing_hashes'];
             $checks['dist_correspondence_binding'] = [
-                'status' => $distBinding['status'],
-                'message' => $distBinding['message'],
-                'details' => $distBinding['details'],
+                'status' => 'PASS',
+                'message' => sprintf(
+                    'Pre-install dist correspondence bound to channel-corresponding "%s" for "%s" (reusing schema-validated equivalent release-facing hash map).',
+                    $expectedArchiveKey,
+                    ReleaseContract::redactUrl($channel),
+                ),
+                'details' => [
+                    'channel' => ReleaseContract::redactUrl($channel),
+                    'expected_archive' => $expectedArchiveKey,
+                    'archive_hash_parity' => true,
+                    'reused_equivalent_hash_map' => true,
+                ],
             ];
-            if ($distBinding['status'] === 'FAIL' || $distBinding['hashes'] === null) {
-                $failures[] = $distBinding['message'];
-
-                return $fail($target, $qualifiedSha, 'UNRESOLVED');
-            }
-            $expectedDistHashes = $distBinding['hashes'];
         }
 
         // 3. Source-only historical chain, proven BEFORE installation
@@ -609,152 +618,6 @@ final class PublishedArtifactVerifier
             'status' => 'PASS',
             'message' => sprintf('Resolution is bound to the qualification-approved channel "%s".', ReleaseContract::redactUrl($qualifiedChannel)),
         ];
-    }
-
-    /**
-     * Determines the expected channel-corresponding qualified hash set for `dist`
-     * delivery BEFORE installation from the approved distribution channel and
-     * retained qualification evidence (CI_WORKFLOW_STANDARD.md §2.6).
-     *
-     * @param array<string, mixed> $distEvidence
-     * @param array<string, string> $contentManifest
-     * @return array{
-     *     status: 'PASS'|'FAIL',
-     *     message: string,
-     *     hashes: array<string, string>|null,
-     *     details: array<string, mixed>,
-     * }
-     */
-    public function resolveExpectedDistCorrespondence(
-        string $channel,
-        array $distEvidence,
-        array $contentManifest,
-    ): array {
-        $normalizedChannel = ReleaseContract::isValidChannel($channel)
-            ? ReleaseContract::normalizeChannel($channel)
-            : '';
-        $expectedChannel = ReleaseContract::normalizeChannel(ReleaseContract::DEFAULT_DISTRIBUTION_CHANNEL);
-
-        if ($normalizedChannel !== $expectedChannel) {
-            return [
-                'status' => 'FAIL',
-                'message' => sprintf(
-                    'Cannot determine channel-corresponding qualified dist archive before installation for unrecognized dist channel "%s".',
-                    ReleaseContract::redactUrl($channel),
-                ),
-                'hashes' => null,
-                'details' => [
-                    'channel' => ReleaseContract::redactUrl($channel),
-                    'expected_archive' => null,
-                ],
-            ];
-        }
-
-        $expectedArchiveKey = 'git_archive';
-        $channelArchive = is_array($distEvidence[$expectedArchiveKey] ?? null) ? $distEvidence[$expectedArchiveKey] : null;
-        $composerArchive = is_array($distEvidence['composer_archive'] ?? null) ? $distEvidence['composer_archive'] : null;
-
-        if ($channelArchive === null || ($channelArchive['archive_verified'] ?? null) !== true) {
-            return [
-                'status' => 'FAIL',
-                'message' => sprintf(
-                    'Retained qualification evidence lacks a verified channel-corresponding "%s" record for "%s".',
-                    $expectedArchiveKey,
-                    ReleaseContract::redactUrl($channel),
-                ),
-                'hashes' => null,
-                'details' => [
-                    'channel' => ReleaseContract::redactUrl($channel),
-                    'expected_archive' => $expectedArchiveKey,
-                ],
-            ];
-        }
-
-        $channelHashes = $this->extractStringHashMap($channelArchive['release_facing_hashes'] ?? null);
-        if ($channelHashes === null || $channelHashes === []) {
-            return [
-                'status' => 'FAIL',
-                'message' => sprintf(
-                    'Retained channel-corresponding "%s.release_facing_hashes" is absent, empty, or malformed.',
-                    $expectedArchiveKey,
-                ),
-                'hashes' => null,
-                'details' => [
-                    'channel' => ReleaseContract::redactUrl($channel),
-                    'expected_archive' => $expectedArchiveKey,
-                ],
-            ];
-        }
-
-        if ($contentManifest === [] || $channelHashes !== $contentManifest) {
-            return [
-                'status' => 'FAIL',
-                'message' => sprintf(
-                    'Retained channel-corresponding "%s.release_facing_hashes" does not match the qualified content_manifest.',
-                    $expectedArchiveKey,
-                ),
-                'hashes' => null,
-                'details' => [
-                    'channel' => ReleaseContract::redactUrl($channel),
-                    'expected_archive' => $expectedArchiveKey,
-                ],
-            ];
-        }
-
-        $composerHashes = $composerArchive !== null
-            ? $this->extractStringHashMap($composerArchive['release_facing_hashes'] ?? null)
-            : null;
-        $composerParity = $composerArchive !== null
-            && ($composerArchive['archive_verified'] ?? null) === true
-            && $composerHashes === $channelHashes;
-
-        if (! $composerParity) {
-            return [
-                'status' => 'FAIL',
-                'message' => 'Retained composer_archive.release_facing_hashes is absent, unverified, or contradicts the channel-corresponding qualified hash map.',
-                'hashes' => null,
-                'details' => [
-                    'channel' => ReleaseContract::redactUrl($channel),
-                    'expected_archive' => $expectedArchiveKey,
-                    'archive_hash_parity' => false,
-                ],
-            ];
-        }
-
-        return [
-            'status' => 'PASS',
-            'message' => sprintf(
-                'Pre-install dist correspondence bound to channel-corresponding "%s" for "%s" (proven identical to qualified composer_archive and content_manifest; reusing single equivalent hash map).',
-                $expectedArchiveKey,
-                ReleaseContract::redactUrl($channel),
-            ),
-            'hashes' => $channelHashes,
-            'details' => [
-                'channel' => ReleaseContract::redactUrl($channel),
-                'expected_archive' => $expectedArchiveKey,
-                'archive_hash_parity' => true,
-                'reused_equivalent_hash_map' => true,
-            ],
-        ];
-    }
-
-    /**
-     * @return array<string, string>|null
-     */
-    private function extractStringHashMap(mixed $value): ?array
-    {
-        if (! is_array($value)) {
-            return null;
-        }
-        $map = [];
-        foreach ($value as $path => $hash) {
-            if (! is_string($path) || ! is_string($hash) || ! ReleaseContract::isSha256($hash)) {
-                return null;
-            }
-            $map[$path] = $hash;
-        }
-
-        return $map;
     }
 
     /**

@@ -58,12 +58,12 @@ Only Redis-side evidence told them apart. The caller saw a range problem when th
 
 - **DEC-015 / DEC-018**: unchanged and applied (operational failure bound; the Host/adapter interprets replies; `BackendFailureException` is the typed operational backend failure that the Host executor and the official adapters classify from availability, transport and command-execution failures (DEC-015). This decision does not move the expiry refusals into it or out of it: an expiry refusal is a server reply and keeps the classification the executor gave it, and a proven connection failure keeps `BackendFailureException`).
 - **DEC-037 / DEC-041**: unchanged; the overlay is explicitly separated (item 6). **Not superseded.** DEC-041 lists this concern as out of scope; this record owns it.
-- **Decimal-millisecond caller-time capabilities (`CallerTimeDecimalMilliseconds*StoreInterface`)**: the `…AtMilliseconds` decimal-string variants are unchanged.
+- **Decimal-millisecond caller-time capabilities (`CallerTimeDecimalMilliseconds*StoreInterface`)**: the `…AtMilliseconds` decimal-string variants are unchanged. Historically, during the #270 study (before PHP 32-bit scope withdrawal under #378), the decimal `EVAL` control for a lifetime outside native `int` on 32-bit was how that study reached a genuine range refusal.
 - Out of scope: #261, `transactRequest()` behaviour, #267, #268.
 
 ## Canonical Contract / Current Owner
 
-`src/Repository/Redis/RedisFullCapabilityStore.php` (`LUA_EXPIRY_JUDGE`, used by every direct script) owns the classification; `src/Repository/Redis/RedisRequestOverlay.php` owns the explicit separation (`acl_check_cmd = false`); `docs/FAILURE_SEMANTICS.md` (LT-P2-12) owns the documented contract; `tests/Integration/Redis/ExpiryProvenanceDirectStudy270Test.php` is the before/after verification (groups `redis-expiry-provenance-270`, `php32`) and `tests/Integration/Redis/RequestSaveAclRedisTest.php` the direct-call regression.
+`src/Repository/Redis/RedisFullCapabilityStore.php` (`LUA_EXPIRY_JUDGE`, used by every direct script) owns the classification; `src/Repository/Redis/RedisRequestOverlay.php` owns the explicit separation (`acl_check_cmd = false`); `docs/FAILURE_SEMANTICS.md` (LT-P2-12) owns the documented contract; `tests/Integration/Redis/ExpiryProvenanceDirectStudy270Test.php` is the before/after verification (group `redis-expiry-provenance-270`) and `tests/Integration/Redis/RequestSaveAclRedisTest.php` the direct-call regression.
 
 ## Supersedes
 
