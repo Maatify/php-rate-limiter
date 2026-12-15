@@ -12,7 +12,7 @@
 
 [![Status](https://img.shields.io/badge/Status-Release%20Candidate-orange)](CHANGELOG.md)
 [![Version](https://img.shields.io/badge/Version-1.0.0--rc.4-orange)](CHANGELOG.md)
-[![PHP 8.4+](https://img.shields.io/badge/PHP-8.4%2B-777BB4.svg)](composer.json)
+[![PHP ^8.4 (verified: 8.4, 8.5, 8.6)](https://img.shields.io/badge/PHP-%5E8.4%20(verified%3A%208.4%2C%208.5%2C%208.6)-777BB4.svg)](composer.json)
 [![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE)
 [![PHPStan Level Max](https://img.shields.io/badge/PHPStan-Level%20Max-4F5B93.svg)](phpstan.neon)
 
@@ -48,7 +48,7 @@ This artifact is **Release Candidate `1.0.0-rc.4`**. Publication State at qualif
 
 ## Requirements
 
-- PHP `^8.4` (PHP 32-bit is outside the supported and verified scope).
+- PHP Composer install-time technical eligibility: `^8.4` (64-bit; PHP 32-bit is outside the supported and verified scope). Verified PHP minor lines in CI: `8.4`, `8.5`, and `8.6`. Forward Composer eligibility does not claim verified support for future unverified minors, a Stable package support line, or a fixed runtime security patch floor.
 - PHP extensions `date`, `filter`, `hash`, `json`, `pcre`, and `random`.
 - `maatify/exceptions` `^1.0`.
 - `maatify/shared-common` `^1.0`.
@@ -195,9 +195,9 @@ acceptance before performing a Host-owned application handoff may type-hint
 only public metadata from a valid `checkOnly` result. API Heavy and non-opt-in
 policies retain normal score/decay behavior.
 
-The public runtime surface also includes the `login_protection`, `otp_protection`, and `api_heavy_protection` policy presets; typed context, command, result, identity, state, operational snapshot, and metadata DTOs; `RateLimitOperationalReaderInterface::read()` for read-only point-in-time operational inspection; and extension contracts for rate-limit storage, the aggregate full-capability storage contract (`FullCapabilityStoreInterface`), atomic L2+ hard-block cycle tracking (`HardBlockCycleStoreInterface`), correlation storage, circuit-breaker state, failure signals, device identity resolution, and custom policies. A base-only rate-limit store remains compatible for reads and L1 writes, but L2+ persistence requires the additive hard-block cycle capability.
+The public runtime surface also includes the `login_protection`, `otp_protection`, and `api_heavy_protection` policy presets; typed context, command, result, identity, state, operational snapshot, and metadata DTOs; `RateLimitOperationalReaderInterface::read()` for point-in-time operational inspection (non-mutating over `OperationalReadOnlyStoreInterface`; see DEC-032 below); and extension contracts for rate-limit storage, the aggregate full-capability storage contract (`FullCapabilityStoreInterface`), atomic L2+ hard-block cycle tracking (`HardBlockCycleStoreInterface`), correlation storage, circuit-breaker state, failure signals, device identity resolution, and custom policies. A base-only rate-limit store remains compatible for reads and L1 writes, but L2+ persistence requires the additive hard-block cycle capability.
 
-`RateLimiterBuilder::buildOperationalReader()` (DEC-012) is the Production Default Read Path for Operational Read: it returns `CompositeRateLimitOperationalReaderInterface`, built from the Builder's own current registered state, so `readScorePolicy(context, policyName)` and `readSimpleThrottle(policyName, subject)` resolve the exact same score/simple policy definitions, clock, device resolver, and key configuration the Builder's `build()` enforces with — no Host reconstruction of policy semantics and no second `BlockPolicyInterface` needed. The existing `RateLimitOperationalReaderInterface`/`RateLimitOperationalReader` remain fully available as the Advanced Path. Simple fixed-window persisted state (DEC-013) is included in the Operational Read classification via `SimpleRateLimitOperationalReaderInterface`/`SimpleRateLimitOperationalReader` and `SimpleRateLimitOperationalSnapshotDTO`; this is a read-only inspection, not a second `consume()`.
+`RateLimiterBuilder::buildOperationalReader()` (DEC-012) is the Production Default Read Path for Operational Read: it returns `CompositeRateLimitOperationalReaderInterface`, built from the Builder's own current registered state, so `readScorePolicy(context, policyName)` and `readSimpleThrottle(policyName, subject)` resolve the exact same score/simple policy definitions, clock, device resolver, and key configuration the Builder's `build()` enforces with — no Host reconstruction of policy semantics and no second `BlockPolicyInterface` needed. Under DEC-032, `buildOperationalReader()` requires `OperationalReadOnlyStoreInterface` on the store (root and captured E1 view as applicable) so operational reads are non-mutating. The existing `RateLimitOperationalReaderInterface`/`RateLimitOperationalReader` remain fully available as the Advanced Path, and simple fixed-window persisted state (DEC-013) is inspected via `SimpleRateLimitOperationalReaderInterface`/`SimpleRateLimitOperationalReader` and `SimpleRateLimitOperationalSnapshotDTO` (an operational inspection, not a second enforcement `consume()`). Both Advanced Path readers are non-mutating over a compliant `OperationalReadOnlyStoreInterface` store; when constructed directly over a legacy store without that capability, they retain the legacy `checkBlock()`/`getBudget()` fallback (or caller-time equivalents), which may perform expiry housekeeping.
 
 For DEC-007, the Redis lifecycle primitive atomically couples the generation-bound
 K4 score, L2+ block, score-expiry evidence, and generation fence. Reads use a
