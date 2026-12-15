@@ -19,7 +19,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * `$retryAfterSeconds === 0`. The constructor enforces its existing invariant: it throws `RateLimiterException` for an
  * admitted result that names a scope, a refusal that names none, or a negative wait.
  */
-final readonly class AdmissionReservationResultDTO
+final readonly class AdmissionReservationResultDTO implements \JsonSerializable
 {
     public function __construct(
         public bool $admitted,
@@ -35,5 +35,15 @@ final readonly class AdmissionReservationResultDTO
         if ($retryAfterSeconds < 0) {
             throw new RateLimiterException('Retry-after must not be negative.');
         }
+    }
+
+    /** Return the reservation result fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'admitted' => $this->admitted,
+            'refusedScope' => $this->refusedScope,
+            'retryAfterSeconds' => $this->retryAfterSeconds,
+        ];
     }
 }

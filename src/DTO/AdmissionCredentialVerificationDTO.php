@@ -14,7 +14,7 @@ use Maatify\RateLimiter\Enum\AdmissionCredentialVerdictEnum;
  * and leaves `$claims` null for every non-valid verdict. Direct construction does not
  * enforce that pairing.
  */
-final readonly class AdmissionCredentialVerificationDTO
+final readonly class AdmissionCredentialVerificationDTO implements \JsonSerializable
 {
     public function __construct(
         public AdmissionCredentialVerdictEnum $verdict,
@@ -27,5 +27,14 @@ final readonly class AdmissionCredentialVerificationDTO
     public function isValid(): bool
     {
         return $this->verdict === AdmissionCredentialVerdictEnum::VALID;
+    }
+
+    /** Return the verification verdict and optional claims in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'verdict' => $this->verdict,
+            'claims' => $this->claims,
+        ];
     }
 }

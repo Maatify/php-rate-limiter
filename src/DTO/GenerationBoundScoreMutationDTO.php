@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\DTO;
 
+use Maatify\RateLimiter\Exception\RateLimiterException;
+
 /**
  * Result of one optimistic generation-bound score mutation.
  *
@@ -17,13 +19,13 @@ final readonly class GenerationBoundScoreMutationDTO implements \JsonSerializabl
      * @param bool $applied Whether the optimistic mutation won its state fence.
      * @param ?GenerationBoundScoreStateDTO $state The new state only when
      *     `$applied` is `true`; must be `null` when `$applied` is `false`.
-     * @throws \InvalidArgumentException When `$applied` is `true` with a `null` `$state`
+     * @throws RateLimiterException When `$applied` is `true` with a `null` `$state`
      *     or `$applied` is `false` with a non-`null` `$state`.
      */
     public function __construct(public bool $applied, public ?GenerationBoundScoreStateDTO $state)
     {
         if ($applied !== ($state !== null)) {
-            throw new \InvalidArgumentException('Applied score mutations must return their new state.');
+            throw new RateLimiterException('Applied score mutations must return their new state.');
         }
     }
 

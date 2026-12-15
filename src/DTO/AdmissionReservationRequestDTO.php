@@ -14,7 +14,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * validity and optional `$permit`/`$sharedConfig` invariants are owned by their DTOs and
  * the reservation store.
  */
-final readonly class AdmissionReservationRequestDTO
+final readonly class AdmissionReservationRequestDTO implements \JsonSerializable
 {
     /**
      * @param string $verifierClass Non-blank verifier class identifier.
@@ -35,5 +35,16 @@ final readonly class AdmissionReservationRequestDTO
         if ($scopes === []) {
             throw new RateLimiterException('An admission reservation requires at least one scope.');
         }
+    }
+
+    /** Return the reservation request fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'verifierClass' => $this->verifierClass,
+            'scopes' => $this->scopes,
+            'permit' => $this->permit,
+            'sharedConfig' => $this->sharedConfig,
+        ];
     }
 }

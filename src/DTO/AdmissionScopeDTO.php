@@ -25,7 +25,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * store as merged at d6aea4d: nothing is recorded for an admission whose outcome never arrives, and `successKeepsSettled`
  * has no effect.
  */
-final readonly class AdmissionScopeDTO
+final readonly class AdmissionScopeDTO implements \JsonSerializable
 {
     public function __construct(
         public string $name,
@@ -59,5 +59,23 @@ final readonly class AdmissionScopeDTO
         if ($settlesOnExpiry && $kind !== AdmissionScopeKindEnum::SET_SIZE) {
             throw new RateLimiterException('Only a set-size admission scope can settle an unclaimed permit on expiry.');
         }
+    }
+
+    /** Return all scope fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'name' => $this->name,
+            'kind' => $this->kind,
+            'key' => $this->key,
+            'capacity' => $this->capacity,
+            'ttlSeconds' => $this->ttlSeconds,
+            'previousKey' => $this->previousKey,
+            'member' => $this->member,
+            'previousMember' => $this->previousMember,
+            'successKeepsSettled' => $this->successKeepsSettled,
+            'settlesOnExpiry' => $this->settlesOnExpiry,
+            'releasesOnFailure' => $this->releasesOnFailure,
+        ];
     }
 }

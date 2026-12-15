@@ -12,7 +12,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * Redis registers the same value under one durable opaque `key` derived from `admissionStateSecret` (no `previousKey`;
  * survives arbitrary outer key-secret rotations).
  */
-final readonly class AdmissionSharedConfigDTO
+final readonly class AdmissionSharedConfigDTO implements \JsonSerializable
 {
     public const OFF = 'off';
 
@@ -35,5 +35,14 @@ final readonly class AdmissionSharedConfigDTO
     public static function forLimit(string $key, ?int $limit): self
     {
         return new self($key, $limit === null ? self::OFF : (string) $limit);
+    }
+
+    /** Return the shared configuration key and value in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'key' => $this->key,
+            'value' => $this->value,
+        ];
     }
 }

@@ -6,6 +6,16 @@ namespace Maatify\RateLimiter\Tests\Unit\DTO;
 
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Maatify\RateLimiter\DTO\AdmissionBudgetsDTO;
+use Maatify\RateLimiter\DTO\AdmissionCredentialDTO;
+use Maatify\RateLimiter\DTO\AdmissionCredentialVerificationDTO;
+use Maatify\RateLimiter\DTO\AdmissionLaneDTO;
+use Maatify\RateLimiter\DTO\AdmissionOutcomeDTO;
+use Maatify\RateLimiter\DTO\AdmissionPermitDTO;
+use Maatify\RateLimiter\DTO\AdmissionReservationRequestDTO;
+use Maatify\RateLimiter\DTO\AdmissionReservationResultDTO;
+use Maatify\RateLimiter\DTO\AdmissionScopeDTO;
+use Maatify\RateLimiter\DTO\AdmissionSharedConfigDTO;
 use Maatify\RateLimiter\DTO\BoundedCorrelationObservationDTO;
 use Maatify\RateLimiter\DTO\BoundedDistinctResultDTO;
 use Maatify\RateLimiter\DTO\BoundedDistinctSnapshotDTO;
@@ -34,6 +44,10 @@ use Maatify\RateLimiter\DTO\RateLimitOperationalScopesDTO;
 use Maatify\RateLimiter\DTO\RateLimitOperationalBudgetDTO;
 use Maatify\RateLimiter\DTO\RateLimitOperationalSnapshotDTO;
 use Maatify\RateLimiter\DTO\SimpleRateLimitResultDTO;
+use Maatify\RateLimiter\Enum\AdmissionCredentialVerdictEnum;
+use Maatify\RateLimiter\Enum\AdmissionLaneEnum;
+use Maatify\RateLimiter\Enum\AdmissionOutcomeKindEnum;
+use Maatify\RateLimiter\Enum\AdmissionScopeKindEnum;
 use ReflectionClass;
 use JsonSerializable;
 
@@ -69,6 +83,16 @@ class DTOComplianceTest extends TestCase
         HardBlockCycleResultDTO::class,
         DecayPauseStateDTO::class,
         SimpleRateLimitResultDTO::class,
+        AdmissionBudgetsDTO::class,
+        AdmissionCredentialDTO::class,
+        AdmissionCredentialVerificationDTO::class,
+        AdmissionLaneDTO::class,
+        AdmissionOutcomeDTO::class,
+        AdmissionPermitDTO::class,
+        AdmissionReservationRequestDTO::class,
+        AdmissionReservationResultDTO::class,
+        AdmissionScopeDTO::class,
+        AdmissionSharedConfigDTO::class,
     ];
 
     public function testDTOsAreFinalReadonlyAndImplementJsonSerializable(): void
@@ -372,6 +396,211 @@ class DTOComplianceTest extends TestCase
                 new DecayPauseStateDTO(600, 1600000600),
                 ['elapsedPausedSeconds', 'activePauseUntil'],
                 ['elapsedPausedSeconds' => 600, 'activePauseUntil' => 1600000600],
+            ],
+            AdmissionBudgetsDTO::class => [
+                AdmissionBudgetsDTO::packageDefaults(),
+                [
+                    'windowSeconds',
+                    'sourceCapacity',
+                    'sourceFailureCap',
+                    'accountBucketTakes',
+                    'accountBucketSeconds',
+                    'proofAccountWindow',
+                    'proofAccountDay',
+                    'proofProofWindow',
+                    'proofProofDay',
+                    'newDevicesPerDay',
+                    'crossAccountFailureCap',
+                    'permitDeadlineSeconds',
+                    'permitGraceSeconds',
+                    'provenPendingPermitCap',
+                ],
+                [
+                    'windowSeconds' => 600,
+                    'sourceCapacity' => 24,
+                    'sourceFailureCap' => 4,
+                    'accountBucketTakes' => 4,
+                    'accountBucketSeconds' => 1800,
+                    'proofAccountWindow' => 10,
+                    'proofAccountDay' => 60,
+                    'proofProofWindow' => 6,
+                    'proofProofDay' => 30,
+                    'newDevicesPerDay' => 10,
+                    'crossAccountFailureCap' => 4,
+                    'permitDeadlineSeconds' => 30,
+                    'permitGraceSeconds' => 600,
+                    'provenPendingPermitCap' => null,
+                ],
+            ],
+            AdmissionCredentialDTO::class => [
+                new AdmissionCredentialDTO(
+                    account: 'acc-1',
+                    subject: 'subj-1',
+                    budgetGroups: ['login'],
+                    instance: 'inst-1',
+                    jti: 'jti-1',
+                    expiresAt: 1700003600,
+                    boundAt: 1700000000,
+                    epoch: 2,
+                    keyId: 'k1',
+                ),
+                ['account', 'subject', 'budgetGroups', 'instance', 'jti', 'expiresAt', 'boundAt', 'epoch', 'keyId'],
+                [
+                    'account' => 'acc-1',
+                    'subject' => 'subj-1',
+                    'budgetGroups' => ['login'],
+                    'instance' => 'inst-1',
+                    'jti' => 'jti-1',
+                    'expiresAt' => 1700003600,
+                    'boundAt' => 1700000000,
+                    'epoch' => 2,
+                    'keyId' => 'k1',
+                ],
+            ],
+            AdmissionCredentialVerificationDTO::class => [
+                new AdmissionCredentialVerificationDTO(
+                    AdmissionCredentialVerdictEnum::VALID,
+                    new AdmissionCredentialDTO('acc-1', 'subj-1', ['login'], 'inst-1', 'jti-1', 1700003600, 1700000000, 2),
+                ),
+                ['verdict', 'claims'],
+                [
+                    'verdict' => AdmissionCredentialVerdictEnum::VALID->value,
+                    'claims' => [
+                        'account' => 'acc-1',
+                        'subject' => 'subj-1',
+                        'budgetGroups' => ['login'],
+                        'instance' => 'inst-1',
+                        'jti' => 'jti-1',
+                        'expiresAt' => 1700003600,
+                        'boundAt' => 1700000000,
+                        'epoch' => 2,
+                        'keyId' => null,
+                    ],
+                ],
+            ],
+            AdmissionLaneDTO::class => [
+                new AdmissionLaneDTO(AdmissionLaneEnum::U, null),
+                ['lane', 'claims'],
+                ['lane' => AdmissionLaneEnum::U->value, 'claims' => null],
+            ],
+            AdmissionOutcomeDTO::class => [
+                new AdmissionOutcomeDTO(
+                    'login_verifier',
+                    AdmissionOutcomeKindEnum::SUCCESS,
+                    [new AdmissionScopeDTO('u_src', AdmissionScopeKindEnum::COUNTER, 'key-1', 24, 600)],
+                    'permit-1',
+                ),
+                ['verifierClass', 'outcome', 'scopes', 'permitId'],
+                [
+                    'verifierClass' => 'login_verifier',
+                    'outcome' => AdmissionOutcomeKindEnum::SUCCESS->value,
+                    'scopes' => [
+                        [
+                            'name' => 'u_src',
+                            'kind' => AdmissionScopeKindEnum::COUNTER->value,
+                            'key' => 'key-1',
+                            'capacity' => 24,
+                            'ttlSeconds' => 600,
+                            'previousKey' => null,
+                            'member' => null,
+                            'previousMember' => null,
+                            'successKeepsSettled' => false,
+                            'settlesOnExpiry' => false,
+                            'releasesOnFailure' => false,
+                        ],
+                    ],
+                    'permitId' => 'permit-1',
+                ],
+            ],
+            AdmissionPermitDTO::class => [
+                new AdmissionPermitDTO('permit-1', 'U', 'subj-1', 'login', 1700000030, 600),
+                ['id', 'lane', 'subject', 'operation', 'deadlineAt', 'graceSeconds'],
+                [
+                    'id' => 'permit-1',
+                    'lane' => 'U',
+                    'subject' => 'subj-1',
+                    'operation' => 'login',
+                    'deadlineAt' => 1700000030,
+                    'graceSeconds' => 600,
+                ],
+            ],
+            AdmissionReservationRequestDTO::class => [
+                new AdmissionReservationRequestDTO(
+                    'login_verifier',
+                    [new AdmissionScopeDTO('u_src', AdmissionScopeKindEnum::COUNTER, 'key-1', 24, 600)],
+                    new AdmissionPermitDTO('permit-1', 'U', 'subj-1', 'login', 1700000030, 600),
+                    AdmissionSharedConfigDTO::forLimit('cfg-key', null),
+                ),
+                ['verifierClass', 'scopes', 'permit', 'sharedConfig'],
+                [
+                    'verifierClass' => 'login_verifier',
+                    'scopes' => [
+                        [
+                            'name' => 'u_src',
+                            'kind' => AdmissionScopeKindEnum::COUNTER->value,
+                            'key' => 'key-1',
+                            'capacity' => 24,
+                            'ttlSeconds' => 600,
+                            'previousKey' => null,
+                            'member' => null,
+                            'previousMember' => null,
+                            'successKeepsSettled' => false,
+                            'settlesOnExpiry' => false,
+                            'releasesOnFailure' => false,
+                        ],
+                    ],
+                    'permit' => [
+                        'id' => 'permit-1',
+                        'lane' => 'U',
+                        'subject' => 'subj-1',
+                        'operation' => 'login',
+                        'deadlineAt' => 1700000030,
+                        'graceSeconds' => 600,
+                    ],
+                    'sharedConfig' => [
+                        'key' => 'cfg-key',
+                        'value' => AdmissionSharedConfigDTO::OFF,
+                    ],
+                ],
+            ],
+            AdmissionReservationResultDTO::class => [
+                new AdmissionReservationResultDTO(false, 'u_src', 15),
+                ['admitted', 'refusedScope', 'retryAfterSeconds'],
+                ['admitted' => false, 'refusedScope' => 'u_src', 'retryAfterSeconds' => 15],
+            ],
+            AdmissionScopeDTO::class => [
+                new AdmissionScopeDTO('fail_set', AdmissionScopeKindEnum::SET_SIZE, 'key-s', 4, 600, 'prev-s', 'mem-1', 'prev-mem-1', true, true, false),
+                [
+                    'name',
+                    'kind',
+                    'key',
+                    'capacity',
+                    'ttlSeconds',
+                    'previousKey',
+                    'member',
+                    'previousMember',
+                    'successKeepsSettled',
+                    'settlesOnExpiry',
+                    'releasesOnFailure',
+                ],
+                [
+                    'name' => 'fail_set',
+                    'kind' => AdmissionScopeKindEnum::SET_SIZE->value,
+                    'key' => 'key-s',
+                    'capacity' => 4,
+                    'ttlSeconds' => 600,
+                    'previousKey' => 'prev-s',
+                    'member' => 'mem-1',
+                    'previousMember' => 'prev-mem-1',
+                    'successKeepsSettled' => true,
+                    'settlesOnExpiry' => true,
+                    'releasesOnFailure' => false,
+                ],
+            ],
+            AdmissionSharedConfigDTO::class => [
+                AdmissionSharedConfigDTO::forLimit('cfg-key', 12),
+                ['key', 'value'],
+                ['key' => 'cfg-key', 'value' => '12'],
             ],
         ];
     }

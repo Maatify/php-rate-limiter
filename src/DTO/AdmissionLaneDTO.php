@@ -12,10 +12,19 @@ use Maatify\RateLimiter\Enum\AdmissionLaneEnum;
  *
  * @internal
  */
-final readonly class AdmissionLaneDTO
+final readonly class AdmissionLaneDTO implements \JsonSerializable
 {
     public function __construct(
         public AdmissionLaneEnum $lane,
         public ?AdmissionCredentialDTO $claims = null,
     ) {}
+
+    /** Return the lane and optional verified claims in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'lane' => $this->lane,
+            'claims' => $this->claims,
+        ];
+    }
 }
