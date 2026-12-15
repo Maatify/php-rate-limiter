@@ -166,11 +166,12 @@ it is not a substitute for running the Unit suite without Redis/Docker.
 gates, and `ext-pcntl` is an additional prerequisite for the Integration suite's forked concurrency
 proofs; neither is a package runtime requirement.
 
-Before a release, the `Stability Evidence` workflow (`.github/workflows/stability-evidence.yml`, dispatch only) is run on the
-candidate commit. It calls the CI Quality Gate itself (`ci.yml` through `workflow_call`) `repeats` times in parallel (input
-`repeats`, 1–25) on that commit (input `ref`, the full SHA, which must be the head of the dispatched branch). Every job of every
-repeat is the normal gate, unmodified, so it measures the per-run failure rate of the gate on the release candidate. Its
-results, the job outcomes and durations of each repeat, are recorded under `investigations/stability-release/`.
+For on-demand stability investigation, the `Stability Evidence` workflow (`.github/workflows/stability-evidence.yml`, dispatch
+only) can be run on a target commit; it is an optional investigation mechanism rather than an unconditional release prerequisite
+(current release qualification is governed by `DEC-052` §4 and `CI_WORKFLOW_STANDARD.md` §2.4). When dispatched, it calls the CI
+Quality Gate itself (`ci.yml` through `workflow_call`) `repeats` times in parallel (input `repeats`, 1–25) on that commit (input
+`ref`, the full SHA, which must be the head of the dispatched branch), measuring the per-run failure rate of the unmodified gate.
+Historical investigation reports are retained under `investigations/stability-release/`.
 
 Workflow linting uses actionlint v1.7.12 with a verified checksum; install that version locally or provide its path through `ACTIONLINT_BIN`.
 

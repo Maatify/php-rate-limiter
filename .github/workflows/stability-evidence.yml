@@ -1,9 +1,10 @@
 name: Stability Evidence
 
-# Release gate (#176, investigations/stability-release/PLAN.md §3, §8). Runs the CI Quality Gate itself
-# (ci.yml through workflow_call) `repeats` times in parallel on one commit, so what is measured is the gate,
-# not a copy of it. ci.yml's jobs check out github.sha, which is the dispatched branch head; `ref` must name
-# that commit (V-REF), so a run can never measure a different SHA than the one recorded.
+# On-demand stability investigation workflow (introduced under #176; not an unconditional release prerequisite
+# under DEC-052 §4 / CI_WORKFLOW_STANDARD.md §2.4). Runs the CI Quality Gate itself (ci.yml through
+# workflow_call) `repeats` times in parallel on one commit, so what is measured is the gate, not a copy of it.
+# ci.yml's jobs check out github.sha, which is the dispatched branch head; `ref` must name that commit (V-REF),
+# so a run can never measure a different SHA than the one recorded.
 # Dispatch only: no push or pull_request trigger, contents: read, no secrets.
 
 on:
