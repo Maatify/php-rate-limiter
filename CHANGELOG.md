@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.0-rc.4] - 2026-12-15
 
-Published Release Candidate `1.0.0-rc.4` (immutable tag `v1.0.0-rc.4`, published to Packagist on 2026-12-15 following Full Applicable CI, Release Artifact Verification, Strict Lead Acceptance, Owner authorization, and Published Artifact Verification). Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
+Published Release Candidate `1.0.0-rc.4` (immutable tag `v1.0.0-rc.4`, published to Packagist on 2026-12-15). Published Artifact Verification passed after publication. Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
 
 ### Changed (#185) — Breaking: Lifecycle DTO invariant exception classification and Admission DTO `JsonSerializable` conformance
 
