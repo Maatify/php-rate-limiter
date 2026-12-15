@@ -8,6 +8,7 @@ use Maatify\RateLimiter\DTO\BlockStateDTO;
 use Maatify\RateLimiter\DTO\HardBlockCycleResultDTO;
 use Maatify\RateLimiter\DTO\PostPunishmentReentryStateDTO;
 use Maatify\RateLimiter\DTO\PunishmentLifecycleTransitionDTO;
+use Maatify\RateLimiter\Exception\RateLimiterException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -95,7 +96,8 @@ final class PunishmentLifecycleTransitionDTOTest extends TestCase
         $block = $hasBlock ? new BlockStateDTO(2, 1_700_000_060) : null;
         $reentry = $hasReentry ? new PostPunishmentReentryStateDTO(str_repeat('a', 32), 1_700_086_400) : null;
 
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(RateLimiterException::class);
+        $this->expectExceptionMessage('Applied lifecycle transitions require all state results, and unapplied transitions require none.');
         new PunishmentLifecycleTransitionDTO($applied, $cycle, $block, $reentry);
     }
 }

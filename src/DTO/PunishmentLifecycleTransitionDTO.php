@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\DTO;
 
+use Maatify\RateLimiter\Exception\RateLimiterException;
+
 /**
  * Result of an atomic hard-block, cycle, and K4 evidence transition.
  *
@@ -22,7 +24,7 @@ final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializab
      * lifecycle evidence attached to the same atomic transition; claimable
      * through the public claim operation only after active hard blocks end.
      *
-     * @throws \InvalidArgumentException When `$applied` is true and any result
+     * @throws RateLimiterException When `$applied` is true and any result
      * member is null, or when `$applied` is false and any result member is
      * non-null.
      */
@@ -35,7 +37,7 @@ final readonly class PunishmentLifecycleTransitionDTO implements \JsonSerializab
         $allPresent = $cycle !== null && $block !== null && $postPunishmentReentry !== null;
         $allNull = $cycle === null && $block === null && $postPunishmentReentry === null;
         if (($applied && ! $allPresent) || (! $applied && ! $allNull)) {
-            throw new \InvalidArgumentException('Applied lifecycle transitions require all state results, and unapplied transitions require none.');
+            throw new RateLimiterException('Applied lifecycle transitions require all state results, and unapplied transitions require none.');
         }
     }
 

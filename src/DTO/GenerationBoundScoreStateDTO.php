@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Maatify\RateLimiter\DTO;
 
+use Maatify\RateLimiter\Exception\RateLimiterException;
+
 /**
  * Coherent, read-only current/previous K4 score snapshot.
  *
@@ -36,6 +38,8 @@ final readonly class GenerationBoundScoreStateDTO implements \JsonSerializable
      * evidence for the currently served punishment, when present. Its
      * `validUntil` must equal `$expiresAt`; evidence bound to a different
      * expiry is not a valid snapshot of this score.
+     * @throws RateLimiterException When any structural invariant of the score
+     * snapshot or its attached lifecycle evidence is violated.
      */
     public function __construct(
         public string $source,
@@ -50,7 +54,7 @@ final readonly class GenerationBoundScoreStateDTO implements \JsonSerializable
             || ($generation !== null && $generation <= 0)
             || ($postPunishmentReentry !== null && $generation === null)
             || ($postPunishmentReentry !== null && $postPunishmentReentry->validUntil !== $expiresAt)) {
-            throw new \InvalidArgumentException('Invalid generation-bound score state.');
+            throw new RateLimiterException('Invalid generation-bound score state.');
         }
     }
 

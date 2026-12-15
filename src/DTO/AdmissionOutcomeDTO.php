@@ -14,7 +14,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * (DEC-036) or on direct settlement store calls. Constructor validation requires non-blank `$verifierClass` and,
  * when supplied, non-blank `$permitId`; `$scopes` may be empty when no scope mutation applies.
  */
-final readonly class AdmissionOutcomeDTO
+final readonly class AdmissionOutcomeDTO implements \JsonSerializable
 {
     /**
      * @param string $verifierClass Non-blank verifier class identifier.
@@ -35,5 +35,16 @@ final readonly class AdmissionOutcomeDTO
         if ($permitId !== null && trim($permitId, " \t\n\r\v\f") === '') {
             throw new RateLimiterException('Admission permit id must not be blank.');
         }
+    }
+
+    /** Return the settlement outcome fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'verifierClass' => $this->verifierClass,
+            'outcome' => $this->outcome,
+            'scopes' => $this->scopes,
+            'permitId' => $this->permitId,
+        ];
     }
 }

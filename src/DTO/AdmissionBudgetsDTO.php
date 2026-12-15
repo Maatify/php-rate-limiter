@@ -25,7 +25,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  *
  * @internal
  */
-final readonly class AdmissionBudgetsDTO
+final readonly class AdmissionBudgetsDTO implements \JsonSerializable
 {
     /**
      * The supported range of the proven pending-permit limit is 1 to this value (#206, DEC-048, successor of DEC-038), as a decimal string: the largest
@@ -152,5 +152,26 @@ final readonly class AdmissionBudgetsDTO
             $this->permitGraceSeconds,
             $cap,
         );
+    }
+
+    /** Return all budget and permit-timing fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'windowSeconds' => $this->windowSeconds,
+            'sourceCapacity' => $this->sourceCapacity,
+            'sourceFailureCap' => $this->sourceFailureCap,
+            'accountBucketTakes' => $this->accountBucketTakes,
+            'accountBucketSeconds' => $this->accountBucketSeconds,
+            'proofAccountWindow' => $this->proofAccountWindow,
+            'proofAccountDay' => $this->proofAccountDay,
+            'proofProofWindow' => $this->proofProofWindow,
+            'proofProofDay' => $this->proofProofDay,
+            'newDevicesPerDay' => $this->newDevicesPerDay,
+            'crossAccountFailureCap' => $this->crossAccountFailureCap,
+            'permitDeadlineSeconds' => $this->permitDeadlineSeconds,
+            'permitGraceSeconds' => $this->permitGraceSeconds,
+            'provenPendingPermitCap' => $this->provenPendingPermitCap,
+        ];
     }
 }

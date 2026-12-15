@@ -13,7 +13,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * `$graceSeconds` the further time until the record is unknown to claims. Both are non-negative; the constructor
  * throws `RateLimiterException` for an empty id, lane, subject or operation, or a negative time.
  */
-final readonly class AdmissionPermitDTO
+final readonly class AdmissionPermitDTO implements \JsonSerializable
 {
     public function __construct(
         public string $id,
@@ -29,5 +29,18 @@ final readonly class AdmissionPermitDTO
         if ($deadlineAt < 0 || $graceSeconds < 0) {
             throw new RateLimiterException('Admission permit deadline and grace must not be negative.');
         }
+    }
+
+    /** Return all permit record fields in constructor order. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'id' => $this->id,
+            'lane' => $this->lane,
+            'subject' => $this->subject,
+            'operation' => $this->operation,
+            'deadlineAt' => $this->deadlineAt,
+            'graceSeconds' => $this->graceSeconds,
+        ];
     }
 }

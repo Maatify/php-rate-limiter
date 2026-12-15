@@ -17,7 +17,7 @@ use Maatify\RateLimiter\Exception\RateLimiterException;
  * Unix timestamps/epoch (DEC-017); it does not enforce ordering between `$boundAt` and `$expiresAt` or UTF-8
  * encoding (valid UTF-8 is a caller precondition for {@see \Maatify\RateLimiter\Service\AdmissionCredentialCodec::encode()}).
  */
-final readonly class AdmissionCredentialDTO
+final readonly class AdmissionCredentialDTO implements \JsonSerializable
 {
     /**
      * @param string $account Non-blank explicit revocation account identity.
@@ -59,5 +59,21 @@ final readonly class AdmissionCredentialDTO
         if ($expiresAt < 0 || $boundAt < 0 || $epoch < 0) {
             throw new RateLimiterException('Admission credential times and epoch must not be negative.');
         }
+    }
+
+    /** Return all credential claim fields in constructor order; not a safe-for-logging representation. */
+    public function jsonSerialize(): mixed
+    {
+        return [
+            'account' => $this->account,
+            'subject' => $this->subject,
+            'budgetGroups' => $this->budgetGroups,
+            'instance' => $this->instance,
+            'jti' => $this->jti,
+            'expiresAt' => $this->expiresAt,
+            'boundAt' => $this->boundAt,
+            'epoch' => $this->epoch,
+            'keyId' => $this->keyId,
+        ];
     }
 }
