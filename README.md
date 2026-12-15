@@ -2,7 +2,7 @@
 
 # Maatify Rate Limiter
 
-> Pre-Stable breaking changes ([DEC-045](docs/decisions/DEC-045_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md), [DEC-046](docs/decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md), [DEC-047](docs/decisions/DEC-047_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-048](docs/decisions/DEC-048_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-049](docs/decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)): account keys use E1 only, non-account K1–K3/correlation/adaptive IPv6 keys use canonical `f1` framing, and Admission keys/tokens use canonical `a1` framing (`:adm:a1:*`), explicit `admissionTrustDomain` + stable ≥ 32-byte `admissionStateSecret`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement. Non-opted consumers require no Admission configuration; legacy state for affected families is not migrated, and mixed workers or live rollback are unsupported. See [the Usage Guide](docs/guides/USAGE_GUIDE.md#admission-reservation-policies) and [examples/admission-hardening.php](examples/admission-hardening.php). `1.0.0-rc.4` is the exact release target of this artifact. This document claims neither its qualification nor its publication. Before publication, the exact commit must pass Full Applicable CI, Release Artifact Verification and the mandatory exact-SHA Strict Lead Acceptance (DEC-052), and the Owner must authorize the release separately. After publication, Published Artifact Verification checks the distributed package. A first Stable release additionally requires a published RC, the Consumer Verification Harness run on it, and Real Host Validation in two independent projects.
+> Pre-Stable breaking changes ([DEC-045](docs/decisions/DEC-045_E1_ONLY_ACCOUNT_SCOPE_KEY_ENCODING.md), [DEC-046](docs/decisions/DEC-046_NON_ACCOUNT_CANONICAL_KEY_FRAMING.md), [DEC-047](docs/decisions/DEC-047_ADMISSION_KEY_FRAMING_TRUST_DOMAIN_DURABLE_STATE_AND_CONTEXT_BOUND_PERMITS.md), [DEC-048](docs/decisions/DEC-048_DURABLE_SHARED_ADMISSION_CONFIGURATION_AND_PROVEN_PENDING_PERMIT_LIMIT.md), [DEC-049](docs/decisions/DEC-049_RETAINED_CORRELATION_POSTURE_AND_CLOSED_FENCE_PERMIT_SETTLEMENT.md)): account keys use E1 only, non-account K1–K3/correlation/adaptive IPv6 keys use canonical `f1` framing, and Admission keys/tokens use canonical `a1` framing (`:adm:a1:*`), explicit `admissionTrustDomain` + stable ≥ 32-byte `admissionStateSecret`, durable revocation/config state, v2 cohort/account-bound credentials, context-bound permits, and closed-fence permit settlement. Non-opted consumers require no Admission configuration; legacy state for affected families is not migrated, and mixed workers or live rollback are unsupported. See [the Usage Guide](docs/guides/USAGE_GUIDE.md#admission-reservation-policies) and [examples/admission-hardening.php](examples/admission-hardening.php). `1.0.0-rc.4` is the current Published Release Candidate (published to Packagist on 2026-12-15, with Release Artifact Verification and Published Artifact Verification passed on the immutable `v1.0.0-rc.4` artifact). No Published Stable release or Stable support line exists; a first Stable release requires a published RC, the Consumer Verification Harness run on that published RC, and Real Host Validation in two independent projects (DEC-052).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://www.maatify.dev/company-profile/maatify_logo_white.svg">
@@ -37,7 +37,7 @@ PHP library for deterministic, multi-signal rate-limit decisions.
 
 ## Package Status
 
-This artifact is **Release Candidate `1.0.0-rc.4`**. Publication State at qualification: unpublished; this document does not claim that `1.0.0-rc.4` is externally available until it is Published. The latest externally Published Release Candidate at qualification was `1.0.0-rc.3` (published to Packagist on 2026-10-07). No Published Stable release or Stable support line exists. It is proprietary software; repository visibility and registry presence do not grant open-source or general usage rights. Authorized use requires written authorization or an applicable written license agreement from Maatify.
+The current Published Release Candidate is **`1.0.0-rc.4`** (published to Packagist on 2026-12-15; [GitHub prerelease `v1.0.0-rc.4`](https://github.com/Maatify/php-rate-limiter/releases/tag/v1.0.0-rc.4), verified via Release Artifact Verification and Published Artifact Verification). No Published Stable release or Stable support line exists. It is proprietary software; repository visibility and registry presence do not grant open-source or general usage rights. Authorized use requires written authorization or an applicable written license agreement from Maatify.
 
 ## Key Features
 
@@ -55,7 +55,7 @@ This artifact is **Release Candidate `1.0.0-rc.4`**. Publication State at qualif
 
 ## Installation
 
-Install the exact Release Candidate target (available once `1.0.0-rc.4` is Published):
+Install the exact Published Release Candidate from Packagist:
 
 ```bash
 composer require maatify/php-rate-limiter:1.0.0-rc.4
