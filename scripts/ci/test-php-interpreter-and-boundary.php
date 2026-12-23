@@ -4,18 +4,15 @@ declare(strict_types=1);
 
 /**
  * Deterministic positive and negative controls for:
- *  - F335-01: PHP runtime security floor & branch evidence provenance guard
+ *  - PHP interpreter guard (CI Workflow Standard §7.1)
  *  - F335-02: Offline Composer PHP ^8.4 technical boundary & mutation controls
  *  - F335-03: Masking & effective platform mismatch detection control
  */
 
-require __DIR__ . '/lib-php-runtime-security.php';
+require __DIR__ . '/lib-php-interpreter.php';
 require __DIR__ . '/lib-composer-php-boundary.php';
 
 $repoRoot = dirname(__DIR__, 2);
-$standardPath = $repoRoot . '/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md';
-$manifestPath = $repoRoot . '/docs/php-engineering-standards/STANDARDS_MANIFEST.md';
-$evidencePath = $repoRoot . '/scripts/ci/php-branch-security-evidence.json';
 
 $tmpDir = sys_get_temp_dir() . '/sec-boundary-controls-' . bin2hex(random_bytes(5));
 mkdir($tmpDir, 0o700, true);
@@ -30,60 +27,30 @@ $assert = static function (bool $cond, string $label) use (&$failures): void {
 };
 
 try {
-    // --- F335-01: Runtime security guard controls ---
-    $assert(evaluatePhpRuntimeSecurity('8.4.28', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.4.28 accepted');
-    $assert(evaluatePhpRuntimeSecurity('8.5.13', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.5.13 accepted');
-    $assert(evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.6.1 accepted via pinned evidence');
+    // --- Interpreter guard controls (CI Workflow Standard §7.1) ---
+    foreach (['8.4.0', '8.4.27', '8.5.13', '8.6.1'] as $stable) {
+        $result = evaluatePhpInterpreter($stable);
+        $assert($result['ok'] && str_contains($result['message'], $stable), "interpreter positive: Stable {$stable} accepted and recorded");
+    }
+    foreach (['8.6.0-dev', '8.6.0alpha1', '8.6.0beta2', '8.6.0RC1', '8.6.0-rc.1'] as $prerelease) {
+        $assert(!evaluatePhpInterpreter($prerelease)['ok'], "interpreter negative: prerelease {$prerelease} rejected");
+    }
+    foreach (['', '8.4', 'unknown'] as $undetermined) {
+        $assert(!evaluatePhpInterpreter($undetermined)['ok'], "interpreter negative: undetermined '{$undetermined}' rejected");
+    }
 
-    $assert(!evaluatePhpRuntimeSecurity('8.4.27', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.4.27 below floor rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.5.12', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.5.12 below floor rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.0 below branch-verified minimum rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0-rc.1', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.0-rc.1 prerelease rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.3.30', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.3.30 unadmitted/uncovered minor rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.7.0', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.7.0 uncovered minor rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.6.99', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.99 unverified future patch rejected');
-    $assert(!evaluatePhpRuntimeSecurity('8.4.28', $standardPath, $manifestPath, $evidencePath, '2029-01-01')['ok'], 'F335-01 negative: 8.4.28 canonical-floor EOL rejected after 2028-12-31');
-    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $evidencePath, '2031-01-01')['ok'], 'F335-01 negative: 8.6.1 floorless EOL rejected after 2030-12-31');
-
-    // Evidence identity mismatch control
-    $badCommitEvidence = $tmpDir . '/bad-commit.json';
-    $evData = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
-    $evData['adoption_commit'] = str_repeat('0', 40);
-    file_put_contents($badCommitEvidence, json_encode($evData, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $badCommitEvidence, '2026-12-01')['ok'], 'F335-01 negative: mismatched adoption_commit rejected');
-
-    // Wrong minor in branch evidence control
-    $wrongMinorEvidence = $tmpDir . '/wrong-minor.json';
-    $evData2 = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
-    $evData2['branches']['8.6']['minimum_stable_patch'] = '8.4.0';
-    file_put_contents($wrongMinorEvidence, json_encode($evData2, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $wrongMinorEvidence, '2026-12-01')['ok'], 'F335-01 negative: wrong-minor minimum_stable_patch rejected');
-
-    // EOL branch control (active_security_support=false)
-    $eolEvidence = $tmpDir . '/eol-branch.json';
-    $evData3 = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
-    $evData3['branches']['8.6']['active_security_support'] = false;
-    file_put_contents($eolEvidence, json_encode($evData3, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $eolEvidence, '2026-12-01')['ok'], 'F335-01 negative: active_security_support=false rejected');
-
-    // Duplicate floor row control
-    $dupStandard = $tmpDir . '/dup-standard.md';
-    $stdText = (string) file_get_contents($standardPath);
-    $stdText = str_replace('| 8.5 | 8.5.13 |', "| 8.5 | 8.5.13 |\n| 8.5 | 8.5.12 |", $stdText);
-    file_put_contents($dupStandard, $stdText);
-    $assert(!evaluatePhpRuntimeSecurity('8.5.13', $dupStandard, $manifestPath, $evidencePath)['ok'], 'F335-01 negative: duplicate canonical floor row rejected');
-
-    // CLI override rejection control
-    $cliOut = [];
-    $cliRc = 0;
-    exec('php ' . escapeshellarg($repoRoot . '/scripts/ci/check-php-runtime-security.php') . ' --php-version=8.6.1 2>&1', $cliOut, $cliRc);
-    $assert($cliRc === 2, 'F335-01 negative: qualifying CLI rejects override arguments (exit=2)');
+    // CLI records the actual interpreter and rejects override arguments
+    $cli = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($repoRoot . '/scripts/ci/check-php-interpreter.php');
+    exec($cli . ' 2>&1', $okOut, $okRc);
+    $assert($okRc === 0 && str_contains(implode("\n", $okOut), PHP_VERSION), 'interpreter positive: CLI records the actual PHP_VERSION');
+    exec($cli . ' --php-version=8.6.1 2>&1', $cliOut, $cliRc);
+    $assert($cliRc === 2, 'interpreter negative: CLI rejects override arguments (exit=2)');
 
     // --- F335-02: Composer boundary & mutation controls ---
     $realBoundary = runComposerPhpBoundaryCheck($repoRoot . '/composer.json');
     $assert($realBoundary['ok'], 'F335-02 positive: root composer.json ^8.4 boundary passes across 7.4..9.1');
 
-    foreach (['>=8.4.28' => 'narrowed policy floor', '^8.3' => 'widened', '^8.5' => 'narrowed'] as $mut => $desc) {
+    foreach (['>=8.4.28' => 'narrowed to a patch bound', '^8.3' => 'widened', '^8.5' => 'narrowed'] as $mut => $desc) {
         $mutJson = json_decode((string) file_get_contents($repoRoot . '/composer.json'), true, 512, JSON_THROW_ON_ERROR);
         $mutJson['require']['php'] = $mut;
         $mutPath = $tmpDir . '/composer-' . md5($mut) . '.json';
@@ -112,7 +79,7 @@ try {
                 '2.0.0' => [
                     'name' => 'maatify/mask-fixture',
                     'version' => '2.0.0',
-                    'require' => ['php' => '>=8.4.28'],
+                    'require' => ['php' => '>=8.4.1'],
                     'dist' => ['type' => 'zip', 'url' => $maskRoot . '/repo/v2.zip'],
                 ],
             ],
@@ -135,7 +102,7 @@ try {
     $verMasked = $lock1['packages'][0]['version'] ?? null;
     $assert($mRc1 === 0 && $verMasked === '1.0.0', 'F335-03 masking control: platform.php=8.4.0 masks selection to 1.0.0');
 
-    // Unset platform.php -> actual PHP (>=8.4.28) selects 2.0.0
+    // Unset platform.php -> actual PHP (>=8.4.1) selects 2.0.0
     exec('composer config --unset platform.php --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1');
     exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOut2, $mRc2);
     $lock2 = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
@@ -183,5 +150,5 @@ if ($failures !== []) {
     exit(1);
 }
 
-echo "All F335-01, F335-02, and F335-03 controls passed.\n";
+echo "All interpreter, F335-02, and F335-03 controls passed.\n";
 exit(0);

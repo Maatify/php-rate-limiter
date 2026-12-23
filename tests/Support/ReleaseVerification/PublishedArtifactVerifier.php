@@ -250,7 +250,7 @@ final class PublishedArtifactVerifier
                     $authoritativeManifest = $observedMode === 'dist'
                         ? $expectedDistHashes
                         : $expectedContentManifest;
-                    $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest);
+                    $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $authoritativeManifest, $observedMode === 'source');
                     foreach ($contentEval['checks'] as $key => $check) {
                         $checks[$key] = $check;
                         if ($check['status'] === 'FAIL') {
@@ -489,7 +489,7 @@ final class PublishedArtifactVerifier
 
         $metadataEval = $this->evaluateInstalledMetadata($installedData, $qualifiedSha, $options['delivery_policy'] ?? 'dist', $options['source_only_check'] ?? null, $lockPkg);
         $versionEval = $this->evaluateResolvedVersion($installedData, $lockPkg, $package, $target);
-        $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $options['expected_content_manifest'] ?? null);
+        $contentEval = $this->inspectInstalledArtifact($installedPath, $target, $options['expected_content_manifest'] ?? null, $metadataEval['mode'] === 'source');
 
         $checks = array_merge(['resolved_version' => $versionEval], $metadataEval['checks'], $contentEval['checks']);
         $failures = [];
@@ -871,6 +871,8 @@ final class PublishedArtifactVerifier
      * forbidden content, and content hashes against the COMPLETE qualified manifest.
      *
      * @param array<string, string>|null $expectedContentManifest
+     * @param bool $sourceCheckout true only for an observed source installation: the governance-asset
+     *                             prohibition covers distributed archives, not a Git checkout
      * @return array{
      *     checks: array<string, array{status: 'PASS'|'FAIL', message: string, details?: mixed}>,
      * }
@@ -879,6 +881,7 @@ final class PublishedArtifactVerifier
         string $installedPath,
         string $target,
         ?array $expectedContentManifest,
+        bool $sourceCheckout = false,
     ): array {
         $checks = [];
 
@@ -916,7 +919,9 @@ final class PublishedArtifactVerifier
         // 2. Prohibited content: distribution must not add sensitive/development material
         $prohibited = [];
         foreach (ReleaseContract::listFiles($installedPath) as $file) {
-            if (ReleaseContract::isForbiddenDistributionPath($file) || is_link($installedPath . '/' . $file)) {
+            $forbidden = ReleaseContract::isForbiddenDistributionPath($file)
+                && ! ($sourceCheckout && ReleaseContract::isGovernanceAssetPath($file));
+            if ($forbidden || is_link($installedPath . '/' . $file)) {
                 $prohibited[] = $file;
             }
         }

@@ -66,7 +66,7 @@
 | 64-bit | 8.4.27 / **8** | 6.3.0 | 7.0.15 | `109f3c6d…` شجرة `7ec62d35…`، `dirty_files=0` | **0** |
 | 32-bit (`linux/386`) | 8.4.27 / **4** | 6.3.0 | 7.0.15 | نفسه | **0** |
 
-السجلات: [`evidence/run-64bit.log`](evidence/run-64bit.log) و[`evidence/run-32bit.log`](evidence/run-32bit.log) ورموز الخروج [`exit-64bit.txt`](evidence/exit-64bit.txt) و[`exit-32bit.txt`](evidence/exit-32bit.txt)؛ كل سجل يسجّل SHA ملف الضوابط (`harness_sha256`)، وفحص عرض الـinteger قبل بدء أي شيء، وإصدار Redis من حاويته. النتائج (متطابقة على العرضين):
+السجلات: [`evidence/run-64bit.log`](https://github.com/Maatify/php-rate-limiter/blob/main/investigations/k4-scope-encoding-284/evidence/run-64bit.log) و[`evidence/run-32bit.log`](https://github.com/Maatify/php-rate-limiter/blob/main/investigations/k4-scope-encoding-284/evidence/run-32bit.log) ورموز الخروج [`exit-64bit.txt`](evidence/exit-64bit.txt) و[`exit-32bit.txt`](evidence/exit-32bit.txt)؛ كل سجل يسجّل SHA ملف الضوابط (`harness_sha256`)، وفحص عرض الـinteger قبل بدء أي شيء، وإصدار Redis من حاويته. النتائج (متطابقة على العرضين):
 
 | # | ما قيس | النتيجة |
 |---|---|---|
@@ -80,7 +80,7 @@ S2 لا يغيّر رمز الخروج. حدود القياس: تشغيل واح
 
 ### 4.1 ضوابط المشغّل نفسه (F290-04)
 
-[`selftest.sh`](selftest.sh) (نتيجته [`evidence/selftest.log`](evidence/selftest.log): كل الحالات PASS، `selftest_failures=0`) يشغّل المشغّل أمام `docker` وهمي يسجّل نداءاته، دون تشغيل شيء حقيقي. كل حالة تحدد رمز الخروج الإلزامي:
+[`selftest.sh`](selftest.sh) (نتيجته [`evidence/selftest.log`](https://github.com/Maatify/php-rate-limiter/blob/main/investigations/k4-scope-encoding-284/evidence/selftest.log): كل الحالات PASS، `selftest_failures=0`) يشغّل المشغّل أمام `docker` وهمي يسجّل نداءاته، دون تشغيل شيء حقيقي. كل حالة تحدد رمز الخروج الإلزامي:
 
 | الحالة | الإلزامي |
 |---|---|

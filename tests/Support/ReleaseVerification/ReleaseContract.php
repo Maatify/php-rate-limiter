@@ -375,10 +375,21 @@ final class ReleaseContract
         return (bool) preg_match('/\.(pem|key|swp|bak)$|~$/', $base);
     }
 
-    /** Checks the distributed artifact, including task outputs retained in Git. */
+    /**
+     * Repository-development governance assets: kept in Git, never shipped in a distributed
+     * archive (Composer Package Standard §26). Keep in sync with the export rules.
+     */
+    public static function isGovernanceAssetPath(string $path): bool
+    {
+        $path = ltrim(str_replace('\\', '/', $path), '/');
+
+        return preg_match('~^(?:\.agents|\.claude|AGENTS\.md|docs/php-engineering-standards)(?:/|$)~', $path) === 1;
+    }
+
+    /** Checks the distributed artifact, including governance assets and task outputs retained in Git. */
     public static function isForbiddenDistributionPath(string $path): bool
     {
-        if (self::isForbiddenPath($path)) {
+        if (self::isForbiddenPath($path) || self::isGovernanceAssetPath($path)) {
             return true;
         }
 

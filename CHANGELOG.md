@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Package archive content.** The distributed archive no longer contains the repository-development governance files: `.agents/`, `.claude/`, `AGENTS.md`, and `docs/php-engineering-standards/`. They remain in the Git repository. Runtime source, public API, and consumer documentation are unchanged.
+
 ## [1.0.0-rc.4] - 2026-12-15
 
 Published Release Candidate `1.0.0-rc.4` (immutable tag `v1.0.0-rc.4`, published to Packagist on 2026-12-15). Published Artifact Verification passed after publication. Breaking pre-Stable boundaries and the absence of live migration are stated in the entries below.
