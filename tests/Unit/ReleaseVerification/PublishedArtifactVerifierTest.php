@@ -289,6 +289,48 @@ final class PublishedArtifactVerifierTest extends TestCase
         self::assertSame(['investigations/study/raw-final/progress.txt'], $check['details'] ?? null);
     }
 
+    public function testInstalledDistributionRejectsGovernanceAssetsButSourceCheckoutKeepsThem(): void
+    {
+        $manifest = ReleaseContract::buildManifest($this->installedPath);
+        $assets = [
+            '.agents/skills/example/SKILL.md',
+            '.claude/skills/example/SKILL.md',
+            'AGENTS.md',
+            'docs/php-engineering-standards/STANDARDS_MANIFEST.md',
+        ];
+        foreach ($assets as $asset) {
+            $path = $this->installedPath . '/' . $asset;
+            if (! is_dir(dirname($path))) {
+                mkdir(dirname($path), 0777, true);
+            }
+            file_put_contents($path, "governance\n");
+        }
+        mkdir($this->installedPath . '/docs/decisions', 0777, true);
+        file_put_contents($this->installedPath . '/docs/decisions/DECISIONS_INDEX.md', "# Decision Index\n");
+        $verifier = new PublishedArtifactVerifier();
+
+        $dist = $verifier->inspectInstalledArtifact($this->installedPath, '1.0.0-rc.3', $manifest)['checks']['installed_forbidden_content'];
+        self::assertSame('FAIL', $dist['status']);
+        self::assertSame($assets, $dist['details'] ?? null);
+
+        $source = $verifier->inspectInstalledArtifact($this->installedPath, '1.0.0-rc.3', $manifest, true)['checks']['installed_forbidden_content'];
+        self::assertSame('PASS', $source['status'], $source['message']);
+
+        // A source checkout is exempt only from the governance rule, also inside governance paths.
+        $prohibited = [
+            '.agents/.env',
+            '.claude/auth.json',
+            '.env',
+            'docs/php-engineering-standards/example.pem',
+        ];
+        foreach ($prohibited as $path) {
+            file_put_contents($this->installedPath . '/' . $path, "synthetic fixture\n");
+        }
+        $unsafeSource = $verifier->inspectInstalledArtifact($this->installedPath, '1.0.0-rc.3', $manifest, true)['checks']['installed_forbidden_content'];
+        self::assertSame('FAIL', $unsafeSource['status']);
+        self::assertSame($prohibited, $unsafeSource['details'] ?? null);
+    }
+
     public function testRedactsCredentialsAndTokensFromAuditDiagnostics(): void
     {
         $verifier = new PublishedArtifactVerifier();

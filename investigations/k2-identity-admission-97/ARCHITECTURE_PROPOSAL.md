@@ -907,7 +907,7 @@ folded into §4 and F§5.
   [#113 trusted multi-session](../trusted-multi-session-s0/REPORT.md), [#108 K1 NAT](../k1-credential-spray-nat/REPORT.md),
   [11-proposal comparison](../nat-architecture-proposals-110/COMPARISON.md) (proposals 06 and 07 are the closest precedents).
 * Decisions: DEC-007, DEC-008, DEC-011, DEC-015, DEC-016, DEC-019, DEC-021 in [`docs/decisions/`](../../docs/decisions/DECISIONS_INDEX.md).
-* Standards: `AGENTS.md` → pinned [`STANDARDS_MANIFEST.md`](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md).
+* Standards: `AGENTS.md` → pinned [`STANDARDS_MANIFEST.md`](https://github.com/Maatify/php-rate-limiter/blob/06b68ab976a04948840382f7412375222f70916b/docs/php-engineering-standards/STANDARDS_MANIFEST.md).
 * Resume from the Draft PR #126 body (current-state snapshot), this file and the companion. Re-verify `main`, the branch HEAD
   and DEC-019 before acting. The issues stay open; this proposal closes nothing.
 

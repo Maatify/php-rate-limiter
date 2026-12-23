@@ -54,17 +54,17 @@ php .agents/helpers/maatify-governance-context.php --root="$(pwd)" \
 
 - Harness source: [bench.php](bench.php)
 - R1/R2 historical single-run raw JSONs (preserved from the `501c3dcf` working tree run):
-  - [raw/bench-baseline.json](raw/bench-baseline.json)
-  - [raw/bench-g3.json](raw/bench-g3.json)
+  - [raw/bench-baseline.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/bench-baseline.json)
+  - [raw/bench-g3.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/bench-g3.json)
 - R3 3x interleaved controlled runs (`baseline`, `g3` × 3 repetitions; 4,500 measured samples total):
-  - [raw/bench-controlled-runs.json](raw/bench-controlled-runs.json)
+  - [raw/bench-controlled-runs.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/bench-controlled-runs.json)
 - Governance helper raw JSONs:
-  - [raw/governance-base.json](raw/governance-base.json) (`1d87036c`)
-  - [raw/governance-head.json](raw/governance-head.json)
+  - [raw/governance-base.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/governance-base.json) (`1d87036c`)
+  - [raw/governance-head.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/governance-head.json)
 
 ## 5. Controlled 3x Interleaved Results (`baseline` `1d87036c` vs `g3`)
 
-[raw/bench-controlled-runs.json](raw/bench-controlled-runs.json) interleaves `baseline` and `g3` across 3 alternating runs (`rep 1..3`) inside one isolated Redis container. Wall time is decomposed around `TimingRedisCommandExecutor` (`wall outside executor = wall_total_ms - redis_wait_ms`, which covers PHP application work plus host scheduling; `wall inside executor` covers Redis round-trip/Lua execution plus RESP serialization/parsing), while `cpu_total_ms` is measured independently via `getrusage()`:
+[raw/bench-controlled-runs.json](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/admission-hardening-g3-284/raw/bench-controlled-runs.json) interleaves `baseline` and `g3` across 3 alternating runs (`rep 1..3`) inside one isolated Redis container. Wall time is decomposed around `TimingRedisCommandExecutor` (`wall outside executor = wall_total_ms - redis_wait_ms`, which covers PHP application work plus host scheduling; `wall inside executor` covers Redis round-trip/Lua execution plus RESP serialization/parsing), while `cpu_total_ms` is measured independently via `getrusage()`:
 
 | Scenario | Arm | CPU Total (ms) [min, med, max] | Wall Outside Executor (ms) [min, med, max] | Wall Inside Executor (ms) [min, med, max] | p50 (µs) median | Redis Cmds / iter |
 |---|---|---|---:|---:|---:|---:|

@@ -59,7 +59,7 @@ be replaced by an older Composer release that cannot evaluate that model.
 ```bash
 composer validate --strict
 php scripts/ci/check-composer-php-boundary.php
-php scripts/ci/check-php-runtime-security.php
+php scripts/ci/check-php-interpreter.php
 bash scripts/ci/composer-update-actual-platform.sh
 composer format:check
 composer format
@@ -78,7 +78,7 @@ bash scripts/ci/check-whitespace.sh
 ACTIONLINT_BIN=/path/to/actionlint bash scripts/ci/lint-workflows.sh
 ```
 
-Note on `composer.json` `config.platform.php`: because the repository pins `config.platform.php` to `8.4.0` for lowest-supported floor resolution, plain `composer update` resolves against PHP 8.4.0 rather than the local interpreter. Use `bash scripts/ci/composer-update-actual-platform.sh` to verify latest-compatible dependency resolution against the actual local PHP runtime without leaving `composer.json` modified. `php scripts/ci/check-composer-php-boundary.php` verifies the technical minimum vs security-floor Composer boundary, and `php scripts/ci/check-php-runtime-security.php` verifies the runtime PHP security floor.
+Note on `composer.json` `config.platform.php`: because the repository pins `config.platform.php` to `8.4.0` for lowest-supported floor resolution, plain `composer update` resolves against PHP 8.4.0 rather than the local interpreter. Use `bash scripts/ci/composer-update-actual-platform.sh` to verify latest-compatible dependency resolution against the actual local PHP runtime without leaving `composer.json` modified. `php scripts/ci/check-composer-php-boundary.php` verifies the technical Composer boundary of `require.php`, and `php scripts/ci/check-php-interpreter.php` verifies and records the actual PHP interpreter.
 
 `composer format:check` is the non-mutating PHP coding-style verification
 command: it checks the repository with `php-cs-fixer/shim` against the
@@ -147,17 +147,18 @@ The CI verification mapping is intentionally split across its gates:
 - The `composer test:archive` matrix (Archive Replay Suite) runs the `archive` group on PHP 8.4, 8.5, and 8.6; the Final Gate requires it, so `composer test:core` and `composer test:archive` together are the complete `composer test` in CI.
 - The focused `composer test:integration` job runs independently on PHP 8.4 with `ext-redis`; the suite also requires `ext-pcntl` for its forked concurrency proofs.
 - The lowest-supported dependency job runs the complete `composer test` as its two parts in sequence, `composer test:core` then `composer test:archive`, the `archive` group included; `composer test:archive` also runs when `composer test:core` fails, so both parts report their failures, as the single `composer test` run did.
-- The PHP runtime security floor check runs in every PHP job, including each matrix job, not only on PHP 8.4. PHP syntax, PHPStan, Composer audit, Consumer Verification (with `ext-redis`), the Composer runtime-security/technical-boundary controls, and lowest-supported dependency verification run on PHP 8.4.
+- The PHP interpreter check runs in every PHP job, including each matrix job, not only on PHP 8.4. PHP syntax, PHPStan, Composer audit, Consumer Verification (with `ext-redis`), the interpreter and Composer technical-boundary controls, and lowest-supported dependency verification run on PHP 8.4.
 - The PHP coding-style gate runs on PHP 8.5.
 - Workflow lint and whitespace are repository-level gates, not PHP compatibility-matrix jobs.
 
-The `check-php-runtime-security.php` check is a standalone guard over the technical PHP floor and
-the selected security floor, while `test-php-security-and-boundary.php` exercises the boundary controls.
+The `check-php-interpreter.php` check records the actual PHP patch and fails when the interpreter cannot be
+determined or is not a Stable release. It sets no security patch floor: the project that runs the package selects
+and updates its PHP interpreter. `test-php-interpreter-and-boundary.php` exercises the interpreter and boundary controls.
 Run both local equivalents directly:
 
 ```bash
-php scripts/ci/check-php-runtime-security.php
-php scripts/ci/test-php-security-and-boundary.php
+php scripts/ci/check-php-interpreter.php
+php scripts/ci/test-php-interpreter-and-boundary.php
 ```
 
 `composer-update-actual-platform.sh` verifies dependency resolution against the actual local PHP platform;

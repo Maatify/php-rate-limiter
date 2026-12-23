@@ -159,7 +159,7 @@ final class ReleaseArtifactQualificationTest extends TestCase
         self::assertStringContainsString('forbidden entries: .env', $result['message']);
     }
 
-    public function testArchiveExcludesTaskOutputsWhileRetainingStudyAndReplayFixture(): void
+    public function testArchiveExcludesTaskOutputsAndGovernanceAssetsWhileRetainingStudyAndReplayFixture(): void
     {
         $verifier = new ReleaseArtifactVerifier();
         $baseline = $verifier->evaluateCandidateArchiveExport($this->repo->path, $this->repo->commit('release'));
@@ -188,6 +188,10 @@ final class ReleaseArtifactQualificationTest extends TestCase
             'investigations/stability-release/data/runs/history.json',
             'investigations/stability-release/data/previous.jobs.json',
             'investigations/stability-release/data/ci-history.raw.json',
+            '.agents/skills/example/SKILL.md',
+            '.claude/skills/example/SKILL.md',
+            'AGENTS.md',
+            'docs/php-engineering-standards/STANDARDS_MANIFEST.md',
         ];
         foreach ($outputs as $path) {
             $this->repo->write($path, "generated\n");

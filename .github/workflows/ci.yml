@@ -43,12 +43,12 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Composer Validate
         run: composer validate --strict
-      - name: Verify PHP Security Guard & Technical Boundary
-        run: php scripts/ci/test-php-security-and-boundary.php
+      - name: Verify PHP Interpreter Guard & Technical Boundary
+        run: php scripts/ci/test-php-interpreter-and-boundary.php
 
   coding-style:
     name: PHP Coding Style
@@ -62,8 +62,8 @@ jobs:
         with:
           php-version: '8.5'
           coverage: none
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check PHP Coding Style
@@ -81,8 +81,8 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Check Syntax
         run: bash scripts/ci/check-php-syntax.sh
 
@@ -99,8 +99,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Check README Examples
@@ -122,8 +122,8 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run PHPStan
@@ -146,8 +146,8 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run PHPStan on Resolved Graph
@@ -174,8 +174,8 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run the Archive Replay Group
@@ -194,8 +194,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Run Integration Tests
@@ -214,8 +214,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Lowest Dependencies (Technical Minimum 8.4.0)
         run: composer update --prefer-lowest --prefer-stable --no-interaction --prefer-dist --no-progress
       - name: Verify Autoload and Platform
@@ -248,8 +248,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           tools: composer:2.10.3
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Install Dependencies (Actual Platform)
         run: bash scripts/ci/composer-update-actual-platform.sh
       - name: Audit Dependencies
@@ -268,8 +268,8 @@ jobs:
           php-version: '8.4'
           coverage: none
           extensions: redis
-      - name: Verify PHP Runtime Security Floor
-        run: php scripts/ci/check-php-runtime-security.php
+      - name: Verify PHP Interpreter
+        run: php scripts/ci/check-php-interpreter.php
       - name: Run Consumer Verification Harness
         run: bash scripts/ci/run-consumer-verification.sh
 

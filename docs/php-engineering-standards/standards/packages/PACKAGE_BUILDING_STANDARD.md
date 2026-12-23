@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-package-building`
-- **Standard Version:** `7.2.0`
+- **Standard Version:** `7.3.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This Standard defines the architecture and runtime contract for reusable Maatify Composer packages.
@@ -25,7 +25,7 @@ Every package must be:
 
 ### PHP Compatibility Baseline
 
-New Packages and applicable Base Artifacts MUST follow technical Composer PHP compatibility in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint), runtime security patch floors in [PHP Runtime Security Standard](../php/PHP_RUNTIME_SECURITY_STANDARD.md), and CI qualification in [CI Workflow Standard §7.1](CI_WORKFLOW_STANDARD.md#71-php-security-patch-floor-verification). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
+New Packages and applicable Base Artifacts MUST follow technical Composer PHP compatibility in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint) and PHP version coverage and interpreter verification in [CI Workflow Standard §§7–7.1](CI_WORKFLOW_STANDARD.md#7-php-version-compatibility). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
 
 ### Persistence Conditional Applicability
 
@@ -495,6 +495,8 @@ Maatify\{PackageName}\Exception\{PackageName}ExceptionInterface
 ```
 
 Every package-defined exception MUST implement this marker directly or indirectly. External `PDOException` or other propagated infrastructure throwables MUST NOT be forced to implement the package marker.
+
+**Exception Semantic Ownership.** Under Sections 2 and 11, an exception type belongs to the semantic contract it represents, not to the call site that constructs or throws it. A consumer enforcing a documented prerequisite of an eligible shared dependency may use the dependency's appropriate public exception through its supported construction API, consistently with the documented failure contracts. Such a shared type is not a package-defined exception of the consumer and is not required to implement the consumer's marker. Do not duplicate or wrap a shared exception solely to attach that marker. Package-owned failure classifications remain subject to this section's hierarchy and marker requirements. This does not change the existing named-constructor, evidence-backed conversion, propagation, original-cause, required-delegation, transaction-ownership or settlement rules, nor authorize changing a published consumer-facing exception contract.
 
 ### Legacy Published Marker Names
 
@@ -1350,6 +1352,17 @@ When this pattern applies, the domain contract may define a stable `field_key`, 
 The Host owns the meaning and administration of `field_key`, including editor configuration, sanitization, rendering, and fallback, unless the Package's own domain explicitly owns those semantics. The Package MUST NOT create a Field Definition Registry solely because it stores a `field_key`; the Registry rule in Section 24 still applies.
 
 ## Version History
+
+### `7.3.0`
+
+- Issue #280 (`DEC-076`): §1 `PHP Compatibility Baseline` no longer requires packages and applicable Base Artifacts to follow PHP runtime security patch floors. It refers to technical Composer compatibility and to CI version coverage and interpreter verification only.
+- `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor): an obligation is removed and none is added, so a package that complied with `7.2.1` remains compliant.
+- Frozen Version Baseline `7.2.1` (exact artifact blob `769d7776860813996a4195d96f2de42f8fc57811`, proven by a completed VALID consumer Adoption at upstream Adoption Commit `8e44983ec6bdb63f53769f79ce137a1c530cad61`; identity withheld per `DEC-042`). Calculated once from this baseline: Minor → Mutable Candidate `7.3.0`. Candidate only; no Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed.
+
+### `7.2.1`
+
+- Issue #270: clarify in §7 (*Exception Semantic Ownership*) under §§2 and 11 that an exception type belongs to the semantic contract it represents rather than the call site; a consumer enforcing a documented prerequisite of an eligible shared dependency may use that dependency's appropriate public exception through its supported construction API without duplicating or wrapping it solely to attach the consumer's marker, while package-owned failure classifications and existing named-constructor, conversion, propagation, original-cause, delegation, transaction-ownership, settlement, and published contract rules remain unchanged. `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch class).
+- Frozen Version Baseline `7.2.0`, exact artifact blob `37d92f412d61bb40b4e4aa4d5cb4271f031d59fd`, proven by a completed VALID consumer Upgrade at upstream Adoption Commit `9dcad5d50792a52ae3855c3c015efd92e7ecc81c` (consumer identity omitted per `DEC-042`; completion evidence recorded on [Issue #270](https://github.com/Maatify-ltd/php-engineering-standards/issues/270)). Calculated once from Frozen `7.2.0`: Patch → Mutable Candidate `7.2.1`. Neither merge nor this metadata update constitutes Freeze, release, or consumer Upgrade; Profile versions are unchanged.
 
 ### `7.2.0`
 

@@ -1,3 +1,9 @@
+# Keep repository-development governance assets in Git and out of the consumer archive.
+/.agents export-ignore
+/.claude export-ignore
+/AGENTS.md export-ignore
+/docs/php-engineering-standards export-ignore
+
 # Keep generated investigation outputs in Git and out of the consumer archive.
 /investigations/**/raw export-ignore
 /investigations/**/raw-* export-ignore

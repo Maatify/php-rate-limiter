@@ -51,7 +51,7 @@
 
 ## 4. النتائج المرصودة
 
-جدول كامل (المطلوب / المتوقع / المرصود، لكل حالة وغلاف) في [`raw/evidence-table.md`](raw/evidence-table.md)، مولَّد من [`raw/evidence-64.jsonl`](raw/evidence-64.jsonl) ومقارَن بـ[`raw/evidence-32.jsonl`](raw/evidence-32.jsonl): **78 حالة، لا فرق بين `PHP_INT_SIZE` 8 و4**. ملخص:
+جدول كامل (المطلوب / المتوقع / المرصود، لكل حالة وغلاف) في [`raw/evidence-table.md`](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/redis-acl-request-save-261/raw/evidence-table.md)، مولَّد من [`raw/evidence-64.jsonl`](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/redis-acl-request-save-261/raw/evidence-64.jsonl) ومقارَن بـ[`raw/evidence-32.jsonl`](https://github.com/Maatify/php-rate-limiter/blob/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/redis-acl-request-save-261/raw/evidence-32.jsonl): **78 حالة، لا فرق بين `PHP_INT_SIZE` 8 و4**. ملخص:
 
 | الصنف | الحالات | وصل للحفظ | تقييمات | ما وصل للمتصل | الحالة بعد (من خارج Lua) |
 |---|---|:-:|:-:|---|---|

@@ -109,6 +109,9 @@ The clean checked-out worktree is still required, but no check reads a filesyste
 5. **Distribution safety** — no forbidden tracked artifacts: `.env`/`.env.*` (except `.env.example|dist|sample`), `auth.json`, `composer.lock`, `*.pem`, `*.key`, `*.swp`, `*.bak`, `*~`, `.DS_Store`, and `vendor/`, `.idea/`, `.vscode/`, `.phpunit.cache/`, `coverage/`.
 6. **Candidate dual-archive verification (nested content)** — both real `git archive` and real `composer archive` (in an isolated detached clone of the candidate SHA with controlled `COMPOSER_HOME`/`COMPOSER_CACHE_DIR`) are generated, inspected for entry types (rejecting symlinks/non-regular entries), extracted, and compared with the candidate tree **file by file**:
    - every tracked file under a required path (for example `src/Nested/CriticalRuntimeFile.php`, not just `src/`) must be present in both archives with identical SHA-256 content and recorded `release_facing_hashes`, so omissions caused by `.gitattributes` `export-ignore` or `composer.json` `archive.exclude` fail;
+   - no repository-development governance asset (`.agents/`, `.claude/`, `AGENTS.md`,
+     `docs/php-engineering-standards/`) may enter either archive or an installed `dist`
+     (`COMPOSER_PACKAGE_STANDARD.md` §26). They stay in Git, so a `source-only` checkout may contain them;
    - no forbidden entry may enter either archive. The archive and installed-artifact
      checks also reject generated investigation outputs covered by the VCS export
      rules in `.gitattributes`. Those files are kept in Git along with the
@@ -320,6 +323,12 @@ php scripts/release/verify-published-artifact.php --qualification-evidence=<evid
 6. **Installation mode, delivery metadata, SHA correspondence** (§3.6).
 7. **Installed content correspondence** (§3.7).
 
+#### Releases published before a rule was adopted
+
+A published release is re-verified with the verifier contract at its own qualified commit, together with its retained qualification evidence. For `1.0.0-rc.4` that is the tooling at tag `v1.0.0-rc.4` (`c43dc9d8d9b89d0dc5f439eb721cd51caeba7b61`), whose archive contains the governance assets. Running a later verifier against an earlier release applies rules that did not exist at its release boundary, so such a `FAIL` does not contradict its historical qualification.
+
+The governance-asset prohibition (`COMPOSER_PACKAGE_STANDARD.md` §26) applies to every candidate qualified after its adoption, without a waiver. It changes no published tag, retained evidence, or past result, and adds no gate.
+
 ### 3.3 Composer isolation and effective-configuration evidence
 
 PAV runs in a fresh external root with an isolated `HOME`, `COMPOSER_HOME` (containing an explicit empty `config.json`), `COMPOSER_CACHE_DIR`, `COMPOSER_VENDOR_DIR` and `COMPOSER` (root manifest). **The child process inherits nothing**: its environment is built explicitly from those values, `COMPOSER_NO_INTERACTION`, `PATH`, and transport-only settings (`HTTP(S)_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `CURL_CA_BUNDLE`) that cannot alter repository resolution or install mode. Therefore `COMPOSER_AUTH`, `COMPOSER_ROOT_VERSION`, `COMPOSER_MIRROR_PATH_REPOS`, `COMPOSER_PREFER_STABLE`, `COMPOSER_MINIMAL_CHANGES`, `COMPOSER_WITH_ALL_DEPENDENCIES`, any inherited `COMPOSER_*`, `XDG_*`, `GIT_CONFIG_*` and similar developer-machine policy are cleared. Plugins and scripts are disabled (`--no-plugins --no-scripts`, `allow-plugins: false`). Qualifying PAV uses no credentials.
@@ -361,7 +370,7 @@ The mode is proven from Composer's installed-package metadata (`installation-sou
 
 ### 3.7 Content correspondence & fault classification
 
-When `dist` is installed, PAV compares every installed release-facing path against the channel-corresponding qualified hash map bound **before** installation (`dist_correspondence_binding`, determined from the approved channel `https://repo.packagist.org` → VCS/GitHub tag archive `git_archive`, reusing the single equivalent hash map proven identical to `composer_archive.release_facing_hashes` and `content_manifest` under `CI_WORKFLOW_STANDARD.md` §2.6; never selected after installation by choosing whichever archive happens to match). When `source-only` is installed, required files are compared against the qualified `content_manifest` (Git tree blobs). Every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file, reject sensitive/development material, generated investigation outputs, and symbolic links, and retain the proprietary license without a static version in `composer.json`.
+When `dist` is installed, PAV compares every installed release-facing path against the channel-corresponding qualified hash map bound **before** installation (`dist_correspondence_binding`, determined from the approved channel `https://repo.packagist.org` → VCS/GitHub tag archive `git_archive`, reusing the single equivalent hash map proven identical to `composer_archive.release_facing_hashes` and `content_manifest` under `CI_WORKFLOW_STANDARD.md` §2.6; never selected after installation by choosing whichever archive happens to match). When `source-only` is installed, required files are compared against the qualified `content_manifest` (Git tree blobs). Every manifest path must exist and hash identically, so nested differences or injected files inside `src`/`examples` change the directory hash and fail. The installed package must also contain every required file, reject sensitive/development material, governance assets (in a `dist` installation), generated investigation outputs, and symbolic links, and retain the proprietary license without a static version in `composer.json`.
 
 On PAV `FAIL`, without independent corroborating proof, PAV retains all observed symptoms (`checks`, `delivery_evidence`) and classifies `fault_classification` as `undetermined` (`NOT PASS`). Ordinary operator reconciliation determines whether the cause is a distribution-channel fault (channel repair + re-PAV; no new release required) or an immutable published-content fault (requires a new exact release under `CI_WORKFLOW_STANDARD.md` §2.7; never retagging).
 
