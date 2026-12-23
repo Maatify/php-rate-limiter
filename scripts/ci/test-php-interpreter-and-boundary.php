@@ -104,21 +104,28 @@ try {
     $verMasked = $lock1['packages'][0]['version'] ?? null;
     $assert($mRc1 === 0 && $verMasked === '1.0.0', 'F335-03 masking control: platform.php=8.3.0 masks selection to 1.0.0');
 
-    // Technical minimum: an 8.4.0 interpreter must also select 2.0.0
-    exec('composer config platform.php 8.4.0 --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1');
-    exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOutMin, $mRcMin);
-    $lockMin = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
-    $assert($mRcMin === 0 && ($lockMin['packages'][0]['version'] ?? null) === '2.0.0', 'F335-03 technical-minimum control: PHP 8.4.0 selects 2.0.0');
-
-    // Unset platform.php -> actual PHP (>=8.4.0) selects 2.0.0
-    exec('composer config --unset platform.php --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1');
+    // Unset platform.php in this same fixture -> actual PHP (>=8.4.0) selects 2.0.0.
+    // The override stays at 8.3.0 until here, so a missing or failed unset still selects 1.0.0.
+    exec('composer config --unset platform.php --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $unsetOut, $unsetRc);
+    $assert($unsetRc === 0, 'F335-03 unmasked control: platform.php unset succeeds');
+    $assertScript = $repoRoot . '/scripts/ci/assert-effective-platform-unset.sh';
+    exec('bash ' . escapeshellarg($assertScript) . ' ' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $euOut, $euRc);
+    $assert($euRc === 0, 'F335-03 unmasked control: no effective platform.php remains in the fixture');
     exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOut2, $mRc2);
     $lock2 = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
     $verActual = $lock2['packages'][0]['version'] ?? null;
     $assert($mRc2 === 0 && $verActual === '2.0.0', 'F335-03 unmasked control: actual PHP (' . PHP_VERSION . ') selects 2.0.0');
 
+    // Technical minimum, in its own fixture: an 8.4.0 interpreter must also select 2.0.0
+    $minimumDir = $maskRoot . '/consumer-minimum';
+    mkdir($minimumDir, 0o700, true);
+    $consumerManifest['config']['platform']['php'] = '8.4.0';
+    file_put_contents($minimumDir . '/composer.json', json_encode($consumerManifest, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+    exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($minimumDir) . ' 2>&1', $mOutMin, $mRcMin);
+    $lockMin = json_decode((string) file_get_contents($minimumDir . '/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
+    $assert($mRcMin === 0 && ($lockMin['packages'][0]['version'] ?? null) === '2.0.0', 'F335-03 technical-minimum control: PHP 8.4.0 selects 2.0.0');
+
     // --- F335-03: Effective config inspection & override rejection controls ---
-    $assertScript = $repoRoot . '/scripts/ci/assert-effective-platform-unset.sh';
     $effCleanDir = $tmpDir . '/eff-clean';
     $effOverrideDir = $tmpDir . '/eff-override';
     $effBrokenDir = $tmpDir . '/eff-broken';
