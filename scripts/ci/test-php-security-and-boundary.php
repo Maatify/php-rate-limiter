@@ -33,37 +33,38 @@ try {
     // --- F335-01: Runtime security guard controls ---
     $assert(evaluatePhpRuntimeSecurity('8.4.28', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.4.28 accepted');
     $assert(evaluatePhpRuntimeSecurity('8.5.13', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.5.13 accepted');
-    $assert(evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.6.0 accepted via pinned evidence');
+    $assert(evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 positive: 8.6.1 accepted via pinned evidence');
 
     $assert(!evaluatePhpRuntimeSecurity('8.4.27', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.4.27 below floor rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.5.12', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.5.12 below floor rejected');
+    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.0 below branch-verified minimum rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.6.0-rc.1', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.0-rc.1 prerelease rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.3.30', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.3.30 unadmitted/uncovered minor rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.7.0', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.7.0 uncovered minor rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.6.99', $standardPath, $manifestPath, $evidencePath, '2026-12-01')['ok'], 'F335-01 negative: 8.6.99 unverified future patch rejected');
     $assert(!evaluatePhpRuntimeSecurity('8.4.28', $standardPath, $manifestPath, $evidencePath, '2029-01-01')['ok'], 'F335-01 negative: 8.4.28 canonical-floor EOL rejected after 2028-12-31');
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $evidencePath, '2031-01-01')['ok'], 'F335-01 negative: 8.6.0 floorless EOL rejected after 2030-12-31');
+    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $evidencePath, '2031-01-01')['ok'], 'F335-01 negative: 8.6.1 floorless EOL rejected after 2030-12-31');
 
     // Evidence identity mismatch control
     $badCommitEvidence = $tmpDir . '/bad-commit.json';
     $evData = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
     $evData['adoption_commit'] = str_repeat('0', 40);
     file_put_contents($badCommitEvidence, json_encode($evData, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $badCommitEvidence, '2026-12-01')['ok'], 'F335-01 negative: mismatched adoption_commit rejected');
+    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $badCommitEvidence, '2026-12-01')['ok'], 'F335-01 negative: mismatched adoption_commit rejected');
 
     // Wrong minor in branch evidence control
     $wrongMinorEvidence = $tmpDir . '/wrong-minor.json';
     $evData2 = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
     $evData2['branches']['8.6']['minimum_stable_patch'] = '8.4.0';
     file_put_contents($wrongMinorEvidence, json_encode($evData2, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $wrongMinorEvidence, '2026-12-01')['ok'], 'F335-01 negative: wrong-minor minimum_stable_patch rejected');
+    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $wrongMinorEvidence, '2026-12-01')['ok'], 'F335-01 negative: wrong-minor minimum_stable_patch rejected');
 
     // EOL branch control (active_security_support=false)
     $eolEvidence = $tmpDir . '/eol-branch.json';
     $evData3 = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
     $evData3['branches']['8.6']['active_security_support'] = false;
     file_put_contents($eolEvidence, json_encode($evData3, JSON_THROW_ON_ERROR));
-    $assert(!evaluatePhpRuntimeSecurity('8.6.0', $standardPath, $manifestPath, $eolEvidence, '2026-12-01')['ok'], 'F335-01 negative: active_security_support=false rejected');
+    $assert(!evaluatePhpRuntimeSecurity('8.6.1', $standardPath, $manifestPath, $eolEvidence, '2026-12-01')['ok'], 'F335-01 negative: active_security_support=false rejected');
 
     // Duplicate floor row control
     $dupStandard = $tmpDir . '/dup-standard.md';
@@ -75,7 +76,7 @@ try {
     // CLI override rejection control
     $cliOut = [];
     $cliRc = 0;
-    exec('php ' . escapeshellarg($repoRoot . '/scripts/ci/check-php-runtime-security.php') . ' --php-version=8.6.0 2>&1', $cliOut, $cliRc);
+    exec('php ' . escapeshellarg($repoRoot . '/scripts/ci/check-php-runtime-security.php') . ' --php-version=8.6.1 2>&1', $cliOut, $cliRc);
     $assert($cliRc === 2, 'F335-01 negative: qualifying CLI rejects override arguments (exit=2)');
 
     // --- F335-02: Composer boundary & mutation controls ---
