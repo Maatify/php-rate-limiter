@@ -316,10 +316,19 @@ final class PublishedArtifactVerifierTest extends TestCase
         $source = $verifier->inspectInstalledArtifact($this->installedPath, '1.0.0-rc.3', $manifest, true)['checks']['installed_forbidden_content'];
         self::assertSame('PASS', $source['status'], $source['message']);
 
-        // A source checkout is exempt only from the governance rule.
-        file_put_contents($this->installedPath . '/.env', 'SECRET=1');
+        // A source checkout is exempt only from the governance rule, also inside governance paths.
+        $prohibited = [
+            '.agents/.env',
+            '.claude/auth.json',
+            '.env',
+            'docs/php-engineering-standards/example.pem',
+        ];
+        foreach ($prohibited as $path) {
+            file_put_contents($this->installedPath . '/' . $path, "synthetic fixture\n");
+        }
         $unsafeSource = $verifier->inspectInstalledArtifact($this->installedPath, '1.0.0-rc.3', $manifest, true)['checks']['installed_forbidden_content'];
-        self::assertSame(['.env'], $unsafeSource['details'] ?? null);
+        self::assertSame('FAIL', $unsafeSource['status']);
+        self::assertSame($prohibited, $unsafeSource['details'] ?? null);
     }
 
     public function testRedactsCredentialsAndTokensFromAuditDiagnostics(): void

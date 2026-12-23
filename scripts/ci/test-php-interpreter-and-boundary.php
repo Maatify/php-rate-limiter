@@ -28,15 +28,15 @@ $assert = static function (bool $cond, string $label) use (&$failures): void {
 
 try {
     // --- Interpreter guard controls (CI Workflow Standard §7.1) ---
-    foreach (['8.4.0', '8.4.27', '8.5.13', '8.6.1'] as $stable) {
+    foreach (['8.4.0', '8.4.27', '8.5.13', '8.6.1', '8.6.1-1ubuntu2.14', '8.6.1-0+deb12u1', '8.6.1-1+ubuntu24.04.1+deb.sury.org+1'] as $stable) {
         $result = evaluatePhpInterpreter($stable);
         $assert($result['ok'] && str_contains($result['message'], $stable), "interpreter positive: Stable {$stable} accepted and recorded");
     }
-    foreach (['8.6.0-dev', '8.6.0alpha1', '8.6.0beta2', '8.6.0RC1', '8.6.0-rc.1'] as $prerelease) {
+    foreach (['8.6.0-dev', '8.6.0alpha1', '8.6.0beta2', '8.6.0RC1', '8.6.0-rc.1', '8.6.1~rc1', '8.6.1-1~rc1', '8.6.1-preview1'] as $prerelease) {
         $assert(!evaluatePhpInterpreter($prerelease)['ok'], "interpreter negative: prerelease {$prerelease} rejected");
     }
-    foreach (['', '8.4', 'unknown'] as $undetermined) {
-        $assert(!evaluatePhpInterpreter($undetermined)['ok'], "interpreter negative: undetermined '{$undetermined}' rejected");
+    foreach (['', '8.4', 'unknown', '8.6.1.2', '8.6.1garbage', '8.6.1-', '8.6.1-foo', '8.6.1 1', '08.6.1', "8.6.1\n"] as $undetermined) {
+        $assert(!evaluatePhpInterpreter($undetermined)['ok'], "interpreter negative: undetermined '" . addcslashes($undetermined, "\n") . "' rejected");
     }
 
     // CLI records the actual interpreter and rejects override arguments
@@ -63,6 +63,8 @@ try {
     $assert(!$opFail['ok'], 'F335-02 negative: injected operational JSON failure on negative case fails loudly');
 
     // --- F335-03: Discriminating masking control ---
+    // The isolated fixture emulates 8.3.0, below the package's technical minimum, so the control
+    // discriminates on every admitted interpreter, 8.4.0 included, and requires no specific patch.
     $maskRoot = $tmpDir . '/mask-control';
     mkdir($maskRoot . '/repo', 0o700, true);
     mkdir($maskRoot . '/consumer', 0o700, true);
@@ -73,13 +75,13 @@ try {
                 '1.0.0' => [
                     'name' => 'maatify/mask-fixture',
                     'version' => '1.0.0',
-                    'require' => ['php' => '>=8.4.0'],
+                    'require' => ['php' => '>=8.3.0'],
                     'dist' => ['type' => 'zip', 'url' => $maskRoot . '/repo/v1.zip'],
                 ],
                 '2.0.0' => [
                     'name' => 'maatify/mask-fixture',
                     'version' => '2.0.0',
-                    'require' => ['php' => '>=8.4.1'],
+                    'require' => ['php' => '>=8.4.0'],
                     'dist' => ['type' => 'zip', 'url' => $maskRoot . '/repo/v2.zip'],
                 ],
             ],
@@ -93,16 +95,22 @@ try {
             ['type' => 'composer', 'url' => 'file://' . $maskRoot . '/repo'],
         ],
         'require' => ['maatify/mask-fixture' => '^1.0 || ^2.0'],
-        'config' => ['platform' => ['php' => '8.4.0']],
+        'config' => ['platform' => ['php' => '8.3.0']],
     ];
     file_put_contents($maskRoot . '/consumer/composer.json', json_encode($consumerManifest, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
 
     exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOut1, $mRc1);
     $lock1 = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
     $verMasked = $lock1['packages'][0]['version'] ?? null;
-    $assert($mRc1 === 0 && $verMasked === '1.0.0', 'F335-03 masking control: platform.php=8.4.0 masks selection to 1.0.0');
+    $assert($mRc1 === 0 && $verMasked === '1.0.0', 'F335-03 masking control: platform.php=8.3.0 masks selection to 1.0.0');
 
-    // Unset platform.php -> actual PHP (>=8.4.1) selects 2.0.0
+    // Technical minimum: an 8.4.0 interpreter must also select 2.0.0
+    exec('composer config platform.php 8.4.0 --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1');
+    exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOutMin, $mRcMin);
+    $lockMin = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);
+    $assert($mRcMin === 0 && ($lockMin['packages'][0]['version'] ?? null) === '2.0.0', 'F335-03 technical-minimum control: PHP 8.4.0 selects 2.0.0');
+
+    // Unset platform.php -> actual PHP (>=8.4.0) selects 2.0.0
     exec('composer config --unset platform.php --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1');
     exec('composer update --no-install --no-interaction --no-plugins --no-scripts --working-dir=' . escapeshellarg($maskRoot . '/consumer') . ' 2>&1', $mOut2, $mRc2);
     $lock2 = json_decode((string) file_get_contents($maskRoot . '/consumer/composer.lock'), true, 512, JSON_THROW_ON_ERROR);

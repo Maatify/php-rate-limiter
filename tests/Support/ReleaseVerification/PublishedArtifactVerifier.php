@@ -919,8 +919,10 @@ final class PublishedArtifactVerifier
         // 2. Prohibited content: distribution must not add sensitive/development material
         $prohibited = [];
         foreach (ReleaseContract::listFiles($installedPath) as $file) {
-            $forbidden = ReleaseContract::isForbiddenDistributionPath($file)
-                && ! ($sourceCheckout && ReleaseContract::isGovernanceAssetPath($file));
+            // A source checkout may contain governance assets; every other prohibition still applies inside them.
+            $forbidden = $sourceCheckout && ReleaseContract::isGovernanceAssetPath($file)
+                ? ReleaseContract::isForbiddenPath($file)
+                : ReleaseContract::isForbiddenDistributionPath($file);
             if ($forbidden || is_link($installedPath . '/' . $file)) {
                 $prohibited[] = $file;
             }

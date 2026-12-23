@@ -19,7 +19,7 @@ Does `C` = 2 or `C` = 3 at `T` = 1,800 s (refund on success unchanged) bring the
 | Arms | `FULL2` (no D8, = G7 `NOUA2`) and `PX4` (D8 `F` 4, the DEC-025 budgets), each at `C` 2, 3, 4 and the detector `D-NOTB` (`C` 1,000,000); every other value is the archive's (`T` 1,800 s, `U_src` 24, `F` 4, set R, `D` 30, `G` 600) |
 | Replayed | per arm and `C`: 210 stream rows (91 G3 tuples and 14 G7 tuples × `pre+out`, `pre`), the 19 fixtures of `FixtureReplays`, and the `LOST` / `TOKEN` detail |
 | New code | [`lib/g8.php`](g8/bucket_capacity/lib/g8.php), [`scenarios/g8_replays.php`](g8/bucket_capacity/scenarios/g8_replays.php), [`report.php`](g8/bucket_capacity/report.php), [`run.sh`](g8/bucket_capacity/run.sh); no request is decided by study code |
-| Reproduction | `bash investigations/k2-identity-admission-97/g8/bucket_capacity/run.sh`: `PHP_INI_SCAN_DIR=` and `-d memory_limit=1G` on every php call; two consecutive runs byte-identical (18 output files, [`expected/SHA256SUMS`](g8/bucket_capacity/expected/SHA256SUMS)); full logs in [`logs/`](https://github.com/Maatify/php-rate-limiter/tree/main/investigations/k2-identity-admission-97/g8/bucket_capacity/logs). PHP 8.5.9 |
+| Reproduction | `bash investigations/k2-identity-admission-97/g8/bucket_capacity/run.sh`: `PHP_INI_SCAN_DIR=` and `-d memory_limit=1G` on every php call; two consecutive runs byte-identical (18 output files, [`expected/SHA256SUMS`](g8/bucket_capacity/expected/SHA256SUMS)); full logs in [`logs/`](https://github.com/Maatify/php-rate-limiter/tree/5946e1addfa8a334fa0dd0f02921908818f5f30f/investigations/k2-identity-admission-97/g8/bucket_capacity/logs). PHP 8.5.9 |
 
 ### 1.1 Harness validity and detector (PLAN.md §4)
 
