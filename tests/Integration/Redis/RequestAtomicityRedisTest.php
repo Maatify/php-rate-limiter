@@ -1334,7 +1334,7 @@ final class RequestAtomicityRedisTest extends TestCase
         $after = $this->exactSnapshot();
         $message = $caught?->getMessage();
         $category = $caught === null ? ($reply === 0 ? 'conflict' : 'success')
-            : (str_contains($message ?? '', 'malformed plan') ? 'malformed' : (str_contains($message ?? '', 'expiry beyond the exactly readable range') ? 'expiry' : 'other-error'));
+            : (str_contains($caught->getMessage(), 'malformed plan') ? 'malformed' : (str_contains($caught->getMessage(), 'expiry beyond the exactly readable range') ? 'expiry' : 'other-error'));
         $actual = ['reply' => $reply, 'category' => $category, 'backend' => $caught instanceof BackendFailureException, 'unchanged' => $before === $after];
         $diagnostic = json_encode(['actual' => $actual, 'errorClass' => $caught === null ? null : $caught::class, 'errorMessage' => $message,
             'keys' => $keys, 'plan' => $plan, 'beforeSnapshot' => $before, 'afterSnapshot' => $after], JSON_THROW_ON_ERROR);
