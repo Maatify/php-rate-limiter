@@ -1,6 +1,6 @@
 # #261 — تنفيذ DEC-042: دليل الأساس مقابل الإصلاح
 
-تنفيذ [تكليف #261](https://github.com/Maatify/php-rate-limiter/issues/261#issuecomment-6999369733) وحدها. القرار: [DEC-042](../../docs/decisions/DEC-042_REQUEST_SAVE_ACL_PREFLIGHT_OF_THE_ACTUAL_WRITE_PLAN.md). لا تغيير في `EVAL` أو الواجهات العامة أو الافتراضيات أو نطاق الإصدارات أو Cluster.
+تنفيذ [تكليف #261](https://github.com/Maatify/php-rate-limiter/issues/261#issuecomment-6999369733) وحدها. القرار: [DEC-042](https://github.com/Maatify/php-rate-limiter/blob/e0d3e1a2bed3482e4dc9c3f4955b2c558eb6c3fb/docs/decisions/DEC-042_REQUEST_SAVE_ACL_PREFLIGHT_OF_THE_ACTUAL_WRITE_PLAN.md). لا تغيير في `EVAL` أو الواجهات العامة أو الافتراضيات أو نطاق الإصدارات أو Cluster.
 
 ## الهوية
 

@@ -96,7 +96,7 @@ investigations/expiry-provenance-270/run.sh php32 tests/Integration/Redis/Expiry
 - **الموضع:** المساعد المشترك `LUA_EXPIRY_JUDGE` في [RedisFullCapabilityStore.php](../../src/Repository/Redis/RedisFullCapabilityStore.php) (يُضمَّن في `LUA_TIME_PRELUDE` وفي `LIFECYCLE_MUTATE` و`LIFECYCLE_CLAIM` و`HARD_BLOCK`). **38 موضع استدعاء** تحوّلت إليه، منها مواضع كانت تبتلع الخطأ بـ`pcall` يدويًا (علامة claim، تمديد الإيقاف، حفظ الحظر) ومنها `expireBridgeKey`. لا يبقى أي `redis.pcall('EXPIRE'|'PEXPIRE'|'PEXPIREAT')` خارج المساعد.
 - **فصل الـoverlay صراحةً:** كل سكربت مخزن يعمل أيضًا داخل `transactRequest()` على overlay لا يُصدر أمر انتهاء حقيقيًا. أضيف `acl_check_cmd = false` في جدول الـoverlay ([RedisRequestOverlay.php](../../src/Repository/Redis/RedisRequestOverlay.php)) فيرى المساعد غيابه ويرد كما قبل، ويبقى حفظ الطلب (DEC-042) القاضي الوحيد للصلاحية. لم يتغير سلوك `transactRequest()`.
 - **الاختبارات التي عُدّلت:** `RequestSaveAclRedisTest` (الاستدعاء المباشر يتوقع `NOPERM`؛ كانت ملاحظة مستقلة موثقة فيه)، و`RotatedAliasBoundedRedisTest` (حارس نصي على مساعد الجسر يتبع اسم المساعد المشترك؛ الضمان نفسه: `PEXPIREAT` فقط للجسر)، و`ExpiryProvenanceDirectStudy270Test` (أدناه).
-- **الوثائق:** [DEC-043](../../docs/decisions/DEC-043_DIRECT_CALL_EXPIRY_REFUSAL_PROVENANCE_NOPERM.md) مفهرس في `DECISIONS_INDEX.md`، وفقرة LT-P2-12 في `docs/FAILURE_SEMANTICS.md` (جدول سبب الرفض والرد، وفقرة حدود التنظيف).
+- **الوثائق:** [DEC-043](https://github.com/Maatify/php-rate-limiter/blob/e0d3e1a2bed3482e4dc9c3f4955b2c558eb6c3fb/docs/decisions/DEC-043_DIRECT_CALL_EXPIRY_REFUSAL_PROVENANCE_NOPERM.md) مفهرس في `DECISIONS_INDEX.md`، وفقرة LT-P2-12 في `docs/FAILURE_SEMANTICS.md` (جدول سبب الرفض والرد، وفقرة حدود التنظيف).
 
 ## التحقق نفسه قبل وبعد
 
